@@ -77,12 +77,15 @@ class ClientRegistration:
     client_secret: str | None = field(default=None, repr=False)
     redirect_uris: tuple[str, ...] = ()
     scopes: tuple[str, ...] | None = None
+    allow_client_credentials: bool = True
 
     def __post_init__(self) -> None:
         if not self.client_id or self.client_secret == "":
             raise ValueError(
                 "OAuth clients require an ID and a nonempty secret if configured"
             )
+        if type(self.allow_client_credentials) is not bool:
+            raise ValueError("OAuth client-credentials capability must be a boolean")
         for uri in self.redirect_uris:
             url = urlsplit(uri)
             if (
@@ -367,9 +370,9 @@ class OAuthEngine:
     ) -> TokenSet:
         """Issue an access token for an authenticated confidential client."""
         client = self._require_client(handle)
-        if client.client_secret is None:
+        if client.client_secret is None or not client.allow_client_credentials:
             raise OAuthError(
-                "unauthorized_client", "This grant requires a confidential client."
+                "unauthorized_client", "This client is not enabled for this grant."
             )
         if (
             not self._policy.allow_refresh_scope_in_client_credentials
@@ -383,14 +386,14 @@ class OAuthEngine:
             token = self._issue(client.client_id, self._clock(), scopes)
             return TokenSet(token, self._policy.access_token_ttl, scopes)
 
-    def accepts(self, token: str) -> bool:
-        """Return whether this engine accepts the token as a bearer credential."""
+    def accepts(self, token: str, required_scopes: tuple[str, ...] = ()) -> bool:
+        """Return whether this engine accepts the token for the required scopes."""
         with self._lock:
             access = self._tokens.get(token)
             if access is not None and not self._access_active(access, self._clock()):
                 del self._tokens[token]
                 return False
-            return access is not None
+            return access is not None and set(required_scopes).issubset(access.scopes)
 
     @staticmethod
     def _access_active(access: _AccessToken, now: float) -> bool:
@@ -484,7 +487,9 @@ class OAuthEngine:
                     record.used_at = now
                     self._rotate(grant, now)
             else:
-                grant.expires_at = self._refresh_expiry(now, grant)
+                # Keep the original refresh-token deadline, while issuing a new
+                # access token for SDKs that refresh before it expires.
+                grant.access_token = ""
             return self._refresh_result(grant, now, scopes)
 
     def _refresh_result(

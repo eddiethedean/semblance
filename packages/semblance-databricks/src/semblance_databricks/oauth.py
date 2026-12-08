@@ -40,6 +40,7 @@ class DatabricksOAuth:
                 client_secret=client.client_secret,
                 redirect_uris=client.redirect_uris,
                 scopes=_WORKSPACE_SCOPES,
+                allow_client_credentials=client.allows_client_credentials,
             )
             for client in clients
         )
@@ -72,8 +73,8 @@ class DatabricksOAuth:
         ) or (request.method == "POST" and path in (TOKEN_PATH, root + TOKEN_PATH))
 
     def accepts(self, token: str) -> bool:
-        """Check whether a nonexpired OAuth access token belongs to this engine."""
-        return self._engine.accepts(token)
+        """Check that a nonexpired access token grants workspace API access."""
+        return self._engine.accepts(token, ("all-apis",))
 
     def router(self) -> APIRouter:
         router = APIRouter()

@@ -25,12 +25,28 @@ class OAuthClientCredentials:
     client_id: str
     client_secret: str | None = field(default=None, repr=False)
     redirect_uris: tuple[str, ...] = ()
+    allow_client_credentials: bool | None = None
 
     def __post_init__(self) -> None:
         if not self.client_id or self.client_secret == "":
             raise ValueError(
                 "OAuth clients require an ID and a nonempty secret if configured"
             )
+        if self.allow_client_credentials is not None and type(
+            self.allow_client_credentials
+        ) is not bool:
+            raise ValueError("allow_client_credentials must be a boolean")
+        if self.allow_client_credentials and self.client_secret is None:
+            raise ValueError(
+                "OAuth client-credentials grant requires a configured client secret"
+            )
+
+    @property
+    def allows_client_credentials(self) -> bool:
+        """Infer service-principal capability unless the registration overrides it."""
+        if self.allow_client_credentials is not None:
+            return self.allow_client_credentials
+        return self.client_secret is not None and not self.redirect_uris
 
 
 @dataclass
