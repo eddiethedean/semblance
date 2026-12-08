@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
+from urllib.parse import urlsplit
 
 AuthMode = Literal["disabled", "optional", "strict"]
 
@@ -14,6 +15,52 @@ class TokenGrant:
 
     token: str
     scopes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OAuthClientCredentials:
+    """A local OAuth client with an optional allow-list of request scopes."""
+
+    client_id: str
+    client_secret: str = field(repr=False)
+    scopes: tuple[str, ...] | None = None
+    redirect_uris: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.client_id or not self.client_secret:
+            raise ValueError("OAuth clients require a client ID and secret")
+        _validate_redirect_uris(self.redirect_uris)
+
+
+@dataclass(frozen=True)
+class OAuthPublicClient:
+    """A local public client that signs in with authorization code and PKCE."""
+
+    client_id: str
+    redirect_uris: tuple[str, ...]
+    scopes: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.client_id or not self.redirect_uris:
+            raise ValueError(
+                "Public OAuth clients require a client ID and redirect URI"
+            )
+        _validate_redirect_uris(self.redirect_uris)
+
+
+def _validate_redirect_uris(uris: tuple[str, ...]) -> None:
+    for uri in uris:
+        url = urlsplit(uri)
+        if (
+            url.scheme not in ("http", "https")
+            or not url.hostname
+            or url.username is not None
+            or "#" in uri
+            or any(char.isspace() for char in uri)
+        ):
+            raise ValueError(
+                "OAuth redirect URIs must be absolute HTTP(S) URLs without fragments or credentials"
+            )
 
 
 @dataclass
@@ -31,6 +78,9 @@ class FoundryMockConfig:
     rate_limit: float | None = None
     default_page_size: int = 100
     max_page_size: int = 1000
+    oauth_clients: tuple[OAuthClientCredentials | OAuthPublicClient, ...] = ()
+    oauth_access_token_ttl: int = 3600
+    oauth_auto_approve: bool = True
 
     def __post_init__(self) -> None:
         if self.error_codes is None:
@@ -41,3 +91,12 @@ class FoundryMockConfig:
             )
         if not 0.0 <= self.error_rate <= 1.0:
             raise ValueError("error_rate must be between 0 and 1")
+        if (
+            type(self.oauth_access_token_ttl) is not int
+            or self.oauth_access_token_ttl <= 0
+        ):
+            raise ValueError("oauth_access_token_ttl must be a positive integer")
+        if len({client.client_id for client in self.oauth_clients}) != len(
+            self.oauth_clients
+        ):
+            raise ValueError("OAuth client IDs must be unique")

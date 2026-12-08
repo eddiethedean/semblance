@@ -21,6 +21,7 @@ from semblance_foundry.fixtures.loaders import (
     load_fixture_file,
 )
 from semblance_foundry.ids import PageTokenCodec, rid_secret
+from semblance_foundry.oauth import OAuthTokenIssuer
 from semblance_foundry.services.ontologies import create_ontology_router
 from semblance_foundry.state import FoundryState, OntologyMutations
 
@@ -42,6 +43,15 @@ class FoundryMock:
         self.state = FoundryState(seed=self.config.seed)
         self.page_token_codec = PageTokenCodec(rid_secret(self.config.seed))
         self._rng = random.Random(self.config.seed)
+        self._oauth = (
+            OAuthTokenIssuer(
+                self.config.oauth_clients,
+                self.config.oauth_access_token_ttl,
+                auto_approve=self.config.oauth_auto_approve,
+            )
+            if self.config.oauth_clients
+            else None
+        )
         self.ontologies = OntologyMutations(self.state)
 
     def load_fixture(self, path: str | Path) -> Self:
@@ -83,8 +93,11 @@ class FoundryMock:
             config=self.config,
             rng=self._rng,
             error_counter={"n": 0},
+            oauth=self._oauth,
         )
         app.include_router(create_ontology_router())
+        if self._oauth is not None:
+            app.include_router(self._oauth.router())
 
         @app.get("/.well-known/foundry-mock-compatibility.json")
         def compatibility() -> dict[str, Any]:
