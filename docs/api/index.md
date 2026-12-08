@@ -52,12 +52,13 @@ GET, POST, PUT, and PATCH require `input` and `output`. Their options are:
 | `latency_ms`, `jitter_ms` | `0` | Delay and random variation in milliseconds |
 | `rate_limit` | `None` | Requests per second for this route and method |
 | `bearer_tokens` | `None` | Bearer token allow-list; rejects unmatched tokens with 401 |
+| `oauth` | `None` | Accept live access tokens from the specified `OAuthEngine`. Can be combined with static bearer tokens |
 | `errors` | `None` | Ordered `ErrorCase` rules on validated input |
 | `scenario` | `None` | Ordered `ScenarioStep` statuses; holds the final step |
 | `page_table` | `None` | Declared token-to-page mapping |
 | `summary`, `description`, `tags` | `None` | OpenAPI documentation metadata |
 
-DELETE supports `input`, optional `output`, `rate_limit`, `bearer_tokens`, `errors`, `scenario`, `page_table`, and OpenAPI metadata. It returns 204 when `output=None`, or 200 with a generated body when an output model is supplied. It does not accept the generation, random-error, or timing options listed for GET/POST/PUT/PATCH.
+DELETE supports `input`, optional `output`, `rate_limit`, `bearer_tokens`, `oauth`, `errors`, `scenario`, `page_table`, and OpenAPI metadata. It returns 204 when `output=None`, or 200 with a generated body when an output model is supplied. It does not accept the generation, random-error, or timing options listed for GET/POST/PUT/PATCH.
 
 The decorated handler is a registration placeholder. Duplicate registrations for the same path and method raise an error when building the app.
 
@@ -69,6 +70,13 @@ The decorated handler is a registration placeholder. Duplicate registrations for
 | `api.get_endpoint_specs()` | Return a copy of registered endpoint specifications |
 | `api.get_spec(path, method)` | Look up a specification, or return `None` |
 | `api.clear_store(path=None)` | Clear all stored collections or one collection |
+
+### OAuth simulation
+
+Import `OAuthEngine`, `ClientRegistration`, and `OAuthPolicy` from
+`semblance.oauth`. Build an optional FastAPI router with `create_oauth_router`
+and configure its paths with `OAuthPaths` from `semblance.oauth_http`.
+See the [OAuth guide](../guides/oauth.md) for a runnable setup.
 
 ## Field links
 

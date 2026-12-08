@@ -22,6 +22,7 @@ from pydantic import BaseModel, ValidationError
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
 from semblance.factory import build_response, validate_response
+from semblance.oauth import OAuthEngine
 from semblance.pagination import PageTable, is_page_slice_output
 from semblance.rate_limit import RateLimiter
 from semblance.resolver import get_output_model_for_type
@@ -81,6 +82,7 @@ class EndpointSpec:
         "description",
         "tags",
         "bearer_tokens",
+        "oauth",
         "errors",
         "scenario",
         "page_table",
@@ -108,6 +110,7 @@ class EndpointSpec:
         errors: Sequence[ErrorCase] | None = None,
         scenario: Sequence[ScenarioStep] | None = None,
         page_table: PageTable | None = None,
+        oauth: OAuthEngine | None = None,
     ):
         self.path = path
         self.methods = methods
@@ -126,6 +129,7 @@ class EndpointSpec:
         self.description = description
         self.tags = tags
         self.bearer_tokens = _normalize_bearer_tokens(bearer_tokens)
+        self.oauth = oauth
         self.errors = None if errors is None else tuple(errors)
         self.scenario = None if scenario is None else tuple(scenario)
         self.page_table = page_table
@@ -241,6 +245,7 @@ class SemblanceAPI:
         errors: Sequence[ErrorCase] | None = None,
         scenario: Sequence[ScenarioStep] | None = None,
         page_table: PageTable | None = None,
+        oauth: OAuthEngine | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """
         Register a GET endpoint. Query parameters are validated against `input`.
@@ -268,6 +273,7 @@ class SemblanceAPI:
             description,
             tags,
             bearer_tokens=bearer_tokens,
+            oauth=oauth,
             errors=errors,
             scenario=scenario,
             page_table=page_table,
@@ -294,6 +300,7 @@ class SemblanceAPI:
         errors: Sequence[ErrorCase] | None = None,
         scenario: Sequence[ScenarioStep] | None = None,
         page_table: PageTable | None = None,
+        oauth: OAuthEngine | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """
         Register a POST endpoint. Request body is validated against `input`.
@@ -321,6 +328,7 @@ class SemblanceAPI:
             description,
             tags,
             bearer_tokens=bearer_tokens,
+            oauth=oauth,
             errors=errors,
             scenario=scenario,
             page_table=page_table,
@@ -347,6 +355,7 @@ class SemblanceAPI:
         errors: Sequence[ErrorCase] | None = None,
         scenario: Sequence[ScenarioStep] | None = None,
         page_table: PageTable | None = None,
+        oauth: OAuthEngine | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """
         Register a PUT endpoint. Request body is validated against `input`.
@@ -374,6 +383,7 @@ class SemblanceAPI:
             description,
             tags,
             bearer_tokens=bearer_tokens,
+            oauth=oauth,
             errors=errors,
             scenario=scenario,
             page_table=page_table,
@@ -400,6 +410,7 @@ class SemblanceAPI:
         errors: Sequence[ErrorCase] | None = None,
         scenario: Sequence[ScenarioStep] | None = None,
         page_table: PageTable | None = None,
+        oauth: OAuthEngine | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """
         Register a PATCH endpoint. Request body is validated against `input`.
@@ -427,6 +438,7 @@ class SemblanceAPI:
             description,
             tags,
             bearer_tokens=bearer_tokens,
+            oauth=oauth,
             errors=errors,
             scenario=scenario,
             page_table=page_table,
@@ -446,6 +458,7 @@ class SemblanceAPI:
         errors: Sequence[ErrorCase] | None = None,
         scenario: Sequence[ScenarioStep] | None = None,
         page_table: PageTable | None = None,
+        oauth: OAuthEngine | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """
         Register a DELETE endpoint. Path params (and optional body) are validated
@@ -474,6 +487,7 @@ class SemblanceAPI:
             description=description,
             tags=tags,
             bearer_tokens=bearer_tokens,
+            oauth=oauth,
             errors=errors,
             scenario=scenario,
             page_table=page_table,
@@ -500,6 +514,7 @@ class SemblanceAPI:
         errors: Sequence[ErrorCase] | None = None,
         scenario: Sequence[ScenarioStep] | None = None,
         page_table: PageTable | None = None,
+        oauth: OAuthEngine | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
             self._specs.append(
@@ -521,6 +536,7 @@ class SemblanceAPI:
                     description=description,
                     tags=tags,
                     bearer_tokens=bearer_tokens,
+                    oauth=oauth,
                     errors=errors,
                     scenario=scenario,
                     page_table=page_table,
@@ -666,19 +682,21 @@ class SemblanceAPI:
             )
 
     def _check_bearer(self, spec: EndpointSpec, request: Request) -> None:
-        """Require Authorization Bearer when bearer_tokens is set."""
+        """Check the static allow-list and any OAuth engine enabled for the route."""
         allowed = spec.bearer_tokens
-        if allowed is None:
+        oauth = spec.oauth
+        if allowed is None and oauth is None:
             return
-        header = request.headers.get("Authorization")
-        if header is None:
-            raise HTTPException(status_code=401, detail="Unauthorized")
+        header = request.headers.get("Authorization", "")
+        challenge = {"WWW-Authenticate": "Bearer"} if oauth is not None else None
         parts = header.split(None, 1)
         if len(parts) != 2 or parts[0].lower() != "bearer":
-            raise HTTPException(status_code=401, detail="Unauthorized")
+            raise HTTPException(
+                status_code=401, detail="Unauthorized", headers=challenge
+            )
         presented = parts[1]
         matched = False
-        for token in allowed:
+        for token in allowed or ():
             if len(presented) != len(token):
                 continue
             try:
@@ -686,8 +704,10 @@ class SemblanceAPI:
                     matched = True
             except TypeError:
                 continue
-        if not matched:
-            raise HTTPException(status_code=401, detail="Unauthorized")
+        if not matched and (oauth is None or not oauth.accepts(presented)):
+            raise HTTPException(
+                status_code=401, detail="Unauthorized", headers=challenge
+            )
 
     def _apply_error_map(self, spec: EndpointSpec, merged: BaseModel) -> None:
         if not spec.errors:
@@ -815,7 +835,7 @@ class SemblanceAPI:
         if spec.error_rate and spec.error_rate > 0 and spec.error_codes:
             for code in spec.error_codes:
                 responses[code] = {"description": "Simulated error"}
-        if spec.bearer_tokens:
+        if spec.bearer_tokens or spec.oauth is not None:
             responses[401] = {"description": "Unauthorized"}
         if spec.errors:
             for case in spec.errors:

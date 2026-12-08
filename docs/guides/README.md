@@ -13,6 +13,7 @@ Start with [Getting started](getting-started.md), then choose the behavior your 
 | [Advanced Links](advanced-links.md) | WhenInput, ComputedFrom, nested models |
 | [Pagination](pagination.md) | PageParams, PaginatedResponse |
 | [Simulation Options](simulation-options.md) | Error rate, latency, rate limiting, filter_by, response validation |
+| [OAuth simulation](oauth.md) | Issue local access tokens and protect selected routes |
 | [Stateful Mode](stateful-mode.md) | Create, read, replace, update, and delete stored resources |
 | [CLI and configuration](cli.md) | Scaffold, validate, serve, export, and configure defaults |
 | [Plugins](plugins.md) | Custom link types, register_link |

@@ -4,14 +4,13 @@ This repository publishes independently versioned packages:
 
 | Package | Prepared source version | Planned tag | PyPI |
 |---|---|---|---|
-| `semblance` | 0.10.0 | `v0.10.0` | https://pypi.org/project/semblance/ |
-| `semblance-foundry` | 0.2.0 | `foundry-v0.2.0` | https://pypi.org/project/semblance-foundry/ |
+| `semblance` | 0.11.0 | `v0.11.0` | https://pypi.org/project/semblance/ |
+| `semblance-foundry` | 0.3.0 | `foundry-v0.3.0` | https://pypi.org/project/semblance-foundry/ |
 | `semblance-databricks` | 0.2.0 | `databricks-v0.2.0` | https://pypi.org/project/semblance-databricks/ |
 
-These source versions are prepared for release; the versions currently published
-on PyPI are still Semblance 0.9.2, Foundry 0.1.3, and Databricks 0.1.2. Release
-0.10.0 and both 0.2.0 adapters together to adopt the Python 3.11 minimum. Full
-support migration details are in the [Python 3.11 migration plan](python_311_migration_plan.md).
+Publish core Semblance 0.11.0 first. Confirm its wheel is available from PyPI
+before tagging Foundry 0.3.0, which depends on that core release. Python
+support details are in the [Python 3.11 migration plan](python_311_migration_plan.md).
 
 Tagging is the release. Pushing a matching tag runs [.github/workflows/release.yml](https://github.com/eddiethedean/semblance/blob/main/.github/workflows/release.yml): lint, typecheck, tests, security, then build and upload **only** the package that matches the tag. The workflow refuses to publish if the tag version does not equal the version in that package's `pyproject.toml`.
 
@@ -45,12 +44,12 @@ For a project that does not exist yet, add a **pending** publisher with that pro
 
 ```bash
 # Core Semblance
-git tag v0.10.0
-git push origin v0.10.0
+git tag v0.11.0
+git push origin v0.11.0
 
-# Foundry adapter (separate tag, separate PyPI project)
-git tag foundry-v0.2.0
-git push origin foundry-v0.2.0
+# Foundry adapter, after Semblance 0.11.0 is available on PyPI
+git tag foundry-v0.3.0
+git push origin foundry-v0.3.0
 
 # Databricks adapter (separate tag, separate PyPI project)
 git tag databricks-v0.2.0
