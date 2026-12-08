@@ -219,6 +219,19 @@ class OAuthEngine:
             raise OAuthError("invalid_scope", "The client cannot request those scopes.")
         return scopes
 
+    def authorization_redirect(
+        self, *, client_id: str, redirect_uri: str | None
+    ) -> str:
+        """Resolve an exact registered callback, using the first URI when omitted."""
+        client = self._clients.get(client_id)
+        if client is None or not client.redirect_uris:
+            raise OAuthError("unauthorized_client", "Unknown or unauthorized client.")
+        if redirect_uri is None:
+            return client.redirect_uris[0]
+        if redirect_uri not in client.redirect_uris:
+            raise OAuthError("invalid_request", "The redirect URI is not registered.")
+        return redirect_uri
+
     def prepare_authorization(
         self,
         *,
@@ -231,14 +244,10 @@ class OAuthEngine:
         allow_refresh: bool = False,
     ) -> AuthorizationRequest:
         """Validate a PKCE request and bind its redirect, client, and scopes."""
-        client = self._clients.get(client_id)
-        if client is None or not client.redirect_uris:
-            raise OAuthError("unauthorized_client", "Unknown or unauthorized client.")
-        redirect_required = redirect_uri is not None
-        if redirect_uri is None:
-            redirect_uri = client.redirect_uris[0]
-        if redirect_uri not in client.redirect_uris:
-            raise OAuthError("invalid_request", "The redirect URI is not registered.")
+        callback = self.authorization_redirect(
+            client_id=client_id, redirect_uri=redirect_uri
+        )
+        client = self._clients[client_id]
         if response_type != "code":
             raise OAuthError("unsupported_response_type", "Use response_type=code.")
         if challenge_method != "S256" or not _CHALLENGE.fullmatch(challenge):
@@ -249,7 +258,12 @@ class OAuthEngine:
         if allow_refresh and self._policy.refresh_scope is not None:
             scopes = (*scopes, self._policy.refresh_scope)
         request = AuthorizationRequest(
-            client_id, redirect_uri, redirect_required, challenge, scopes, allow_refresh
+            client_id,
+            callback,
+            redirect_uri is not None,
+            challenge,
+            scopes,
+            allow_refresh,
         )
         with self._lock:
             self._prepared.add(request)

@@ -44,5 +44,10 @@ to simulate denial. If the policy sets `refresh_scope="offline_access"`,
 requesting that scope during authorization enables refresh token rotation.
 Serve the browser app and mock from the same origin or configure CORS.
 
+Authorization errors return `error`, `error_description`, and any supplied
+`state` to the verified callback. Unverified callbacks receive an error
+response at the authorize endpoint. The OpenAPI document describes the
+authorization query parameters and the token and revocation forms.
+
 Use the [Foundry adapter](foundry.md) when a client expects Palantir's
 Multipass paths and defaults.
