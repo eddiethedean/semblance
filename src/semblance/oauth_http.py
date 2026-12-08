@@ -5,16 +5,36 @@ from __future__ import annotations
 import base64
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from pydantic import BaseModel
 
 from semblance.oauth import OAuthEngine, OAuthError, TokenSet
 
 __all__ = ["OAuthPaths", "create_oauth_router"]
 
 _NO_CACHE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+_GRANT_FIELDS = {
+    "client_credentials": (),
+    "authorization_code": ("code", "code_verifier"),
+    "refresh_token": ("refresh_token",),
+}
+
+
+class _OAuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["Bearer"]
+    expires_in: int
+    scope: str | None = None
+    refresh_token: str | None = None
+
+
+class _OAuthErrorResponse(BaseModel):
+    error: str
+    error_description: str
 
 
 @dataclass(frozen=True)
@@ -107,6 +127,104 @@ def _redirect(uri: str, state: str | None, **parameters: str) -> RedirectRespons
     )
 
 
+def _authorization_error_redirect(
+    engine: OAuthEngine, request: Request, exc: OAuthError
+) -> RedirectResponse | None:
+    params = request.query_params
+    # Duplicate callback or state information is ambiguous even if one value matches.
+    client_ids = params.getlist("client_id")
+    if len(client_ids) != 1 or any(
+        len(params.getlist(name)) > 1 for name in ("redirect_uri", "state")
+    ):
+        return None
+    try:
+        uri = engine.authorization_redirect(
+            client_id=client_ids[0], redirect_uri=params.get("redirect_uri")
+        )
+    except OAuthError:
+        return None
+    return _redirect(
+        uri, params.get("state"), error=exc.error, error_description=exc.description
+    )
+
+
+def _authorize_openapi() -> dict[str, object]:
+    fields = (
+        ("response_type", True, "code"),
+        ("client_id", True, None),
+        ("redirect_uri", False, None),
+        ("scope", False, None),
+        ("state", False, None),
+        ("code_challenge", True, None),
+        ("code_challenge_method", True, "S256"),
+    )
+    return {
+        "parameters": [
+            {
+                "name": name,
+                "in": "query",
+                "required": required,
+                "schema": {"type": "string", **({"enum": [value]} if value else {})},
+            }
+            for name, required, value in fields
+        ]
+    }
+
+
+def _form_openapi(schema: dict[str, object]) -> dict[str, object]:
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {"application/x-www-form-urlencoded": {"schema": schema}},
+        }
+    }
+
+
+def _client_form_fields() -> dict[str, dict[str, str]]:
+    return {
+        "client_id": {
+            "type": "string",
+            "description": "Client ID when credentials are sent in the form.",
+        },
+        "client_secret": {
+            "type": "string",
+            "format": "password",
+            "description": "Secret for confidential clients using form authentication.",
+        },
+    }
+
+
+def _token_openapi() -> dict[str, object]:
+    properties = {
+        **_client_form_fields(),
+        **{
+            name: {"type": "string"}
+            for name in (
+                "grant_type",
+                "scope",
+                "code",
+                "code_verifier",
+                "redirect_uri",
+                "refresh_token",
+            )
+        },
+    }
+    return _form_openapi(
+        {
+            "type": "object",
+            "properties": properties,
+            "required": ["grant_type"],
+            "oneOf": [
+                {
+                    "properties": {"grant_type": {"const": grant}},
+                    "required": ["grant_type", *fields],
+                }
+                for grant, fields in _GRANT_FIELDS.items()
+            ],
+        }
+    )
+
+
 def _token_response(
     tokens: TokenSet, *, include_empty_scope: bool = False
 ) -> JSONResponse:
@@ -140,8 +258,35 @@ def create_oauth_router(
             "OAuth Basic realm must contain printable ASCII without quotes or backslashes"
         )
     router = APIRouter()
+    authorization_bad_request: dict[str, object] = {
+        "description": "Authorization request could not be completed by redirect."
+    }
+    if authorization_error is None:
+        authorization_bad_request["model"] = _OAuthErrorResponse
+    grant_errors: dict[int | str, dict[str, object]] = {
+        400: {"model": _OAuthErrorResponse, "description": "Invalid OAuth request."},
+        401: {
+            "model": _OAuthErrorResponse,
+            "description": "Client authentication failed.",
+            "headers": {"WWW-Authenticate": {"schema": {"type": "string"}}},
+        },
+    }
 
-    @router.get(paths.authorize)
+    @router.get(
+        paths.authorize,
+        status_code=302,
+        response_class=RedirectResponse,
+        openapi_extra=_authorize_openapi(),
+        responses={
+            302: {
+                "description": "Redirect to the registered callback with a code or OAuth error.",
+                "headers": {
+                    "Location": {"schema": {"type": "string", "format": "uri"}}
+                },
+            },
+            400: authorization_bad_request,
+        },
+    )
     async def authorize(request: Request) -> Response:
         try:
             params = _unique_parameters(request.query_params.multi_items())
@@ -167,20 +312,25 @@ def create_oauth_router(
         except OAuthError as exc:
             if authorization_error is not None:
                 return authorization_error(exc)
+            redirect = _authorization_error_redirect(engine, request, exc)
+            if redirect is not None:
+                return redirect
             return _error_response(request, exc, realm)
 
-    @router.post(paths.token)
+    @router.post(
+        paths.token,
+        response_model=_OAuthTokenResponse,
+        responses=grant_errors,
+        openapi_extra=_token_openapi(),
+        description="Issue or refresh tokens. Authenticate using the form or HTTP Basic.",
+    )
     async def issue_token(request: Request) -> JSONResponse:
         try:
             form = await _read_form(request)
             grant_type = form.get("grant_type")
             if not grant_type:
                 raise OAuthError("invalid_request", "grant_type is required.")
-            if grant_type not in (
-                "client_credentials",
-                "authorization_code",
-                "refresh_token",
-            ):
+            if grant_type not in _GRANT_FIELDS:
                 raise OAuthError(
                     "unsupported_grant_type", "The requested grant is unsupported."
                 )
@@ -208,7 +358,23 @@ def create_oauth_router(
         except OAuthError as exc:
             return _error_response(request, exc, realm)
 
-    @router.post(paths.revoke)
+    @router.post(
+        paths.revoke,
+        response_class=Response,
+        responses={200: {"description": "Revocation accepted."}, **grant_errors},
+        openapi_extra=_form_openapi(
+            {
+                "type": "object",
+                "properties": {
+                    **_client_form_fields(),
+                    "token": {"type": "string"},
+                    "token_type_hint": {"type": "string"},
+                },
+                "required": ["token"],
+            }
+        ),
+        description="Revoke a token. Authenticate using the form or HTTP Basic.",
+    )
     async def revoke(request: Request) -> Response:
         try:
             form = await _read_form(request)

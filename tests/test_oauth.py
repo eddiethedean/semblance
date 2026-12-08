@@ -4,6 +4,7 @@ from base64 import urlsafe_b64encode
 from hashlib import sha256
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -19,6 +20,19 @@ _SERVICE = ClientRegistration("service", "example-secret", scopes=("records:read
 _BROWSER = ClientRegistration(
     "browser", redirect_uris=(_REDIRECT,), scopes=("records:read",)
 )
+_VERIFIER = "v" * 43
+_CHALLENGE = (
+    urlsafe_b64encode(sha256(_VERIFIER.encode()).digest()).rstrip(b"=").decode()
+)
+_AUTHORIZE = {
+    "client_id": _BROWSER.client_id,
+    "redirect_uri": _REDIRECT,
+    "response_type": "code",
+    "code_challenge": _CHALLENGE,
+    "code_challenge_method": "S256",
+    "scope": "records:read offline_access",
+    "state": "example-state + punctuation",
+}
 
 
 class Empty(BaseModel):
@@ -98,34 +112,22 @@ def test_client_credentials_protect_only_opted_in_routes() -> None:
 
 def test_pkce_refresh_and_revocation_through_core_router() -> None:
     engine = OAuthEngine((_BROWSER,), _POLICY)
-    verifier = "v" * 43
-    challenge = (
-        urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    )
     with _client(engine) as client:
         authorization = client.get(
             _PATHS.authorize,
-            params={
-                "client_id": _BROWSER.client_id,
-                "redirect_uri": _REDIRECT,
-                "response_type": "code",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "scope": "records:read offline_access",
-                "state": "example-state",
-            },
+            params=_AUTHORIZE,
             follow_redirects=False,
         )
         assert authorization.status_code == 302
         callback = parse_qs(urlsplit(authorization.headers["location"]).query)
-        assert callback["state"] == ["example-state"]
+        assert callback["state"] == [_AUTHORIZE["state"]]
         exchanged = client.post(
             _PATHS.token,
             data={
                 "grant_type": "authorization_code",
                 "client_id": _BROWSER.client_id,
                 "code": callback["code"][0],
-                "code_verifier": verifier,
+                "code_verifier": _VERIFIER,
                 "redirect_uri": _REDIRECT,
             },
         )
@@ -173,3 +175,112 @@ def test_oauth_routes_are_opt_in() -> None:
     app = SemblanceAPI().as_fastapi()
     with make_test_client(app) as client:
         assert client.post("/oauth/token").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"scope": "records:write"}, "invalid_scope"),
+        ({"response_type": "token"}, "unsupported_response_type"),
+        ({"code_challenge_method": "plain"}, "invalid_request"),
+    ],
+)
+def test_authorization_error_redirects_to_verified_callback(
+    overrides: dict[str, str], error: str
+) -> None:
+    with _client(OAuthEngine((_BROWSER,), _POLICY)) as client:
+        response = client.get(
+            _PATHS.authorize, params={**_AUTHORIZE, **overrides}, follow_redirects=False
+        )
+    assert response.status_code == 302
+    assert response.headers["Cache-Control"] == "no-store"
+    callback = urlsplit(response.headers["Location"])
+    assert callback._replace(query="").geturl() == _REDIRECT
+    query = parse_qs(callback.query)
+    assert query["state"] == [_AUTHORIZE["state"]]
+    assert query["error"] == [error]
+    assert query["error_description"]
+    assert "code" not in query
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"redirect_uri": "http://localhost:8080/wrong"}, {"client_id": "unknown"}],
+)
+def test_authorization_error_does_not_redirect_for_unknown_client_or_callback(
+    overrides: dict[str, str],
+) -> None:
+    with _client(OAuthEngine((_BROWSER,), _POLICY)) as client:
+        response = client.get(
+            _PATHS.authorize, params={**_AUTHORIZE, **overrides}, follow_redirects=False
+        )
+    assert response.status_code == 400
+    assert "location" not in response.headers
+    assert response.json()["error"] in {"invalid_request", "unauthorized_client"}
+
+
+@pytest.mark.parametrize("key", ["client_id", "redirect_uri", "state", "scope"])
+def test_duplicate_parameters_redirect_only_when_callback_context_is_unambiguous(
+    key: str,
+) -> None:
+    params = [*_AUTHORIZE.items(), (key, _AUTHORIZE[key])]
+    with _client(OAuthEngine((_BROWSER,), _POLICY)) as client:
+        response = client.get(_PATHS.authorize, params=params, follow_redirects=False)
+    if key == "scope":
+        assert response.status_code == 302
+        query = parse_qs(urlsplit(response.headers["Location"]).query)
+        assert query["error"] == ["invalid_request"]
+        assert query["state"] == [_AUTHORIZE["state"]]
+    else:
+        assert response.status_code == 400
+        assert "location" not in response.headers
+        assert response.json()["error"] == "invalid_request"
+
+
+def test_oauth_openapi_describes_requests_and_responses() -> None:
+    with _client(OAuthEngine((_SERVICE, _BROWSER), _POLICY)) as client:
+        document = client.get("/openapi.json").json()
+    paths = document["paths"]
+    authorize = paths[_PATHS.authorize]["get"]
+    parameters = {p["name"]: p for p in authorize["parameters"]}
+    assert parameters.keys() == _AUTHORIZE.keys()
+    assert all(p["in"] == "query" for p in parameters.values())
+    assert {name for name, p in parameters.items() if p["required"]} == {
+        "response_type",
+        "client_id",
+        "code_challenge",
+        "code_challenge_method",
+    }
+    assert parameters["code_challenge_method"]["schema"]["enum"] == ["S256"]
+    assert set(authorize["responses"]) == {"302", "400"}
+    assert "Location" in authorize["responses"]["302"]["headers"]
+
+    token = paths[_PATHS.token]["post"]
+    revoke = paths[_PATHS.revoke]["post"]
+    forms = []
+    for operation in (token, revoke):
+        assert operation["requestBody"]["required"] is True
+        content = operation["requestBody"]["content"]
+        assert set(content) == {"application/x-www-form-urlencoded"}
+        forms.append(content["application/x-www-form-urlencoded"]["schema"])
+        assert set(operation["responses"]) == {"200", "400", "401"}
+        assert "WWW-Authenticate" in operation["responses"]["401"]["headers"]
+
+    token_form, revoke_form = forms
+    assert token_form["required"] == ["grant_type"]
+    assert {
+        branch["properties"]["grant_type"]["const"]: set(branch["required"])
+        for branch in token_form["oneOf"]
+    } == {
+        "client_credentials": {"grant_type"},
+        "authorization_code": {"grant_type", "code", "code_verifier"},
+        "refresh_token": {"grant_type", "refresh_token"},
+    }
+    assert revoke_form["required"] == ["token"]
+    token_ref = token["responses"]["200"]["content"]["application/json"]["schema"][
+        "$ref"
+    ]
+    token_schema = document["components"]["schemas"][token_ref.rsplit("/", 1)[-1]]
+    assert set(token_schema["required"]) == {"access_token", "token_type", "expires_in"}
+    assert "refresh_token" in token_schema["properties"]
+    assert "content" not in revoke["responses"]["200"]
