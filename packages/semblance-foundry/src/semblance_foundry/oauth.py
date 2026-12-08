@@ -62,6 +62,7 @@ class _AccessToken:
     client_id: str
     expires_at: float
     grant: _RefreshGrant | None
+    scopes: tuple[str, ...]
 
 
 class _OAuthError(Exception):
@@ -148,8 +149,8 @@ def _scopes(client: _Client, requested: str, *, offline: bool) -> tuple[str, ...
     return api_scopes
 
 
-def _validate_grant_scope(requested: str | None, scopes: tuple[str, ...]) -> None:
-    # Clients may repeat the requested scopes. Changes need a new authorization.
+def _validate_code_scope(requested: str | None, scopes: tuple[str, ...]) -> None:
+    # SDKs may repeat the authorized scopes when exchanging the code.
     if requested and set(requested.split()) != set(scopes):
         raise _OAuthError("invalid_scope", "The scope must match the original grant.")
 
@@ -175,6 +176,8 @@ class OAuthTokenIssuer:
         self._auto_approve = auto_approve
         self._codes: dict[str, _AuthorizationCode] = {}
         self._tokens: dict[str, _AccessToken] = {}
+        # Keep access token handles for revocation after bearer validation expires.
+        self._access_grants: dict[str, _RefreshGrant] = {}
         self._refresh_tokens: dict[str, _RefreshToken] = {}
         self._lock = Lock()
 
@@ -206,7 +209,11 @@ class OAuthTokenIssuer:
         )
 
     def _issue(
-        self, client_id: str, now: float, grant: _RefreshGrant | None = None
+        self,
+        client_id: str,
+        now: float,
+        scopes: tuple[str, ...],
+        grant: _RefreshGrant | None = None,
     ) -> str:
         # All access tokens have the same lifetime, in insertion order.
         while self._tokens:
@@ -215,7 +222,9 @@ class OAuthTokenIssuer:
                 break
             del self._tokens[oldest]
         token = secrets.token_urlsafe(32)
-        self._tokens[token] = _AccessToken(client_id, now + self._ttl, grant)
+        self._tokens[token] = _AccessToken(client_id, now + self._ttl, grant, scopes)
+        if grant is not None:
+            self._access_grants[token] = grant
         return token
 
     def _authenticate(self, request: Request, form: dict[str, str]) -> _Client:
@@ -300,14 +309,14 @@ class OAuthTokenIssuer:
             challenge.rstrip(b"="), pending.challenge.encode("ascii")
         ):
             raise _invalid_grant()
-        _validate_grant_scope(form.get("scope"), pending.scopes)
+        _validate_code_scope(form.get("scope"), pending.scopes)
         del self._codes[code]
 
         if "offline_access" in pending.scopes:
             grant = _RefreshGrant(client.client_id, pending.scopes)
             self._rotate(grant, now)
-            return self._refresh_response(grant, now)
-        token = self._issue(client.client_id, now)
+            return self._refresh_response(grant, now, pending.scopes)
+        token = self._issue(client.client_id, now, pending.scopes)
         return self._token_response(token, self._ttl, pending.scopes)
 
     def _rotate(self, grant: _RefreshGrant, now: float) -> None:
@@ -316,8 +325,13 @@ class OAuthTokenIssuer:
             for value, record in self._refresh_tokens.items()
             if not record.grant.revoked and record.grant.expires_at > now
         }
+        self._access_grants = {
+            value: linked
+            for value, linked in self._access_grants.items()
+            if not linked.revoked and linked.expires_at > now
+        }
         grant.refresh_token = secrets.token_urlsafe(32)
-        grant.access_token = self._issue(grant.client_id, now, grant)
+        grant.access_token = ""
         grant.expires_at = now + _REFRESH_IDLE_TTL
         self._refresh_tokens[grant.refresh_token] = _RefreshToken(grant)
 
@@ -340,23 +354,32 @@ class OAuthTokenIssuer:
         if record.used_at is not None and now - record.used_at >= _REFRESH_GRACE:
             grant.revoked = True
             raise _invalid_grant()
-        _validate_grant_scope(form.get("scope"), grant.scopes)
+        requested = set(form.get("scope", "").split())
+        if not requested.issubset(grant.scopes):
+            raise _OAuthError("invalid_scope", "The scope exceeds the original grant.")
+        scopes = (
+            tuple(scope for scope in grant.scopes if scope in requested)
+            if requested
+            else grant.scopes
+        )
         if record.used_at is None:
             record.used_at = now
             self._rotate(grant, now)
-        return self._refresh_response(grant, now)
+        return self._refresh_response(grant, now, scopes)
 
-    def _refresh_response(self, grant: _RefreshGrant, now: float) -> JSONResponse:
-        # A retry within the grace period returns the current token pair without
-        # creating a second refresh chain. Short access lifetimes can expire first.
+    def _refresh_response(
+        self, grant: _RefreshGrant, now: float, scopes: tuple[str, ...]
+    ) -> JSONResponse:
+        # Keep one refresh chain. A retry can reuse an active access token only
+        # when it matches the requested scope.
         access = self._tokens.get(grant.access_token)
-        if access is None or access.expires_at <= now:
-            grant.access_token = self._issue(grant.client_id, now, grant)
+        if access is None or access.expires_at <= now or access.scopes != scopes:
+            grant.access_token = self._issue(grant.client_id, now, scopes, grant)
             access = self._tokens[grant.access_token]
         return self._token_response(
             grant.access_token,
             ceil(access.expires_at - now),
-            grant.scopes,
+            access.scopes,
             refresh_token=grant.refresh_token,
         )
 
@@ -406,7 +429,7 @@ class OAuthTokenIssuer:
             requested = form.get("scope", "")
             # The Python SDK adds offline_access even for client credentials.
             scopes = _scopes(client, requested, offline=False)
-            token = self._issue(client.client_id, now)
+            token = self._issue(client.client_id, now, scopes)
             return self._token_response(
                 token, self._ttl, scopes, include_empty_scope=bool(requested.split())
             )
@@ -419,21 +442,23 @@ class OAuthTokenIssuer:
         with self._lock:
             now = monotonic()
             access = self._tokens.get(token)
+            if access is not None:
+                grant = access.grant
+                if access.client_id == client.client_id:
+                    del self._tokens[token]
+            elif (refresh := self._refresh_tokens.get(token)) is not None:
+                grant = refresh.grant
+            else:
+                grant = self._access_grants.get(token)
             if (
-                access is not None
-                and access.client_id == client.client_id
-                and self._access_active(access, now)
+                grant is not None
+                and grant.client_id == client.client_id
+                and (
+                    grant.expires_at > now
+                    or (access is not None and access.expires_at > now)
+                )
             ):
-                if access.grant is not None:
-                    access.grant.revoked = True
-                del self._tokens[token]
-            refresh = self._refresh_tokens.get(token)
-            if (
-                refresh is not None
-                and refresh.grant.client_id == client.client_id
-                and refresh.grant.expires_at > now
-            ):
-                refresh.grant.revoked = True
+                grant.revoked = True
         return Response(status_code=200, headers=_NO_CACHE)
 
     def router(self) -> APIRouter:

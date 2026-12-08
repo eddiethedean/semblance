@@ -89,8 +89,11 @@ def test_sdk_uses_token_issued_with_basic_auth(hostname: str) -> None:
 
 
 @pytest.mark.sdk
+@pytest.mark.parametrize(
+    "expire_before_sign_out", [False, True], ids=["valid-token", "expired-token"]
+)
 def test_sdk_pkce_sign_in_refresh_and_sign_out(
-    hostname: str, monkeypatch: pytest.MonkeyPatch
+    hostname: str, monkeypatch: pytest.MonkeyPatch, expire_before_sign_out: bool
 ) -> None:
     elapsed = 0
     start = time.time()
@@ -142,6 +145,13 @@ def test_sdk_pkce_sign_in_refresh_and_sign_out(
         assert rotated.refresh_token
         assert rotated.refresh_token != original.refresh_token
 
+        if expire_before_sign_out:
+            elapsed += rotated.expires_in + 1
+            expired = http.get(
+                "/api/v2/ontologies",
+                headers={"Authorization": f"Bearer {rotated.access_token}"},
+            )
+            assert expired.status_code == 401
         auth.sign_out()
         assert (
             http.get(

@@ -60,6 +60,29 @@ Register `OAuthPublicClient` with an HTTP(S) callback to use
 The mock accepts retries for 60 seconds, rejects later reuse and invalidates
 the grant. SDK sign-out calls `POST /multipass/api/oauth2/revoke_token`.
 
+### Browser origins
+
+Use the same origin for the frontend and the mock, or proxy both `/api` and
+`/multipass/api` through the frontend's dev server and point the OSDK client
+at that server. If the frontend and mock use different ports, they have
+different origins. For direct cross-origin requests, wrap the FastAPI app
+returned by `mock.as_fastapi()`:
+
+```python
+from starlette.middleware.cors import CORSMiddleware
+
+app = CORSMiddleware(
+    mock.as_fastapi(),
+    allow_origins=["http://localhost:8080"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+```
+
+Set `allow_origins` to the frontend's exact origin. Register the frontend's
+callback URL separately. CORS must wrap the mock so it can answer preflight
+requests before strict bearer authentication runs.
+
 ## What 0.1.0 covers
 
 | Level | Operations |
