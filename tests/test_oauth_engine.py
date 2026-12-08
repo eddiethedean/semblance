@@ -9,7 +9,7 @@ from typing import cast
 
 import pytest
 
-from semblance_foundry._oauth_engine import (
+from semblance.oauth import (
     AuthenticatedClient,
     AuthorizationRequest,
     ClientRegistration,
@@ -48,6 +48,28 @@ def clock() -> _Clock:
 @pytest.fixture
 def engine(clock: _Clock) -> OAuthEngine:
     return OAuthEngine((_PUBLIC, _SERVICE), _POLICY, clock=clock)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"access_token_ttl": 0},
+        {"code_ttl": -1},
+        {"refresh_idle_ttl": 0},
+        {"refresh_grace": -1},
+        {"refresh_scope": "two scopes"},
+    ],
+)
+def test_rejects_invalid_oauth_policies(setting: dict[str, int | str]) -> None:
+    with pytest.raises(ValueError):
+        replace(_POLICY, **setting)
+
+
+def test_rejects_duplicate_clients_and_invalid_redirects() -> None:
+    with pytest.raises(ValueError, match="unique"):
+        OAuthEngine((_PUBLIC, _PUBLIC), _POLICY)
+    with pytest.raises(ValueError, match="absolute HTTP"):
+        ClientRegistration("browser", redirect_uris=("/callback",))
 
 
 @pytest.fixture

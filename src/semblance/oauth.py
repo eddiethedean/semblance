@@ -12,7 +12,18 @@ from dataclasses import dataclass, field
 from math import ceil
 from threading import Lock
 from time import monotonic
+from urllib.parse import urlsplit
 from weakref import WeakSet
+
+__all__ = [
+    "AuthenticatedClient",
+    "AuthorizationRequest",
+    "ClientRegistration",
+    "OAuthEngine",
+    "OAuthError",
+    "OAuthPolicy",
+    "TokenSet",
+]
 
 _CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
@@ -20,19 +31,52 @@ _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 
 @dataclass(frozen=True)
 class OAuthPolicy:
+    """Token lifetimes and retry grace in seconds for a local OAuth simulation."""
+
     access_token_ttl: int
     code_ttl: int
     refresh_idle_ttl: int
     refresh_grace: int
     refresh_scope: str | None = None
 
+    def __post_init__(self) -> None:
+        lifetimes = (self.access_token_ttl, self.code_ttl, self.refresh_idle_ttl)
+        if any(type(value) is not int or value <= 0 for value in lifetimes):
+            raise ValueError("OAuth token and code lifetimes must be positive integers")
+        if type(self.refresh_grace) is not int or self.refresh_grace < 0:
+            raise ValueError("OAuth refresh grace must be a nonnegative integer")
+        if self.refresh_scope is not None and (
+            not self.refresh_scope or any(char.isspace() for char in self.refresh_scope)
+        ):
+            raise ValueError("OAuth refresh scope must be a single nonempty scope")
+
 
 @dataclass(frozen=True)
 class ClientRegistration:
+    """A local client registration. A missing secret designates a public client."""
+
     client_id: str
     client_secret: str | None = field(default=None, repr=False)
     redirect_uris: tuple[str, ...] = ()
     scopes: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.client_id or self.client_secret == "":
+            raise ValueError(
+                "OAuth clients require an ID and a nonempty secret if configured"
+            )
+        for uri in self.redirect_uris:
+            url = urlsplit(uri)
+            if (
+                url.scheme not in ("http", "https")
+                or not url.hostname
+                or url.username is not None
+                or "#" in uri
+                or any(char.isspace() for char in uri)
+            ):
+                raise ValueError(
+                    "OAuth redirect URIs must be absolute HTTP(S) URLs without fragments or credentials"
+                )
 
 
 @dataclass(frozen=True, eq=False)
@@ -44,6 +88,8 @@ class AuthenticatedClient:
 
 @dataclass(frozen=True, eq=False)
 class AuthorizationRequest:
+    """Validated authorization request to approve before issuing a code."""
+
     client_id: str
     redirect_uri: str
     redirect_required: bool
@@ -54,6 +100,8 @@ class AuthorizationRequest:
 
 @dataclass(frozen=True)
 class TokenSet:
+    """Issued local tokens and their access scope."""
+
     access_token: str = field(repr=False)
     expires_in: int
     scopes: tuple[str, ...]
@@ -91,6 +139,8 @@ class _AccessToken:
 
 
 class OAuthError(Exception):
+    """An OAuth protocol error independent of the HTTP response format."""
+
     def __init__(self, error: str, description: str) -> None:
         self.error = error
         self.description = description
@@ -102,7 +152,7 @@ def _invalid_grant() -> OAuthError:
 
 
 class OAuthEngine:
-    """Manage registrations and token state belonging to one mock."""
+    """Manage client registrations and in-memory token state for a local simulation."""
 
     def __init__(
         self,
@@ -112,6 +162,8 @@ class OAuthEngine:
         clock: Callable[[], float] = monotonic,
     ) -> None:
         self._clients = {client.client_id: client for client in clients}
+        if len(self._clients) != len(clients):
+            raise ValueError("OAuth client IDs must be unique")
         self._client_handles = {
             client_id: AuthenticatedClient(client_id) for client_id in self._clients
         }
@@ -126,7 +178,13 @@ class OAuthEngine:
         self._refresh_tokens: dict[str, _RefreshToken] = {}
         self._lock = Lock()
 
+    @property
+    def refresh_scope(self) -> str | None:
+        """Return the policy scope used by the HTTP layer to request refresh tokens."""
+        return self._policy.refresh_scope
+
     def authenticate(self, client_id: str, secret: str | None) -> AuthenticatedClient:
+        """Return this engine's client handle after verifying its credentials."""
         client = self._clients.get(client_id)
         if client is not None:
             registered_secret = client.client_secret
@@ -172,6 +230,7 @@ class OAuthEngine:
         requested_scopes: tuple[str, ...] = (),
         allow_refresh: bool = False,
     ) -> AuthorizationRequest:
+        """Validate a PKCE request and bind its redirect, client, and scopes."""
         client = self._clients.get(client_id)
         if client is None or not client.redirect_uris:
             raise OAuthError("unauthorized_client", "Unknown or unauthorized client.")
@@ -197,6 +256,7 @@ class OAuthEngine:
         return request
 
     def issue_code(self, request: AuthorizationRequest) -> str:
+        """Consume an approved, prepared request and issue its one-time code."""
         with self._lock:
             if request not in self._prepared:
                 raise OAuthError(
@@ -222,6 +282,7 @@ class OAuthEngine:
         redirect_uri: str | None,
         scopes: tuple[str, ...] | None,
     ) -> TokenSet:
+        """Exchange a client-bound code and PKCE verifier for a token set."""
         client = self._require_client(handle)
         if not code or not verifier:
             raise OAuthError("invalid_request", "code and code_verifier are required.")
@@ -262,6 +323,7 @@ class OAuthEngine:
     def issue_client_credentials(
         self, handle: AuthenticatedClient, requested_scopes: tuple[str, ...]
     ) -> TokenSet:
+        """Issue an access token for an authenticated confidential client."""
         client = self._require_client(handle)
         if client.client_secret is None:
             raise OAuthError(
@@ -273,6 +335,7 @@ class OAuthEngine:
             return TokenSet(token, self._policy.access_token_ttl, scopes)
 
     def accepts(self, token: str) -> bool:
+        """Return whether this engine accepts the token as a bearer credential."""
         with self._lock:
             access = self._tokens.get(token)
             if access is not None and not self._access_active(access, self._clock()):
@@ -329,6 +392,7 @@ class OAuthEngine:
         token: str,
         requested_scopes: tuple[str, ...] = (),
     ) -> TokenSet:
+        """Rotate a refresh token and optionally narrow the new access scope."""
         client = self._require_client(handle)
         if not token:
             raise OAuthError("invalid_request", "refresh_token is required.")
@@ -381,6 +445,7 @@ class OAuthEngine:
         )
 
     def revoke(self, handle: AuthenticatedClient, token: str) -> None:
+        """Revoke the client's token and its associated refresh grant, if any."""
         client = self._require_client(handle)
         if not token:
             raise OAuthError("invalid_request", "token is required.")

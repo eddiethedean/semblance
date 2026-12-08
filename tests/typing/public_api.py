@@ -3,6 +3,8 @@
 import random
 from typing import Any, assert_type
 
+from fastapi import APIRouter
+
 from semblance import (
     LinkProtocol,
     PageSlice,
@@ -10,6 +12,13 @@ from semblance import (
     SemblanceAPI,
     register_link,
 )
+from semblance.oauth import (
+    AuthenticatedClient,
+    ClientRegistration,
+    OAuthEngine,
+    OAuthPolicy,
+)
+from semblance.oauth_http import create_oauth_router
 from semblance_databricks import DatabricksMock
 from semblance_foundry import FoundryMock
 
@@ -36,6 +45,11 @@ assert_type(
     PaginatedResponse[str](items=["item"], total=1, limit=10, offset=0).items,
     list[str],
 )
+issuer = OAuthEngine(
+    (ClientRegistration("local-client", "example-secret"),), OAuthPolicy(60, 30, 300, 5)
+)
+assert_type(issuer.authenticate("local-client", "example-secret"), AuthenticatedClient)
+assert_type(create_oauth_router(issuer), APIRouter)
 
 
 class CustomLink:

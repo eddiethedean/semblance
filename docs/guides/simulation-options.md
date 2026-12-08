@@ -39,7 +39,10 @@ With a fixed global or request seed, error selection restarts from that seed on 
 
 ## Bearer tokens
 
-When `bearer_tokens` is set to a non-empty allow-list, the route requires `Authorization: Bearer <token>` matching the list. Missing, malformed, or unknown tokens return 401 `Unauthorized` (the presented token is never echoed). Omit the kwarg (or pass an empty sequence) to leave the route open.
+When `bearer_tokens` is set to a non-empty allow-list, the route requires `Authorization: Bearer <token>` matching the list. Missing, malformed, or unknown tokens return 401 `Unauthorized` (the presented token is never echoed). With neither a static token list nor an `oauth` engine, the route stays open.
+
+Use `oauth=issuer` to accept issued tokens. When both options are present,
+either credential works. See [OAuth simulation](oauth.md).
 
 ```python
 @api.get(

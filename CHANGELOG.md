@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add local OAuth simulations with a shared token engine, configurable FastAPI
+  routes, and opt-in bearer authentication for Semblance routes.
+
 ## [0.10.0] - 2026-10-27
 
 ### Breaking
