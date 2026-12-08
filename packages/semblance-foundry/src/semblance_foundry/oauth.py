@@ -26,6 +26,7 @@ _NO_CACHE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 _CODE_TTL = 10 * 60
 _REFRESH_IDLE_TTL = 30 * 24 * 60 * 60
 _REFRESH_GRACE = 60
+_OFFLINE_SCOPE = "offline_access"
 
 
 def _error_response(request: Request, exc: OAuthError) -> JSONResponse:
@@ -89,11 +90,6 @@ def _client_credentials(
         raise OAuthError("invalid_client", "Invalid client credentials.") from None
 
 
-def _api_scopes(client: ClientRegistration, requested: list[str]) -> tuple[str, ...]:
-    scopes = dict.fromkeys(requested or client.scopes or ())
-    return tuple(scope for scope in scopes if scope != "offline_access")
-
-
 def _redirect(uri: str, state: str | None, **parameters: str) -> RedirectResponse:
     if state is not None:
         parameters["state"] = state
@@ -147,6 +143,7 @@ class OAuthTokenIssuer:
             code_ttl=_CODE_TTL,
             refresh_idle_ttl=_REFRESH_IDLE_TTL,
             refresh_grace=_REFRESH_GRACE,
+            refresh_scope=_OFFLINE_SCOPE,
         )
         self._engine = OAuthEngine(registrations, policy, clock=lambda: monotonic())
         self._auto_approve = auto_approve
@@ -169,26 +166,21 @@ class OAuthTokenIssuer:
 
     def _authorize(self, request: Request) -> Response:
         params = _unique_parameters(request.query_params.multi_items())
+        requested = tuple(params.get("scope", "").split())
         authorization = self._engine.prepare_authorization(
             client_id=params.get("client_id", ""),
             redirect_uri=params.get("redirect_uri"),
             response_type=params.get("response_type"),
             challenge=params.get("code_challenge", ""),
             challenge_method=params.get("code_challenge_method"),
+            requested_scopes=requested,
+            allow_refresh=_OFFLINE_SCOPE in requested,
         )
-        requested = params.get("scope", "").split()
-        scopes = _api_scopes(authorization.client, requested)
-        self._engine.validate_scopes(authorization.client, scopes)
-        allow_refresh = "offline_access" in requested
-        if allow_refresh:
-            scopes = (*scopes, "offline_access")
         state = params.get("state")
         if not self._auto_approve:
             return _redirect(authorization.redirect_uri, state, error="access_denied")
 
-        code = self._engine.issue_code(
-            authorization, scopes, allow_refresh=allow_refresh
-        )
+        code = self._engine.issue_code(authorization)
         return _redirect(authorization.redirect_uri, state, code=code)
 
     def _grant(self, request: Request, form: dict[str, str]) -> JSONResponse:
@@ -206,26 +198,24 @@ class OAuthTokenIssuer:
 
         client = self._engine.authenticate(*_client_credentials(request, form))
         scope = form.get("scope", "")
-        requested = scope.split()
+        requested = tuple(scope.split())
         if grant_type == "authorization_code":
             tokens = self._engine.exchange_code(
                 client,
                 code=form.get("code", ""),
                 verifier=form.get("code_verifier", ""),
                 redirect_uri=form.get("redirect_uri"),
-                scopes=tuple(requested) if scope else None,
+                scopes=requested if scope else None,
             )
             return _token_response(tokens)
         if grant_type == "refresh_token":
             tokens = self._engine.refresh(
-                client, form.get("refresh_token", ""), tuple(requested)
+                client, form.get("refresh_token", ""), requested
             )
             return _token_response(tokens)
 
         # The Python SDK adds offline_access even for client credentials.
-        tokens = self._engine.issue_client_credentials(
-            client, _api_scopes(client, requested)
-        )
+        tokens = self._engine.issue_client_credentials(client, requested)
         return _token_response(tokens, include_empty_scope=bool(requested))
 
     def router(self) -> APIRouter:

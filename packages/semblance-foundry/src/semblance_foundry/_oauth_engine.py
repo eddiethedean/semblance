@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from math import ceil
 from threading import Lock
 from time import monotonic
+from weakref import WeakSet
 
 _CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
@@ -23,6 +24,7 @@ class OAuthPolicy:
     code_ttl: int
     refresh_idle_ttl: int
     refresh_grace: int
+    refresh_scope: str | None = None
 
 
 @dataclass(frozen=True)
@@ -33,12 +35,21 @@ class ClientRegistration:
     scopes: tuple[str, ...] | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
+class AuthenticatedClient:
+    """Client handle issued by one engine after authentication."""
+
+    _client_id: str
+
+
+@dataclass(frozen=True, eq=False)
 class AuthorizationRequest:
-    client: ClientRegistration
+    client_id: str
     redirect_uri: str
     redirect_required: bool
     challenge: str
+    scopes: tuple[str, ...]
+    allow_refresh: bool
 
 
 @dataclass(frozen=True)
@@ -52,8 +63,6 @@ class TokenSet:
 @dataclass(frozen=True)
 class _AuthorizationCode:
     request: AuthorizationRequest
-    scopes: tuple[str, ...]
-    allow_refresh: bool
     expires_at: float
 
 
@@ -103,8 +112,13 @@ class OAuthEngine:
         clock: Callable[[], float] = monotonic,
     ) -> None:
         self._clients = {client.client_id: client for client in clients}
+        self._client_handles = {
+            client_id: AuthenticatedClient(client_id) for client_id in self._clients
+        }
         self._policy = policy
         self._clock = clock
+        # Denied requests can be discarded by the caller without retaining state.
+        self._prepared: WeakSet[AuthorizationRequest] = WeakSet()
         self._codes: dict[str, _AuthorizationCode] = {}
         self._tokens: dict[str, _AccessToken] = {}
         # Keep access token handles for revocation after bearer validation expires.
@@ -112,23 +126,40 @@ class OAuthEngine:
         self._refresh_tokens: dict[str, _RefreshToken] = {}
         self._lock = Lock()
 
-    def authenticate(self, client_id: str, secret: str | None) -> ClientRegistration:
+    def authenticate(self, client_id: str, secret: str | None) -> AuthenticatedClient:
         client = self._clients.get(client_id)
         if client is not None:
             registered_secret = client.client_secret
             if registered_secret is None:
                 if secret is None:
-                    return client
+                    return self._client_handles[client_id]
             elif secret is not None and hmac.compare_digest(
                 secret.encode("utf-8"), registered_secret.encode("utf-8")
             ):
-                return client
+                return self._client_handles[client_id]
         raise OAuthError("invalid_client", "Invalid client credentials.")
 
-    @staticmethod
-    def validate_scopes(client: ClientRegistration, scopes: tuple[str, ...]) -> None:
+    def _require_client(self, handle: AuthenticatedClient) -> ClientRegistration:
+        if (
+            not isinstance(handle, AuthenticatedClient)
+            or self._client_handles.get(handle._client_id) is not handle
+        ):
+            raise OAuthError(
+                "invalid_client", "The client must authenticate with this server."
+            )
+        return self._clients[handle._client_id]
+
+    def _validate_scopes(
+        self, client: ClientRegistration, requested: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        scopes = tuple(
+            scope
+            for scope in dict.fromkeys(requested or client.scopes or ())
+            if scope != self._policy.refresh_scope
+        )
         if client.scopes is not None and not set(scopes).issubset(client.scopes):
             raise OAuthError("invalid_scope", "The client cannot request those scopes.")
+        return scopes
 
     def prepare_authorization(
         self,
@@ -138,6 +169,8 @@ class OAuthEngine:
         response_type: str | None,
         challenge: str,
         challenge_method: str | None,
+        requested_scopes: tuple[str, ...] = (),
+        allow_refresh: bool = False,
     ) -> AuthorizationRequest:
         client = self._clients.get(client_id)
         if client is None or not client.redirect_uris:
@@ -153,37 +186,43 @@ class OAuthEngine:
             raise OAuthError(
                 "invalid_request", "A valid S256 PKCE challenge is required."
             )
-        return AuthorizationRequest(client, redirect_uri, redirect_required, challenge)
-
-    def issue_code(
-        self,
-        request: AuthorizationRequest,
-        scopes: tuple[str, ...],
-        *,
-        allow_refresh: bool,
-    ) -> str:
-        code = secrets.token_urlsafe(32)
+        scopes = self._validate_scopes(client, requested_scopes)
+        if allow_refresh and self._policy.refresh_scope is not None:
+            scopes = (*scopes, self._policy.refresh_scope)
+        request = AuthorizationRequest(
+            client_id, redirect_uri, redirect_required, challenge, scopes, allow_refresh
+        )
         with self._lock:
+            self._prepared.add(request)
+        return request
+
+    def issue_code(self, request: AuthorizationRequest) -> str:
+        with self._lock:
+            if request not in self._prepared:
+                raise OAuthError(
+                    "invalid_request", "Authorization must be prepared by this server."
+                )
+            self._prepared.remove(request)
+            code = secrets.token_urlsafe(32)
             now = self._clock()
             while self._codes:
                 oldest = next(iter(self._codes))
                 if self._codes[oldest].expires_at > now:
                     break
                 del self._codes[oldest]
-            self._codes[code] = _AuthorizationCode(
-                request, scopes, allow_refresh, now + self._policy.code_ttl
-            )
+            self._codes[code] = _AuthorizationCode(request, now + self._policy.code_ttl)
         return code
 
     def exchange_code(
         self,
-        client: ClientRegistration,
+        handle: AuthenticatedClient,
         *,
         code: str,
         verifier: str,
         redirect_uri: str | None,
         scopes: tuple[str, ...] | None,
     ) -> TokenSet:
+        client = self._require_client(handle)
         if not code or not verifier:
             raise OAuthError("invalid_request", "code and code_verifier are required.")
         with self._lock:
@@ -192,7 +231,7 @@ class OAuthEngine:
             if pending is None or pending.expires_at <= now:
                 raise _invalid_grant()
             request = pending.request
-            if request.client.client_id != client.client_id:
+            if request.client_id != client.client_id:
                 raise _invalid_grant()
             if (
                 request.redirect_required or redirect_uri is not None
@@ -207,27 +246,28 @@ class OAuthEngine:
                 challenge.rstrip(b"="), request.challenge.encode("ascii")
             ):
                 raise _invalid_grant()
-            if scopes is not None and set(scopes) != set(pending.scopes):
+            if scopes is not None and set(scopes) != set(request.scopes):
                 raise OAuthError(
                     "invalid_scope", "The scope must match the original grant."
                 )
             del self._codes[code]
 
-            if pending.allow_refresh:
-                grant = _RefreshGrant(client.client_id, pending.scopes)
+            if request.allow_refresh:
+                grant = _RefreshGrant(client.client_id, request.scopes)
                 self._rotate(grant, now)
-                return self._refresh_result(grant, now, pending.scopes)
-            token = self._issue(client.client_id, now, pending.scopes)
-            return TokenSet(token, self._policy.access_token_ttl, pending.scopes)
+                return self._refresh_result(grant, now, request.scopes)
+            token = self._issue(client.client_id, now, request.scopes)
+            return TokenSet(token, self._policy.access_token_ttl, request.scopes)
 
     def issue_client_credentials(
-        self, client: ClientRegistration, scopes: tuple[str, ...]
+        self, handle: AuthenticatedClient, requested_scopes: tuple[str, ...]
     ) -> TokenSet:
+        client = self._require_client(handle)
         if client.client_secret is None:
             raise OAuthError(
                 "unauthorized_client", "This grant requires a confidential client."
             )
-        self.validate_scopes(client, scopes)
+        scopes = self._validate_scopes(client, requested_scopes)
         with self._lock:
             token = self._issue(client.client_id, self._clock(), scopes)
             return TokenSet(token, self._policy.access_token_ttl, scopes)
@@ -285,10 +325,11 @@ class OAuthEngine:
 
     def refresh(
         self,
-        client: ClientRegistration,
+        handle: AuthenticatedClient,
         token: str,
         requested_scopes: tuple[str, ...] = (),
     ) -> TokenSet:
+        client = self._require_client(handle)
         if not token:
             raise OAuthError("invalid_request", "refresh_token is required.")
         with self._lock:
@@ -339,7 +380,8 @@ class OAuthEngine:
             grant.refresh_token,
         )
 
-    def revoke(self, client: ClientRegistration, token: str) -> None:
+    def revoke(self, handle: AuthenticatedClient, token: str) -> None:
+        client = self._require_client(handle)
         if not token:
             raise OAuthError("invalid_request", "token is required.")
         with self._lock:
