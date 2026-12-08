@@ -58,6 +58,9 @@ def engine(clock: _Clock) -> OAuthEngine:
         {"refresh_idle_ttl": 0},
         {"refresh_grace": -1},
         {"refresh_scope": "two scopes"},
+        {"rotate_refresh_tokens": 1},
+        {"refresh_absolute_ttl": 99},
+        {"refresh_absolute_ttl": 100, "rotate_refresh_tokens": False},
     ],
 )
 def test_rejects_invalid_oauth_policies(setting: dict[str, int | str]) -> None:
@@ -120,6 +123,8 @@ def test_authenticates_clients_without_http(
         engine.issue_client_credentials(browser, _SCOPES)
     with pytest.raises(OAuthError, match="invalid_scope"):
         engine.issue_client_credentials(service, ("other:read",))
+    with pytest.raises(OAuthError, match="invalid_scope"):
+        engine.issue_client_credentials(service, ("offline_access",))
 
     tokens = engine.issue_client_credentials(service, _SCOPES)
     assert tokens.scopes == _SCOPES
@@ -278,3 +283,43 @@ def test_refresh_idle_timeout_is_configurable(
     clock.now = 199
     with pytest.raises(OAuthError, match="invalid_grant"):
         engine.refresh(browser, rotated.refresh_token)
+
+
+def test_refresh_can_keep_token_without_rotation(
+    clock: _Clock, browser: AuthenticatedClient
+) -> None:
+    policy = replace(_POLICY, rotate_refresh_tokens=False)
+    stable_engine = OAuthEngine((_PUBLIC, _SERVICE), policy, clock=clock)
+    client = stable_engine.authenticate(_PUBLIC.client_id, None)
+    original = _exchange(stable_engine, _code(stable_engine))
+    assert original.refresh_token is not None
+
+    clock.now = 10
+    refreshed = stable_engine.refresh(client, original.refresh_token)
+    assert refreshed.refresh_token == original.refresh_token
+    assert refreshed.access_token != original.access_token
+
+    clock.now = 20
+    refreshed_again = stable_engine.refresh(client, original.refresh_token)
+    assert refreshed_again.refresh_token == original.refresh_token
+
+
+def test_absolute_session_timeout_caps_rotated_refresh_lifetime(
+    clock: _Clock,
+) -> None:
+    policy = replace(_POLICY, refresh_absolute_ttl=125)
+    capped_engine = OAuthEngine((_PUBLIC, _SERVICE), policy, clock=clock)
+    client = capped_engine.authenticate(_PUBLIC.client_id, None)
+    original = _exchange(capped_engine, _code(capped_engine))
+    assert original.refresh_token is not None
+
+    clock.now = 90
+    rotated = capped_engine.refresh(client, original.refresh_token)
+    assert rotated.refresh_token is not None
+    clock.now = 124
+    last = capped_engine.refresh(client, rotated.refresh_token)
+    assert last.refresh_token is not None
+
+    clock.now = 125
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        capped_engine.refresh(client, last.refresh_token)

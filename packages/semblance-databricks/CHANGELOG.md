@@ -10,6 +10,10 @@ All notable changes to `semblance-databricks` are documented in this file.
   with Databricks discovery and token endpoints.
 - Accept locally issued OAuth access tokens in strict auth mode.
 - Verify `databricks-sdk==0.57.0` OAuth M2M against a loopback server in CI.
+- Add Databricks workspace OAuth U2M authorization with S256 PKCE and refresh tokens.
+- Support public app registrations, configurable single-use refresh rotation, and
+  an optional absolute session lifetime.
+- Verify the pinned SDK consent callback and rotated refresh flow over loopback HTTP.
 
 ## [0.2.0] - 2026-10-27
 
@@ -66,7 +70,8 @@ Workspace compute / jobs / artifacts / permissions / SQL-statement MVP (Phase 10
 - Invalid JSON bodies return 400 instead of empty-object creates
 - DBFS put stores base64 contents and refuses path traversal in the temp-dir backend
 
-[Unreleased]: https://github.com/eddiethedean/semblance/compare/databricks-v0.2.0...HEAD
+[Unreleased]: https://github.com/eddiethedean/semblance/compare/databricks-v0.3.0...HEAD
+[0.4.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.3.0...databricks-v0.4.0
 [0.3.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.2.0...databricks-v0.3.0
 [0.2.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.2...databricks-v0.2.0
 [0.1.2]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.1...databricks-v0.1.2

@@ -66,9 +66,10 @@ Environment variables for local clients (not Databricks credentials): `SEMBLANCE
 - `strict` — accept configured static tokens and active OAuth access tokens
 
 Authentication errors never echo credentials. Set `oauth_clients` to enable local
-workspace OAuth for configured service principals. The SDK discovers endpoints at
-`/oidc/.well-known/oauth-authorization-server` and requests client-credentials
-tokens at `/oidc/v1/token`. Strict auth accepts those tokens until they expire.
+workspace OAuth. Confidential clients with a secret can use client credentials;
+public or confidential clients with registered `redirect_uris` can use browser
+authorization with PKCE and `offline_access` refresh tokens. Strict auth accepts
+active access tokens until they expire.
 
 ```python
 from semblance_databricks import (
@@ -87,9 +88,24 @@ dbx.load_bundled_fixture()
 app = dbx.as_fastapi()
 ```
 
-Workspace OAuth supports the `all-apis` scope. Access tokens expire after one
-hour by default. The SDK obtains a new token with client credentials when the
-current one expires. Use local test credentials with this mock.
+The pinned SDK discovers `/oidc/v1/authorize` and `/oidc/v1/token` through the
+workspace OpenID configuration and authorization-server metadata. The mock
+auto-approves valid local authorization requests and redirects the code and
+caller-supplied `state` to the registered callback. Access tokens last one hour
+and refresh tokens seven days by default, matching Databricks custom app
+integration defaults. Set
+`oauth_refresh_token_rotation=True` to model single-use rotation, with an
+optional `oauth_absolute_session_ttl` cap. These lifetime values are seconds.
+See Databricks' [OAuth U2M guide](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-u2m)
+and [custom OAuth app policy](https://docs.databricks.com/api/o-auth/v1/create-custom-o-auth-app-integration)
+for the upstream protocol and policy fields represented here.
+
+```python
+OAuthClientCredentials(
+    client_id="local-user-app",
+    redirect_uris=("http://localhost:8020/callback",),
+)
+```
 
 ## Fixtures
 
@@ -101,7 +117,7 @@ YAML/JSON version 1. Extra fields are rejected. Fixtures are **data only**. Secr
 
 List endpoints use `page_size` or `limit` plus `page_token` / `next_page_token`. Tokens are opaque and checksummed. Tampering returns 400 `INVALID_PARAMETER_VALUE`.
 
-## Known unsupported (0.3.0)
+## Known unsupported (0.4.0)
 
 - Unity Catalog, Model Serving, DLT / Spark Declarative Pipelines
 - Jobs API 2.0 as primary (optional 2.1 aliases are representative)

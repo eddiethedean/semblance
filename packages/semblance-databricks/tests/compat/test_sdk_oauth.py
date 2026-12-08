@@ -88,3 +88,89 @@ def test_workspace_client_reacquires_expired_access_token(
 
     assert [cluster.cluster_id for cluster in workspace.clusters.list()] == CLUSTER_IDS
     assert workspace.config.authenticate()["Authorization"] != original
+
+
+@pytest.mark.sdk
+def test_sdk_u2m_pkce_callback_refreshes_with_rotated_token(
+    serve_databricks, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    import requests
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.config import Config
+    from databricks.sdk.oauth import OAuthClient, SessionCredentials
+
+    elapsed = 0.0
+
+    class SDKClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=elapsed)
+
+    monkeypatch.setattr(mock_oauth, "monotonic", lambda: elapsed)
+    from databricks.sdk import oauth as sdk_oauth
+
+    monkeypatch.setattr(sdk_oauth, "datetime", SDKClock)
+    redirect_url = "http://localhost:8020/callback"
+    hostname = serve_databricks(
+        DatabricksMockConfig(
+            auth="strict",
+            oauth_clients=(
+                OAuthClientCredentials(
+                    CLIENT_ID,
+                    redirect_uris=(redirect_url,),
+                ),
+            ),
+            oauth_access_token_ttl=3600,
+            oauth_refresh_token_ttl=10_000,
+            oauth_refresh_token_rotation=True,
+            oauth_absolute_session_ttl=20_000,
+        )
+    )
+    host = f"http://{hostname}"
+    oauth_client = OAuthClient.from_host(
+        host,
+        CLIENT_ID,
+        redirect_url,
+    )
+    consent = oauth_client.initiate_consent()
+    authorization_parameters = parse_qs(urlsplit(consent.authorization_url).query)
+    assert authorization_parameters["scope"] == ["all-apis offline_access"]
+    assert authorization_parameters["code_challenge_method"] == ["S256"]
+    authorization = requests.get(
+        consent.authorization_url, allow_redirects=False, timeout=5
+    )
+    assert authorization.status_code == 302
+    callback = parse_qs(urlsplit(authorization.headers["location"]).query)
+    assert callback["state"] == [consent.as_dict()["state"]]
+    session: SessionCredentials = consent.exchange_callback_parameters(
+        {name: values[0] for name, values in callback.items()}
+    )
+    original_token = session.token()
+    assert original_token.access_token
+    assert original_token.refresh_token
+
+    config = Config(
+        host=host,
+        credentials_provider=session,
+        disable_async_token_refresh=True,
+        config_file=str(tmp_path / "databrickscfg"),
+    )
+    workspace = WorkspaceClient(config=config)
+    assert [cluster.cluster_id for cluster in workspace.clusters.list()] == CLUSTER_IDS
+
+    elapsed = 3601
+    with requests.Session() as http:
+        http.trust_env = False
+        expired = http.get(
+            f"{host}{CLUSTERS_PATH}",
+            headers={"Authorization": f"Bearer {original_token.access_token}"},
+            timeout=5,
+        )
+    assert expired.status_code == 401
+
+    assert [cluster.cluster_id for cluster in workspace.clusters.list()] == CLUSTER_IDS
+    refreshed_token = session.token()
+    assert refreshed_token.access_token != original_token.access_token
+    assert refreshed_token.refresh_token != original_token.refresh_token
