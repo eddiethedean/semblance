@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, Response
 
 from semblance_databricks.config import DatabricksMockConfig
 from semblance_databricks.errors import databricks_error_body
+from semblance_databricks.oauth import DatabricksOAuth
 
 REQUEST_ID_HEADER = "x-databricks-request-id"
 ORG_ID_HEADER = "x-databricks-org-id"
@@ -58,10 +59,12 @@ class DatabricksMiddleware(BaseHTTPMiddleware):
         app: Any,
         config: DatabricksMockConfig,
         rng: random.Random,
+        oauth: DatabricksOAuth | None = None,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._rng = rng
+        self._oauth = oauth
         self._limiter = _SlidingWindow()
         self._req_n = 0
 
@@ -86,7 +89,8 @@ class DatabricksMiddleware(BaseHTTPMiddleware):
                 self._stamp(response, request_id)
                 return response
 
-        auth_error = self._check_auth(request)
+        oauth_request = self._oauth is not None and self._oauth.handles(request)
+        auth_error = None if oauth_request else self._check_auth(request)
         if auth_error is not None:
             self._stamp(auth_error, request_id)
             return auth_error
@@ -137,7 +141,9 @@ class DatabricksMiddleware(BaseHTTPMiddleware):
                 content=databricks_error_body("UNAUTHENTICATED", "Missing credentials"),
             )
         allowed = {g.token for g in self._config.tokens}
-        if token not in allowed:
+        if token not in allowed and (
+            self._oauth is None or not self._oauth.accepts(token)
+        ):
             return JSONResponse(
                 status_code=401,
                 content=databricks_error_body("UNAUTHENTICATED", "Invalid credentials"),
