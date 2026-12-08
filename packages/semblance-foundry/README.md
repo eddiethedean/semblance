@@ -125,16 +125,26 @@ Confidential clients can also use PKCE by configuring `redirect_uris` on
 `OAuthClientCredentials`. They authenticate on token and revocation requests
 with form credentials or HTTP Basic.
 
+For browser clients, serve the frontend and mock from the same origin or proxy
+`/api` and `/multipass/api` through the frontend's dev server and use that server
+as the Foundry base URL. If the frontend calls the mock directly from a different
+origin, configure CORS for the frontend origin. Registering its callback URL
+alone does not allow the browser to exchange the code across origins.
+
 Request `offline_access` during authorization to receive a refresh token. Each
-successful refresh rotates the token and keeps the original scopes. Retrying a
-used token within 60 seconds returns the current token pair. Reuse after the
-grace period invalidates the grant and its access tokens. Refresh tokens expire
-after 30 days without use.
+successful refresh rotates the refresh token. An optional `scope` field narrows
+the new access token to a subset of the original scopes. The refresh token
+keeps the original grant. A retry within 60 seconds keeps the current refresh
+token and honors the requested access scope. Reuse after the grace period
+invalidates the grant and its access tokens. Refresh tokens expire after 30 days
+without use.
 
 `POST /multipass/api/oauth2/revoke_token` accepts a form encoded `token` and
 the client ID (plus the secret or HTTP Basic for confidential clients). Revoking
-a user access or refresh token invalidates the associated grant. For a client
-credentials token, it invalidates that token. Repeated revocations return HTTP 200.
+a user access or refresh token invalidates the associated grant. An expired
+access token can still revoke its grant while the refresh token remains valid.
+For a client credentials token, revocation invalidates that token. Repeated
+revocations return HTTP 200.
 
 ## Fixtures
 

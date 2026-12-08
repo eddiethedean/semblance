@@ -22,6 +22,7 @@ ONTOLOGIES_PATH = "/api/v2/ontologies"
 CLIENT_ID = "local:service"
 CLIENT_SECRET = "fake +:sécret"
 SCOPE = "api:use-ontologies-read"
+WRITE_SCOPE = "api:use-ontologies-write"
 GRANT = {"grant_type": "client_credentials"}
 FORM = {**GRANT, "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET}
 PUBLIC_ID = "local-browser"
@@ -58,7 +59,7 @@ def oauth_config() -> FoundryMockConfig:
         tokens=(TokenGrant("static-token"),),
         oauth_clients=(
             OAuthClientCredentials(CLIENT_ID, CLIENT_SECRET, (SCOPE,), (REDIRECT,)),
-            OAuthPublicClient(PUBLIC_ID, (REDIRECT,), (SCOPE,)),
+            OAuthPublicClient(PUBLIC_ID, (REDIRECT,), (SCOPE, WRITE_SCOPE)),
             OAuthPublicClient(OTHER_ID, (REDIRECT,), (SCOPE,)),
         ),
         oauth_access_token_ttl=10,
@@ -354,6 +355,74 @@ def test_inactive_refresh_token_expires(
     response = oauth_client.post(TOKEN_PATH, data=_refresh(first["refresh_token"]))
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_grant"
+
+
+def test_refresh_can_request_narrower_access_without_changing_the_grant(
+    oauth_client: TestClient,
+) -> None:
+    original_scope = f"{SCOPE} {WRITE_SCOPE} offline_access"
+    code = _code(oauth_client, scope=original_scope)
+    first = oauth_client.post(TOKEN_PATH, data={**EXCHANGE, "code": code}).json()
+    assert first["scope"] == original_scope
+    refresh = _refresh(first["refresh_token"])
+
+    expanded = oauth_client.post(
+        TOKEN_PATH, data={**refresh, "scope": f"{SCOPE} api:use-filesystem-read"}
+    )
+    assert expanded.status_code == 400
+    assert expanded.json()["error"] == "invalid_scope"
+
+    request = {**refresh, "scope": SCOPE}
+    narrowed = oauth_client.post(TOKEN_PATH, data=request)
+    assert narrowed.status_code == 200
+    narrow_tokens = narrowed.json()
+    assert narrow_tokens["scope"] == SCOPE
+    assert narrow_tokens["refresh_token"] != first["refresh_token"]
+    retry = oauth_client.post(TOKEN_PATH, data=request).json()
+    assert retry["access_token"] == narrow_tokens["access_token"]
+    assert retry["refresh_token"] == narrow_tokens["refresh_token"]
+
+    full = oauth_client.post(TOKEN_PATH, data=_refresh(narrow_tokens["refresh_token"]))
+    assert full.status_code == 200
+    full_tokens = full.json()
+    assert full_tokens["scope"] == original_scope
+
+    # A delayed retry must still honor the narrower scope after another rotation.
+    delayed = oauth_client.post(TOKEN_PATH, data=request).json()
+    assert delayed["scope"] == SCOPE
+    assert delayed["access_token"] != full_tokens["access_token"]
+    assert delayed["refresh_token"] == full_tokens["refresh_token"]
+
+
+@pytest.mark.parametrize("expire_via", ["lookup", "issuance"])
+def test_sign_out_with_expired_access_token_revokes_the_grant(
+    oauth_client: TestClient, monkeypatch: pytest.MonkeyPatch, expire_via: str
+) -> None:
+    now = 0.0
+    monkeypatch.setattr(oauth, "monotonic", lambda: now)
+    code = _code(oauth_client)
+    first = oauth_client.post(TOKEN_PATH, data={**EXCHANGE, "code": code}).json()
+    now = 5.0
+    rotated = oauth_client.post(
+        TOKEN_PATH, data=_refresh(first["refresh_token"])
+    ).json()
+    now = 10.0
+    expired = _bearer(first["access_token"])
+    if expire_via == "lookup":
+        assert oauth_client.get(ONTOLOGIES_PATH, headers=expired).status_code == 401
+    else:
+        assert oauth_client.post(TOKEN_PATH, data=FORM).status_code == 200
+    current = _bearer(rotated["access_token"])
+    assert oauth_client.get(ONTOLOGIES_PATH, headers=current).status_code == 200
+
+    response = oauth_client.post(
+        REVOKE_PATH, data={"client_id": PUBLIC_ID, "token": first["access_token"]}
+    )
+    assert response.status_code == 200
+    assert oauth_client.get(ONTOLOGIES_PATH, headers=current).status_code == 401
+    rejected = oauth_client.post(TOKEN_PATH, data=_refresh(rotated["refresh_token"]))
+    assert rejected.status_code == 400
+    assert rejected.json()["error"] == "invalid_grant"
 
 
 @pytest.mark.parametrize("token_type", ["access_token", "refresh_token"])
