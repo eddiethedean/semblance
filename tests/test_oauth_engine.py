@@ -75,6 +75,31 @@ def test_rejects_duplicate_clients_and_invalid_redirects() -> None:
         ClientRegistration("browser", redirect_uris=("/callback",))
 
 
+def test_client_credentials_can_be_disabled_for_confidential_browser_client() -> None:
+    browser = ClientRegistration(
+        "confidential-browser",
+        "browser-secret",
+        redirect_uris=(_REDIRECT,),
+        scopes=_SCOPES,
+        allow_client_credentials=False,
+    )
+    engine = OAuthEngine((browser,), _POLICY)
+
+    with pytest.raises(OAuthError, match="unauthorized_client"):
+        engine.issue_client_credentials(
+            engine.authenticate(browser.client_id, "browser-secret"), _SCOPES
+        )
+
+
+def test_accepts_can_require_access_token_scopes(engine: OAuthEngine) -> None:
+    code = _code(engine)
+    tokens = _exchange(engine, code)
+
+    assert engine.accepts(tokens.access_token)
+    assert engine.accepts(tokens.access_token, ("records:read",))
+    assert not engine.accepts(tokens.access_token, ("offline_access",))
+
+
 @pytest.fixture
 def browser(engine: OAuthEngine) -> AuthenticatedClient:
     return engine.authenticate(_PUBLIC.client_id, None)

@@ -29,14 +29,19 @@ def _client(*, root_path: str = "", ttl: int = 3600) -> TestClient:
 
 
 def _user_client(
-    *, rotate: bool = False, absolute_ttl: int | None = None
+    *,
+    rotate: bool = False,
+    absolute_ttl: int | None = None,
+    client_secret: str | None = None,
 ) -> TestClient:
     mock = DatabricksMock(
         DatabricksMockConfig(
             auth="strict",
             oauth_clients=(
                 OAuthClientCredentials(
-                    "user-app", redirect_uris=("http://localhost:8020/callback",)
+                    "user-app",
+                    client_secret,
+                    redirect_uris=("http://localhost:8020/callback",),
                 ),
             ),
             oauth_access_token_ttl=60,
@@ -46,6 +51,44 @@ def _user_client(
         )
     ).load_bundled_fixture()
     return TestClient(mock.as_fastapi())
+
+
+def _issue_user_token(client: TestClient, scope: str) -> dict[str, object]:
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
+    verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+    challenge = challenge.rstrip(b"=").decode()
+    redirect_uri = "http://localhost:8020/callback"
+    authorize = client.get(
+        "/oidc/v1/authorize",
+        params={
+            "response_type": "code",
+            "client_id": "user-app",
+            "redirect_uri": redirect_uri,
+            "scope": scope,
+            "state": "sdk-state",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+        follow_redirects=False,
+    )
+    assert authorize.status_code == 302
+    code = parse_qs(urlsplit(authorize.headers["location"]).query)["code"][0]
+    token = client.post(
+        _TOKEN_PATH,
+        data={
+            "grant_type": "authorization_code",
+            "client_id": "user-app",
+            "code": code,
+            "code_verifier": verifier,
+            "redirect_uri": redirect_uri,
+        },
+    )
+    assert token.status_code == 200
+    return token.json()
 
 
 def test_workspace_oauth_discovery_describes_client_credentials() -> None:
@@ -72,13 +115,15 @@ def test_workspace_oauth_discovery_describes_client_credentials() -> None:
     }
 
 
-def test_oidc_configuration_alias_matches_sdk_discovery() -> None:
+def test_openid_configuration_path_is_an_endpoint_discovery_alias() -> None:
     response = _client().get("/oidc/.well-known/openid-configuration")
 
     assert response.status_code == 200
     assert response.json()["authorization_endpoint"] == (
         "http://testserver/oidc/v1/authorize"
     )
+    assert "subject_types_supported" not in response.json()
+    assert "id_token_signing_alg_values_supported" not in response.json()
 
 
 def test_oidc_configuration_proxy_prefix_is_advertised_once() -> None:
@@ -212,6 +257,18 @@ def test_client_credentials_rejects_bad_secret_and_unapproved_scope() -> None:
     assert m2m_offline_access.json()["error"] == "invalid_scope"
 
 
+def test_client_credentials_is_disabled_for_confidential_browser_client() -> None:
+    client = _user_client(client_secret="user-secret")
+    response = client.post(
+        _TOKEN_PATH,
+        auth=("user-app", "user-secret"),
+        data={"grant_type": "client_credentials", "scope": "all-apis"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "unauthorized_client"
+
+
 def test_client_credentials_rejects_mixed_auth_methods() -> None:
     response = _client().post(
         _TOKEN_PATH,
@@ -341,6 +398,62 @@ def test_pkce_authorization_code_and_public_client_refresh() -> None:
     )
     assert refreshed.status_code == 200
     assert refreshed.json()["refresh_token"] == body["refresh_token"]
+
+
+def test_offline_only_access_token_cannot_call_workspace_apis() -> None:
+    client = _user_client()
+    body = _issue_user_token(client, "offline_access")
+
+    response = client.get(
+        _CLUSTERS_PATH,
+        headers={"Authorization": f"Bearer {body['access_token']}"},
+    )
+
+    assert body["scope"] == "offline_access"
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "UNAUTHENTICATED"
+
+
+def test_nonrotating_refresh_keeps_its_original_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    elapsed = 0.0
+    monkeypatch.setattr(oauth, "monotonic", lambda: elapsed)
+    client = _user_client()
+    original = _issue_user_token(client, "all-apis offline_access")
+
+    elapsed = 299
+    refreshed = client.post(
+        _TOKEN_PATH,
+        data={
+            "grant_type": "refresh_token",
+            "client_id": "user-app",
+            "refresh_token": original["refresh_token"],
+        },
+    )
+
+    assert refreshed.status_code == 200
+    refreshed_body = refreshed.json()
+    assert refreshed_body["refresh_token"] == original["refresh_token"]
+    assert refreshed_body["access_token"] != original["access_token"]
+
+    elapsed = 300
+    expired = client.post(
+        _TOKEN_PATH,
+        data={
+            "grant_type": "refresh_token",
+            "client_id": "user-app",
+            "refresh_token": original["refresh_token"],
+        },
+    )
+    still_active = client.get(
+        _CLUSTERS_PATH,
+        headers={"Authorization": f"Bearer {refreshed_body['access_token']}"},
+    )
+
+    assert expired.status_code == 400
+    assert expired.json()["error"] == "invalid_grant"
+    assert still_active.status_code == 200
 
 
 def test_rotating_refresh_tokens_and_absolute_session_expiry(

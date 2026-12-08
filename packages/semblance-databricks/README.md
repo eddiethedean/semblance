@@ -88,8 +88,10 @@ dbx.load_bundled_fixture()
 app = dbx.as_fastapi()
 ```
 
-The pinned SDK discovers `/oidc/v1/authorize` and `/oidc/v1/token` through the
-workspace OpenID configuration and authorization-server metadata. The mock
+The pinned SDK discovers `/oidc/v1/authorize` and `/oidc/v1/token` from
+`/oidc/.well-known/oauth-authorization-server`. The
+`/oidc/.well-known/openid-configuration` route is an endpoint discovery alias
+and does not provide full OpenID Connect discovery metadata. The mock
 auto-approves valid local authorization requests and redirects the code and
 caller-supplied `state` to the registered callback. Access tokens last one hour
 and refresh tokens seven days by default, matching Databricks custom app
@@ -106,6 +108,11 @@ OAuthClientCredentials(
     redirect_uris=("http://localhost:8020/callback",),
 )
 ```
+
+A client with a secret and no redirect URIs is enabled for client credentials
+by default. A browser client with redirect URIs is not; set
+`allow_client_credentials=True` explicitly if a confidential app should support
+both browser login and service-principal tokens.
 
 ## Fixtures
 

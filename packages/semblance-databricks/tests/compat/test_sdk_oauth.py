@@ -91,7 +91,7 @@ def test_workspace_client_reacquires_expired_access_token(
 
 
 @pytest.mark.sdk
-def test_sdk_u2m_pkce_callback_refreshes_with_rotated_token(
+def test_sdk_u2m_pkce_callback_refreshes_before_access_token_expiry(
     serve_databricks, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     from urllib.parse import parse_qs, urlsplit
@@ -124,8 +124,6 @@ def test_sdk_u2m_pkce_callback_refreshes_with_rotated_token(
             ),
             oauth_access_token_ttl=3600,
             oauth_refresh_token_ttl=10_000,
-            oauth_refresh_token_rotation=True,
-            oauth_absolute_session_ttl=20_000,
         )
     )
     host = f"http://{hostname}"
@@ -160,17 +158,19 @@ def test_sdk_u2m_pkce_callback_refreshes_with_rotated_token(
     workspace = WorkspaceClient(config=config)
     assert [cluster.cluster_id for cluster in workspace.clusters.list()] == CLUSTER_IDS
 
-    elapsed = 3601
+    # The Databricks SDK refreshes 40 seconds before expiry. At 30 seconds
+    # remaining, the previous bearer must still work while the SDK refreshes.
+    elapsed = 3570
     with requests.Session() as http:
         http.trust_env = False
-        expired = http.get(
+        active = http.get(
             f"{host}{CLUSTERS_PATH}",
             headers={"Authorization": f"Bearer {original_token.access_token}"},
             timeout=5,
         )
-    assert expired.status_code == 401
+    assert active.status_code == 200
 
     assert [cluster.cluster_id for cluster in workspace.clusters.list()] == CLUSTER_IDS
     refreshed_token = session.token()
     assert refreshed_token.access_token != original_token.access_token
-    assert refreshed_token.refresh_token != original_token.refresh_token
+    assert refreshed_token.refresh_token == original_token.refresh_token
