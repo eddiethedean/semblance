@@ -63,7 +63,7 @@ Environment variables for local clients (not Databricks credentials): `SEMBLANCE
 
 - `disabled` — ignore `Authorization`
 - `optional` (default) — missing token is OK; malformed `Bearer` values return 401
-- `strict` — token must be in `DatabricksMockConfig.tokens`
+- `strict` — accept configured static tokens and active OAuth access tokens
 
 Authentication errors never echo credentials. Set `oauth_clients` to enable local
 workspace OAuth for configured service principals. The SDK discovers endpoints at
@@ -87,9 +87,9 @@ dbx.load_bundled_fixture()
 app = dbx.as_fastapi()
 ```
 
-The simulated service principal can request its configured scopes, which default
-to `all-apis`. The default access-token lifetime is one hour. This local OAuth
-implementation does not validate real Databricks credentials.
+Workspace OAuth supports the `all-apis` scope. Access tokens expire after one
+hour by default. The SDK obtains a new token with client credentials when the
+current one expires. Use local test credentials with this mock.
 
 ## Fixtures
 

@@ -15,7 +15,6 @@ from fastapi import FastAPI
 from semblance_databricks import (
     DatabricksMock,
     DatabricksMockConfig,
-    OAuthClientCredentials,
 )
 
 
@@ -54,18 +53,11 @@ def _serve_databricks(app: FastAPI) -> Iterator[str]:
 
 
 @pytest.fixture
-def serve_databricks() -> Iterator[Callable[..., str]]:
+def serve_databricks() -> Iterator[Callable[[DatabricksMockConfig], str]]:
     with ExitStack() as stack:
 
-        def serve(
-            *,
-            auth: str = "strict",
-            oauth_clients: tuple[OAuthClientCredentials, ...] = (),
-        ) -> str:
-            mock = DatabricksMock(
-                DatabricksMockConfig(auth=auth, oauth_clients=oauth_clients)
-            )
-            mock.load_bundled_fixture()
+        def serve(config: DatabricksMockConfig) -> str:
+            mock = DatabricksMock(config).load_bundled_fixture()
             return stack.enter_context(_serve_databricks(mock.as_fastapi()))
 
         yield serve
