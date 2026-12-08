@@ -21,6 +21,7 @@ from semblance_databricks.fixtures.loaders import (
     load_fixture_file,
 )
 from semblance_databricks.ids import PageTokenCodec, token_secret
+from semblance_databricks.oauth import DatabricksOAuth
 from semblance_databricks.services.clusters import create_clusters_router
 from semblance_databricks.services.dbfs import create_dbfs_router
 from semblance_databricks.services.dbsql import create_dbsql_router
@@ -37,7 +38,7 @@ def _distribution_version() -> str:
     try:
         return pkg_version("semblance-databricks")
     except PackageNotFoundError:
-        return "0.2.0"
+        return "0.3.0"
 
 
 class DatabricksMock:
@@ -48,6 +49,14 @@ class DatabricksMock:
         self.state = DatabricksState(seed=self.config.seed)
         self.page_token_codec = PageTokenCodec(token_secret(self.config.seed))
         self._rng = random.Random(self.config.seed)
+        self._oauth = (
+            DatabricksOAuth(
+                self.config.oauth_clients,
+                self.config.oauth_access_token_ttl,
+            )
+            if self.config.oauth_clients
+            else None
+        )
 
     def load_fixture(self, path: str | Path) -> Self:
         doc = load_fixture_file(path)
@@ -91,6 +100,7 @@ class DatabricksMock:
             DatabricksMiddleware,
             config=self.config,
             rng=self._rng,
+            oauth=self._oauth,
         )
         app.include_router(create_clusters_router())
         app.include_router(create_jobs_router())
@@ -99,6 +109,8 @@ class DatabricksMock:
         app.include_router(create_secrets_router())
         app.include_router(create_dbfs_router())
         app.include_router(create_permissions_router())
+        if self._oauth is not None:
+            app.include_router(self._oauth.router())
 
         @app.get("/.well-known/semblance-databricks-compat.json")
         def compatibility() -> dict[str, Any]:

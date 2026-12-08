@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 AuthMode = Literal["disabled", "optional", "strict"]
@@ -18,6 +18,18 @@ class TokenGrant:
     scopes: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class OAuthClientCredentials:
+    """A local Databricks OAuth service principal client."""
+
+    client_id: str
+    client_secret: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.client_id or not self.client_secret:
+            raise ValueError("OAuth clients require a client ID and secret")
+
+
 @dataclass
 class DatabricksMockConfig:
     """Runtime options for a Databricks mock server."""
@@ -25,6 +37,8 @@ class DatabricksMockConfig:
     seed: int | None = 42
     auth: AuthMode = "optional"
     tokens: tuple[TokenGrant, ...] = ()
+    oauth_clients: tuple[OAuthClientCredentials, ...] = field(default=(), kw_only=True)
+    oauth_access_token_ttl: int = field(default=3600, kw_only=True)
     error_rate: float = 0.0
     error_codes: list[int] | None = None
     latency_ms: float = 0.0
@@ -48,5 +62,14 @@ class DatabricksMockConfig:
             )
         if self.clock not in ("virtual", "real"):
             raise ValueError("clock must be 'virtual' or 'real'")
+        if (
+            type(self.oauth_access_token_ttl) is not int
+            or self.oauth_access_token_ttl <= 0
+        ):
+            raise ValueError("oauth_access_token_ttl must be a positive integer")
+        if len({client.client_id for client in self.oauth_clients}) != len(
+            self.oauth_clients
+        ):
+            raise ValueError("OAuth client IDs must be unique")
         if not 0.0 <= self.error_rate <= 1.0:
             raise ValueError("error_rate must be between 0 and 1")

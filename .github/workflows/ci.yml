@@ -157,6 +157,14 @@ jobs:
         shell: bash
         run: pytest ${{ matrix.pytest-args }} -v --cov-report=xml -m "not sdk"
 
+      - name: Install pinned Databricks SDK
+        if: matrix.package == 'databricks' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: pip install -e "packages/semblance-databricks[sdk]"
+
+      - name: Run Databricks SDK compatibility tests
+        if: matrix.package == 'databricks' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: pytest packages/semblance-databricks/tests/compat -v -m sdk
+
   security:
     runs-on: ubuntu-latest
     steps:
