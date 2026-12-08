@@ -264,7 +264,7 @@ For other failure modes, use `ErrorCase` to match validated input, `error_rate` 
 | Page through results | `PageParams` / `PaginatedResponse[T]` for offset pagination; `PageTable` / `PageSlice[T]` for token-keyed pages |
 | Keep state across requests | `SemblanceAPI(stateful=True)` stores POST results for list, lookup, PUT, PATCH, and DELETE routes |
 | Exercise failure handling | `ErrorCase`, `ScenarioStep`, random errors, latency, jitter, and rate limits |
-| Simulate protected routes | A per-route `bearer_tokens` allow-list; invalid or missing tokens return 401 |
+| Simulate protected routes | Static `bearer_tokens` or tokens issued by a local [OAuth simulator](docs/guides/oauth.md) |
 | Validate contracts | Pydantic request validation, optional `validate_responses=True` and `validate_links=True`, and OpenAPI export |
 | Integrate with existing apps | `as_fastapi()`, `mount_into(...)`, and middleware support |
 | Extend generation and testing | Custom links via `register_link`, pytest fixtures, and Hypothesis helpers |
@@ -743,9 +743,9 @@ curl -sS 'http://127.0.0.1:8000/user?role=admin'
 
 Separate packages simulate selected operations of external APIs using bundled or custom fixtures:
 
-| Package | Release | Coverage | Install |
+| Package | Source version | Coverage | Install |
 | --- | --- | --- | --- |
-| [semblance-foundry](https://pypi.org/project/semblance-foundry/) | `0.2.0` | Selected Foundry API v2 ontology-read operations | `pip install semblance-foundry` |
+| [semblance-foundry](https://pypi.org/project/semblance-foundry/) | `0.3.0` | Selected Foundry API v2 ontology-read operations | `pip install semblance-foundry` |
 | [semblance-databricks](https://pypi.org/project/semblance-databricks/) | `0.2.0` | Selected Databricks workspace REST operations | `pip install semblance-databricks` |
 
 Both adapters are unofficial, independently versioned test doubles. Their package READMEs document supported operations, authentication modes, and compatibility limits. For the in-process test clients shown in those READMEs, install the `test` extra (for example, `pip install "semblance-foundry[test]"`); the standard install supports the adapter and its CLI.
