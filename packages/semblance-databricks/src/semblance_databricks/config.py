@@ -24,15 +24,10 @@ class OAuthClientCredentials:
 
     client_id: str
     client_secret: str = field(repr=False)
-    scopes: tuple[str, ...] = ("all-apis",)
 
     def __post_init__(self) -> None:
         if not self.client_id or not self.client_secret:
             raise ValueError("OAuth clients require a client ID and secret")
-        if not self.scopes or any(
-            not scope or any(c.isspace() for c in scope) for scope in self.scopes
-        ):
-            raise ValueError("OAuth client scopes must be nonempty single-word values")
 
 
 @dataclass
@@ -42,8 +37,8 @@ class DatabricksMockConfig:
     seed: int | None = 42
     auth: AuthMode = "optional"
     tokens: tuple[TokenGrant, ...] = ()
-    oauth_clients: tuple[OAuthClientCredentials, ...] = ()
-    oauth_access_token_ttl: int = 3600
+    oauth_clients: tuple[OAuthClientCredentials, ...] = field(default=(), kw_only=True)
+    oauth_access_token_ttl: int = field(default=3600, kw_only=True)
     error_rate: float = 0.0
     error_codes: list[int] | None = None
     latency_ms: float = 0.0

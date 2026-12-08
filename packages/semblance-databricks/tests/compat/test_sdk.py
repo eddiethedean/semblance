@@ -4,26 +4,23 @@ from __future__ import annotations
 
 import pytest
 
+from semblance_databricks import DatabricksMockConfig, TokenGrant
+
 pytest.importorskip("databricks.sdk")
 
 
 @pytest.mark.sdk
-def test_sdk_lists_clusters(client) -> None:
-    """Best-effort: SDK against ASGI may require HTTPS/hostname adapters."""
-    try:
-        from databricks.sdk import WorkspaceClient
-    except ImportError:
-        pytest.skip("databricks.sdk WorkspaceClient not importable")
+def test_sdk_lists_clusters(serve_databricks, tmp_path) -> None:
+    from databricks.sdk import WorkspaceClient
 
-    try:
-        w = WorkspaceClient(
-            host="http://127.0.0.1",
-            token="test",
-        )
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"SDK cannot target localhost: {exc}")
-
-    try:
-        _ = list(w.clusters.list())
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"SDK list clusters not feasible against mock: {exc}")
+    token = "local-static-token"
+    hostname = serve_databricks(
+        DatabricksMockConfig(auth="strict", tokens=(TokenGrant(token),))
+    )
+    workspace = WorkspaceClient(
+        host=f"http://{hostname}",
+        token=token,
+        auth_type="pat",
+        config_file=str(tmp_path / "databrickscfg"),
+    )
+    assert len(list(workspace.clusters.list())) == 4

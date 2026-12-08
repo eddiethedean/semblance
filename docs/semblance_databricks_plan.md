@@ -318,8 +318,9 @@ stability gate.
 
 **Auth modes:** `disabled` | `optional` (default) | `strict` (token must be in
 `DatabricksMockConfig.tokens` or issued by a configured OAuth service principal).
-Opt-in workspace OAuth supports client credentials with configured scope
-allow-lists and the Databricks discovery and token paths. Never echo tokens.
+Opt-in workspace OAuth supports client credentials with the `all-apis` scope
+and the Databricks discovery and token paths. Narrower API scopes require
+route-level scope checks. Never echo tokens.
 
 **Errors:** Databricks `{error_code, message}` (and documented extras). Map
 missing resource, bad request, permission denied, invalid token, conflict,
@@ -386,9 +387,9 @@ default; capped temp-dir opt-in for DBFS only.
 - **Integration exit:** list clusters across two pages, get cluster, list/get job,
   get run; then create or restart a cluster (or submit/cancel a run) under virtual
   clock; list secret **keys** without values; get-status for a fixture path.
-- **SDK extra:** pin one `databricks-sdk` version; `@pytest.mark.sdk` skipped in
-  default CI (`-m "not sdk"`). If `WorkspaceClient` cannot target HTTP localhost,
-  keep SDK non-blocking (Foundry rule).
+- **SDK extra:** pin one `databricks-sdk` version. CI runs the SDK tests against a
+  loopback server on Linux, including OAuth discovery and token reacquisition
+  after expiry.
 - No network in unit/contract tests. Historical interpreter matrix: Python
   3.10–3.12; the current supported range begins at 3.11 (see the
   [0.10.0 migration plan](python_311_migration_plan.md)). Plug into existing root
