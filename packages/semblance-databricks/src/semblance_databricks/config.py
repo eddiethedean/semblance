@@ -20,14 +20,17 @@ class TokenGrant:
 
 @dataclass(frozen=True)
 class OAuthClientCredentials:
-    """A local Databricks OAuth service principal client."""
+    """A local Databricks OAuth app registration, public or confidential."""
 
     client_id: str
-    client_secret: str = field(repr=False)
+    client_secret: str | None = field(default=None, repr=False)
+    redirect_uris: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.client_id or not self.client_secret:
-            raise ValueError("OAuth clients require a client ID and secret")
+        if not self.client_id or self.client_secret == "":
+            raise ValueError(
+                "OAuth clients require an ID and a nonempty secret if configured"
+            )
 
 
 @dataclass
@@ -39,6 +42,9 @@ class DatabricksMockConfig:
     tokens: tuple[TokenGrant, ...] = ()
     oauth_clients: tuple[OAuthClientCredentials, ...] = field(default=(), kw_only=True)
     oauth_access_token_ttl: int = field(default=3600, kw_only=True)
+    oauth_refresh_token_ttl: int = field(default=604_800, kw_only=True)
+    oauth_refresh_token_rotation: bool = field(default=False, kw_only=True)
+    oauth_absolute_session_ttl: int | None = field(default=None, kw_only=True)
     error_rate: float = 0.0
     error_codes: list[int] | None = None
     latency_ms: float = 0.0
@@ -67,6 +73,35 @@ class DatabricksMockConfig:
             or self.oauth_access_token_ttl <= 0
         ):
             raise ValueError("oauth_access_token_ttl must be a positive integer")
+        if (
+            type(self.oauth_refresh_token_ttl) is not int
+            or self.oauth_refresh_token_ttl < 300
+            or self.oauth_refresh_token_ttl > 7_776_000
+        ):
+            raise ValueError(
+                "oauth_refresh_token_ttl must be between 300 and 7776000 seconds"
+            )
+        if self.oauth_refresh_token_ttl < self.oauth_access_token_ttl:
+            raise ValueError(
+                "oauth_refresh_token_ttl must be at least oauth_access_token_ttl"
+            )
+        if type(self.oauth_refresh_token_rotation) is not bool:
+            raise ValueError("oauth_refresh_token_rotation must be a boolean")
+        if self.oauth_absolute_session_ttl is not None and (
+            type(self.oauth_absolute_session_ttl) is not int
+            or self.oauth_absolute_session_ttl < self.oauth_refresh_token_ttl
+            or self.oauth_absolute_session_ttl > 31_536_000
+        ):
+            raise ValueError(
+                "oauth_absolute_session_ttl must be at least oauth_refresh_token_ttl and at most 31536000 seconds"
+            )
+        if (
+            self.oauth_absolute_session_ttl is not None
+            and not self.oauth_refresh_token_rotation
+        ):
+            raise ValueError(
+                "oauth_absolute_session_ttl requires oauth_refresh_token_rotation"
+            )
         if len({client.client_id for client in self.oauth_clients}) != len(
             self.oauth_clients
         ):
