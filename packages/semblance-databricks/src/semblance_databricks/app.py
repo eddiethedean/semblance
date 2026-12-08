@@ -38,7 +38,7 @@ def _distribution_version() -> str:
     try:
         return pkg_version("semblance-databricks")
     except PackageNotFoundError:
-        return "0.3.0"
+        return "0.4.0"
 
 
 class DatabricksMock:
@@ -53,6 +53,9 @@ class DatabricksMock:
             DatabricksOAuth(
                 self.config.oauth_clients,
                 self.config.oauth_access_token_ttl,
+                self.config.oauth_refresh_token_ttl,
+                self.config.oauth_refresh_token_rotation,
+                self.config.oauth_absolute_session_ttl,
             )
             if self.config.oauth_clients
             else None
