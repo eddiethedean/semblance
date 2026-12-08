@@ -1,0 +1,10 @@
+{
+  "name": "semblance-foundry-osdk-compat",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@osdk/oauth": "1.16.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.65.2"
+  }
+}

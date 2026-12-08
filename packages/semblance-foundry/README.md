@@ -63,9 +63,88 @@ Environment variables for local clients (not Palantir credentials): `SEMBLANCE_F
 
 - `disabled` — ignore `Authorization`
 - `optional` (default) — missing token is OK; malformed `Bearer` values return 401
-- `strict` — token must be in `FoundryMockConfig.tokens`
+- `strict` — requires a configured static token or a valid access token issued by this mock.
 
-Authentication errors never echo the token. This is not an OAuth server and does not validate real Palantir credentials.
+Authentication errors never echo credentials.
+
+### OAuth client credentials
+
+Register local clients to enable `POST /multipass/api/oauth2/token`:
+
+```python
+from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthClientCredentials
+
+mock = FoundryMock(
+    FoundryMockConfig(
+        auth="strict",
+        oauth_clients=(OAuthClientCredentials("local-app", "local-secret"),),
+    )
+).load_bundled_fixture()
+app = mock.as_fastapi()
+```
+
+Serve the app with Uvicorn, then send `grant_type=client_credentials` as
+`application/x-www-form-urlencoded`. Supply `client_id` and `client_secret` in
+the form or use HTTP Basic. Use the returned `access_token` as a bearer token
+on ontology requests. Tokens expire after `oauth_access_token_ttl` seconds
+(3600 by default). Repeat the grant to get a new token.
+
+Clients can configure a `scopes` allow-list for issuance. Ontology permissions
+are outside this simulation.
+
+### OAuth authorization code with PKCE
+
+Register a public app with its callback URI and run the mock in strict auth mode:
+
+```python
+from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthPublicClient
+
+app = (
+    FoundryMock(
+        FoundryMockConfig(
+            auth="strict",
+            oauth_clients=(
+                OAuthPublicClient(
+                    "local-browser",
+                    ("http://localhost:8080/auth/callback",),
+                    scopes=("api:use-ontologies-read",),
+                ),
+            ),
+        )
+    )
+    .load_bundled_fixture()
+    .as_fastapi()
+)
+```
+
+Point the OAuth client at the mock's base URL and use its registered HTTP(S)
+callback. The authorize route simulates consent by redirecting back with a code
+and the request's `state`. Use `oauth_auto_approve=False` to simulate denial.
+Codes require S256 PKCE, expire after 10 minutes, and can be exchanged once.
+Confidential clients can also use PKCE by configuring `redirect_uris` on
+`OAuthClientCredentials`. They authenticate on token and revocation requests
+with form credentials or HTTP Basic.
+
+For browser clients, serve the frontend and mock from the same origin or proxy
+`/api` and `/multipass/api` through the frontend's dev server and use that server
+as the Foundry base URL. If the frontend calls the mock directly from a different
+origin, configure CORS for the frontend origin. Registering its callback URL
+alone does not allow the browser to exchange the code across origins.
+
+Request `offline_access` during authorization to receive a refresh token. Each
+successful refresh rotates the refresh token. An optional `scope` field narrows
+the new access token to a subset of the original scopes. The refresh token
+keeps the original grant. A retry within 60 seconds keeps the current refresh
+token and honors the requested access scope. Reuse after the grace period
+invalidates the grant and its access tokens. Refresh tokens expire after 30 days
+without use.
+
+`POST /multipass/api/oauth2/revoke_token` accepts a form encoded `token` and
+the client ID (plus the secret or HTTP Basic for confidential clients). Revoking
+a user access or refresh token invalidates the associated grant. An expired
+access token can still revoke its grant while the refresh token remains valid.
+For a client credentials token, revocation invalidates that token. Repeated
+revocations return HTTP 200.
 
 ## Fixtures
 

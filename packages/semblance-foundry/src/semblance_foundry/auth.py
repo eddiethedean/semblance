@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, Response
 
 from semblance_foundry.config import FoundryMockConfig
 from semblance_foundry.errors import foundry_error_body, next_error_instance_id
+from semblance_foundry.oauth import OAuthTokenIssuer
 
 REQUEST_ID_HEADER = "X-Request-ID"
 
@@ -60,11 +61,13 @@ class FoundryMiddleware(BaseHTTPMiddleware):
         config: FoundryMockConfig,
         rng: random.Random,
         error_counter: dict[str, int],
+        oauth: OAuthTokenIssuer | None = None,
     ) -> None:
         super().__init__(app)
         self._config = config
         self._rng = rng
         self._error_counter = error_counter
+        self._oauth = oauth
         self._limiter = _SlidingWindow()
 
     def _instance_id(self) -> str:
@@ -124,6 +127,8 @@ class FoundryMiddleware(BaseHTTPMiddleware):
         return response  # type: ignore[no-any-return]
 
     def _check_auth(self, request: Request) -> JSONResponse | None:
+        if self._oauth is not None and self._oauth.handles(request):
+            return None
         mode = self._config.auth
         if mode == "disabled":
             return None
@@ -154,7 +159,9 @@ class FoundryMiddleware(BaseHTTPMiddleware):
                 ),
             )
         allowed = {g.token for g in self._config.tokens}
-        if token not in allowed:
+        if token not in allowed and (
+            self._oauth is None or not self._oauth.accepts(token)
+        ):
             return JSONResponse(
                 status_code=401,
                 content=foundry_error_body(

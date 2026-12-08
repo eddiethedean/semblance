@@ -2,6 +2,43 @@ packageVersion: "0.2.0"
 documentedAt: "2026-08-18"
 source: "https://www.palantir.com/docs/foundry/api/v2"
 operations:
+  - operationId: OAuthClientCredentials
+    method: POST
+    path: /multipass/api/oauth2/token
+    supportLevel: representative
+    docsUrl: https://www.palantir.com/docs/foundry/platform-security-third-party/writing-oauth2-clients#token-endpoint
+    notes: Opt-in client credentials grant with form or Basic client authentication.
+    tests:
+      - tests/contract/test_oauth.py::test_client_credentials_authorize_ontology_reads
+      - tests/compat/test_sdk.py::test_sdk_lists_ontologies_with_client_credentials
+  - operationId: OAuthAuthorize
+    method: GET
+    path: /multipass/api/oauth2/authorize
+    supportLevel: representative
+    docsUrl: https://www.palantir.com/docs/foundry/platform-security-third-party/writing-oauth2-clients#authorization-endpoint
+    notes: S256 PKCE with registered HTTP(S) redirects and simulated consent.
+    tests:
+      - tests/contract/test_oauth.py::test_pkce_code_is_bound_to_request_and_single_use
+  - operationId: OAuthAuthorizationCode
+    method: POST
+    path: /multipass/api/oauth2/token
+    supportLevel: representative
+    tests:
+      - tests/compat/test_sdk.py::test_sdk_pkce_sign_in_refresh_and_sign_out
+      - tests/compat/test_typescript_sdk.py::test_typescript_osdk_pkce_refresh_and_sign_out
+  - operationId: OAuthRefreshToken
+    method: POST
+    path: /multipass/api/oauth2/token
+    supportLevel: representative
+    notes: Rotates tokens with a 60 second retry grace period and 30 day idle expiry.
+    tests:
+      - tests/contract/test_oauth.py::test_refresh_rotation_grace_and_late_reuse
+  - operationId: OAuthRevokeToken
+    method: POST
+    path: /multipass/api/oauth2/revoke_token
+    supportLevel: representative
+    tests:
+      - tests/compat/test_sdk.py::test_sdk_pkce_sign_in_refresh_and_sign_out
   - operationId: ListOntologies
     method: GET
     path: /api/v2/ontologies

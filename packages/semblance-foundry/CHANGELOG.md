@@ -4,6 +4,13 @@ All notable changes to `semblance-foundry` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Simulate the Multipass OAuth client credentials grant with form or HTTP Basic
+  client authentication and expiring access tokens accepted in strict auth mode.
+- Simulate authorization code with S256 PKCE, refresh token rotation with reuse
+  detection, and access and refresh token revocation.
+
 ## [0.2.0] - 2026-10-27
 
 ### Changed
