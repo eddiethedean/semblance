@@ -264,6 +264,7 @@ def create_oauth_router(
     auto_approve: bool = True,
     realm: str = "semblance",
     authorization_error: Callable[[OAuthError], Response] | None = None,
+    include_revoke: bool = True,
 ) -> APIRouter:
     """Expose a local engine through configurable OAuth endpoints.
 
@@ -325,8 +326,27 @@ def create_oauth_router(
 
     _add_token_route(router, engine, paths.token, realm, tuple(_GRANT_FIELDS))
 
+    if include_revoke:
+        _add_revoke_route(router, engine, paths.revoke, realm)
+
+    return router
+
+
+def create_client_credentials_router(
+    engine: OAuthEngine, *, path: str = OAuthPaths.token, realm: str = "semblance"
+) -> APIRouter:
+    """Expose only the client credentials grant at a token endpoint."""
+    _validate_realm(realm)
+    router = APIRouter()
+    _add_token_route(router, engine, path, realm, ("client_credentials",))
+    return router
+
+
+def _add_revoke_route(
+    router: APIRouter, engine: OAuthEngine, path: str, realm: str
+) -> None:
     @router.post(
-        paths.revoke,
+        path,
         response_class=Response,
         responses={200: {"description": "Revocation accepted."}, **_GRANT_ERRORS},
         openapi_extra=_form_openapi(
@@ -350,18 +370,6 @@ def create_oauth_router(
         except OAuthError as exc:
             return _error_response(request, exc, realm)
         return Response(status_code=200, headers=_NO_CACHE)
-
-    return router
-
-
-def create_client_credentials_router(
-    engine: OAuthEngine, *, path: str = OAuthPaths.token, realm: str = "semblance"
-) -> APIRouter:
-    """Expose only the client credentials grant at a token endpoint."""
-    _validate_realm(realm)
-    router = APIRouter()
-    _add_token_route(router, engine, path, realm, ("client_credentials",))
-    return router
 
 
 def _add_token_route(

@@ -41,7 +41,10 @@ For browser clients, register a `ClientRegistration` with a callback URI and
 omit the secret. The authorize route supports the authorization code flow
 with S256 PKCE and simulates consent. Use `auto_approve=False` on the router
 to simulate denial. If the policy sets `refresh_scope="offline_access"`,
-requesting that scope during authorization enables refresh token rotation.
+requesting that scope during authorization enables refresh tokens. Refresh
+tokens rotate by default; set `rotate_refresh_tokens=False` to keep the same
+token on refresh. Set `refresh_absolute_ttl` with rotation enabled to cap the
+session lifetime even when individual refreshes extend its idle lifetime.
 Serve the browser app and mock from the same origin or configure CORS.
 
 Authorization errors return `error`, `error_description`, and any supplied

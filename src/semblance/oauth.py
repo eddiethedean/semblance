@@ -38,6 +38,9 @@ class OAuthPolicy:
     refresh_idle_ttl: int
     refresh_grace: int
     refresh_scope: str | None = None
+    rotate_refresh_tokens: bool = field(default=True, kw_only=True)
+    refresh_absolute_ttl: int | None = field(default=None, kw_only=True)
+    allow_refresh_scope_in_client_credentials: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         lifetimes = (self.access_token_ttl, self.code_ttl, self.refresh_idle_ttl)
@@ -49,6 +52,21 @@ class OAuthPolicy:
             not self.refresh_scope or any(char.isspace() for char in self.refresh_scope)
         ):
             raise ValueError("OAuth refresh scope must be a single nonempty scope")
+        if type(self.rotate_refresh_tokens) is not bool:
+            raise ValueError("OAuth refresh rotation must be a boolean")
+        if type(self.allow_refresh_scope_in_client_credentials) is not bool:
+            raise ValueError(
+                "OAuth client-credentials refresh-scope policy must be a boolean"
+            )
+        if self.refresh_absolute_ttl is not None and (
+            type(self.refresh_absolute_ttl) is not int
+            or self.refresh_absolute_ttl < self.refresh_idle_ttl
+        ):
+            raise ValueError(
+                "OAuth absolute refresh lifetime must be an integer at least as long as the idle lifetime"
+            )
+        if self.refresh_absolute_ttl is not None and not self.rotate_refresh_tokens:
+            raise ValueError("OAuth absolute refresh lifetime requires token rotation")
 
 
 @dataclass(frozen=True)
@@ -59,12 +77,15 @@ class ClientRegistration:
     client_secret: str | None = field(default=None, repr=False)
     redirect_uris: tuple[str, ...] = ()
     scopes: tuple[str, ...] | None = None
+    allow_client_credentials: bool = True
 
     def __post_init__(self) -> None:
         if not self.client_id or self.client_secret == "":
             raise ValueError(
                 "OAuth clients require an ID and a nonempty secret if configured"
             )
+        if type(self.allow_client_credentials) is not bool:
+            raise ValueError("OAuth client-credentials capability must be a boolean")
         for uri in self.redirect_uris:
             url = urlsplit(uri)
             if (
@@ -119,6 +140,7 @@ class _RefreshGrant:
     client_id: str
     scopes: tuple[str, ...]
     expires_at: float = 0
+    absolute_expires_at: float | None = None
     refresh_token: str = ""
     access_token: str = ""
     revoked: bool = False
@@ -328,7 +350,16 @@ class OAuthEngine:
             del self._codes[code]
 
             if request.allow_refresh:
-                grant = _RefreshGrant(client.client_id, request.scopes)
+                absolute_expires_at = (
+                    now + self._policy.refresh_absolute_ttl
+                    if self._policy.refresh_absolute_ttl is not None
+                    else None
+                )
+                grant = _RefreshGrant(
+                    client.client_id,
+                    request.scopes,
+                    absolute_expires_at=absolute_expires_at,
+                )
                 self._rotate(grant, now)
                 return self._refresh_result(grant, now, request.scopes)
             token = self._issue(client.client_id, now, request.scopes)
@@ -339,23 +370,30 @@ class OAuthEngine:
     ) -> TokenSet:
         """Issue an access token for an authenticated confidential client."""
         client = self._require_client(handle)
-        if client.client_secret is None:
+        if client.client_secret is None or not client.allow_client_credentials:
             raise OAuthError(
-                "unauthorized_client", "This grant requires a confidential client."
+                "unauthorized_client", "This client is not enabled for this grant."
+            )
+        if (
+            not self._policy.allow_refresh_scope_in_client_credentials
+            and self._policy.refresh_scope in requested_scopes
+        ):
+            raise OAuthError(
+                "invalid_scope", "Refresh scopes require an authorization-code grant."
             )
         scopes = self._validate_scopes(client, requested_scopes)
         with self._lock:
             token = self._issue(client.client_id, self._clock(), scopes)
             return TokenSet(token, self._policy.access_token_ttl, scopes)
 
-    def accepts(self, token: str) -> bool:
-        """Return whether this engine accepts the token as a bearer credential."""
+    def accepts(self, token: str, required_scopes: tuple[str, ...] = ()) -> bool:
+        """Return whether this engine accepts the token for the required scopes."""
         with self._lock:
             access = self._tokens.get(token)
             if access is not None and not self._access_active(access, self._clock()):
                 del self._tokens[token]
                 return False
-            return access is not None
+            return access is not None and set(required_scopes).issubset(access.scopes)
 
     @staticmethod
     def _access_active(access: _AccessToken, now: float) -> bool:
@@ -397,8 +435,14 @@ class OAuthEngine:
         }
         grant.refresh_token = secrets.token_urlsafe(32)
         grant.access_token = ""
-        grant.expires_at = now + self._policy.refresh_idle_ttl
+        grant.expires_at = self._refresh_expiry(now, grant)
         self._refresh_tokens[grant.refresh_token] = _RefreshToken(grant)
+
+    def _refresh_expiry(self, now: float, grant: _RefreshGrant) -> float:
+        expiry = now + self._policy.refresh_idle_ttl
+        if grant.absolute_expires_at is not None:
+            expiry = min(expiry, grant.absolute_expires_at)
+        return expiry
 
     def refresh(
         self,
@@ -422,7 +466,7 @@ class OAuthEngine:
                 or grant.expires_at <= now
             ):
                 raise _invalid_grant()
-            if (
+            if self._policy.rotate_refresh_tokens and (
                 record.used_at is not None
                 and now - record.used_at >= self._policy.refresh_grace
             ):
@@ -438,9 +482,14 @@ class OAuthEngine:
                 if requested
                 else grant.scopes
             )
-            if record.used_at is None:
-                record.used_at = now
-                self._rotate(grant, now)
+            if self._policy.rotate_refresh_tokens:
+                if record.used_at is None:
+                    record.used_at = now
+                    self._rotate(grant, now)
+            else:
+                # Keep the original refresh-token deadline, while issuing a new
+                # access token for SDKs that refresh before it expires.
+                grant.access_token = ""
             return self._refresh_result(grant, now, scopes)
 
     def _refresh_result(

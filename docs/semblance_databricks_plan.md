@@ -6,7 +6,7 @@
 - **Import package:** `semblance_databricks`
 - **Repository:** developed alongside `semblance` under `packages/semblance-databricks/`,
   independently versioned and publishable
-- **Status:** workspace REST phases A–D and OAuth PR 1 are implemented. Tag `databricks-v0.3.0` to publish this release.
+- **Status:** workspace REST phases A–D and Databricks OAuth PRs 1–2 are implemented. Tag `databricks-v0.4.0` to publish this release.
 - **Roadmap mapping:** [Phase 10](roadmap.md#phase-10-external-api-mock-packages-databricks)
   is phases A–D (workspace compute, jobs, artifacts, permissions, SQL statements).
   Unity Catalog, Model Serving, and DLT are post–Phase 10.
@@ -59,7 +59,8 @@ empty `@api.get` handlers.
 - Reimplementing Spark, Photon, or Databricks compute.
 - Running real jobs, notebooks, SQL engines, or user code.
 - Perfect parity with undocumented behavior or private/internal APIs.
-- Acting as a security emulator or validating real Databricks credentials or OAuth.
+- Acting as a security emulator or validating real Databricks credentials. Local
+  OAuth simulation is provided for client compatibility testing only.
 - Proxying production traffic or storing production secrets (secret **values** are
   never returned on list/get-key REST; metadata only).
 - Unity Catalog, Model Serving, Spark Declarative Pipelines / DLT, or Jobs 2.0 as
@@ -310,17 +311,20 @@ is out of Phase 10 except as `unsupported` 404 (or 501 in `strict` if listed).
 ### Later (not Phase 10)
 
 Unity Catalog (including `GET /api/2.1/unity-catalog/secrets`), Model Serving,
-Spark Declarative Pipelines / DLT, account-level APIs, OAuth browser login and
-refresh (planned for OAuth PR 2), device flows, and a Databricks adapter `1.0.0`
-stability gate.
+Spark Declarative Pipelines / DLT, account-level APIs, device flows, and a
+Databricks adapter `1.0.0` stability gate.
 
 ## 9. Auth, errors, IDs, pagination, headers
 
 **Auth modes:** `disabled` | `optional` (default) | `strict` (token must be in
-`DatabricksMockConfig.tokens` or issued by a configured OAuth service principal).
-Opt-in workspace OAuth supports client credentials with the `all-apis` scope
-and the Databricks discovery and token paths. Narrower API scopes require
-route-level scope checks. Never echo tokens.
+`DatabricksMockConfig.tokens` or issued by a configured OAuth app).
+Opt-in workspace OAuth supports client credentials and browser authorization
+with S256 PKCE, using `all-apis` and `offline_access`. The mock auto-approves
+registered local clients, issues one-hour access tokens and seven-day refresh
+tokens by default, and can enable single-use refresh token rotation with an
+absolute session cap. It exposes workspace OIDC discovery, authorization, and
+token endpoints. Narrower API scopes require route-level scope checks. Never
+echo tokens.
 
 **Errors:** Databricks `{error_code, message}` (and documented extras). Map
 missing resource, bad request, permission denied, invalid token, conflict,
