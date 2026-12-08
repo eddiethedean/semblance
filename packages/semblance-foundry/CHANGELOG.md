@@ -4,6 +4,10 @@ All notable changes to `semblance-foundry` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Use core Semblance's OAuth engine and router. Requires `semblance>=0.11.0,<1.0`.
+
 ### Added
 
 - Simulate the Multipass OAuth client credentials grant with form or HTTP Basic
