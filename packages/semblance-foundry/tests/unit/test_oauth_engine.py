@@ -1,0 +1,258 @@
+"""Exercise OAuth state directly with a controlled clock."""
+
+from base64 import urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from threading import Barrier
+from typing import cast
+
+import pytest
+
+from semblance_foundry._oauth_engine import (
+    AuthenticatedClient,
+    AuthorizationRequest,
+    ClientRegistration,
+    OAuthEngine,
+    OAuthError,
+    OAuthPolicy,
+    TokenSet,
+)
+
+_REDIRECT = "http://localhost:8000/callback"
+_SCOPES = ("records:read", "records:write")
+_PUBLIC = ClientRegistration("browser", redirect_uris=(_REDIRECT,), scopes=_SCOPES)
+_SERVICE = ClientRegistration("service", "local-secret", scopes=_SCOPES)
+_POLICY = OAuthPolicy(
+    access_token_ttl=10, code_ttl=20, refresh_idle_ttl=100, refresh_grace=5
+)
+_VERIFIER = "v" * 43
+_CHALLENGE = (
+    urlsafe_b64encode(sha256(_VERIFIER.encode()).digest()).rstrip(b"=").decode()
+)
+
+
+@dataclass
+class _Clock:
+    now: float = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> _Clock:
+    return _Clock()
+
+
+@pytest.fixture
+def engine(clock: _Clock) -> OAuthEngine:
+    return OAuthEngine((_PUBLIC, _SERVICE), _POLICY, clock=clock)
+
+
+@pytest.fixture
+def browser(engine: OAuthEngine) -> AuthenticatedClient:
+    return engine.authenticate(_PUBLIC.client_id, None)
+
+
+def _prepare(
+    engine: OAuthEngine,
+    *,
+    requested_scopes: tuple[str, ...] = _SCOPES,
+    allow_refresh: bool = True,
+) -> AuthorizationRequest:
+    return engine.prepare_authorization(
+        client_id=_PUBLIC.client_id,
+        redirect_uri=_REDIRECT,
+        response_type="code",
+        challenge=_CHALLENGE,
+        challenge_method="S256",
+        requested_scopes=requested_scopes,
+        allow_refresh=allow_refresh,
+    )
+
+
+def _code(engine: OAuthEngine, *, allow_refresh: bool = True) -> str:
+    return engine.issue_code(_prepare(engine, allow_refresh=allow_refresh))
+
+
+def _exchange(engine: OAuthEngine, code: str, *, verifier: str = _VERIFIER) -> TokenSet:
+    return engine.exchange_code(
+        engine.authenticate(_PUBLIC.client_id, None),
+        code=code,
+        verifier=verifier,
+        redirect_uri=_REDIRECT,
+        scopes=None,
+    )
+
+
+def test_authenticates_clients_without_http(
+    engine: OAuthEngine, browser: AuthenticatedClient
+) -> None:
+    service = engine.authenticate("service", "local-secret")
+    assert service is not browser
+    for client_id, secret in (("service", None), ("service", "wrong"), ("browser", "")):
+        with pytest.raises(OAuthError, match="invalid_client"):
+            engine.authenticate(client_id, secret)
+    with pytest.raises(OAuthError, match="unauthorized_client"):
+        engine.issue_client_credentials(browser, _SCOPES)
+    with pytest.raises(OAuthError, match="invalid_scope"):
+        engine.issue_client_credentials(service, ("other:read",))
+
+    tokens = engine.issue_client_credentials(service, _SCOPES)
+    assert tokens.scopes == _SCOPES
+    assert tokens.expires_in == 10
+    assert tokens.refresh_token is None
+    assert engine.accepts(tokens.access_token)
+
+
+@pytest.mark.parametrize("source", ["registration", "different-engine", "unissued"])
+def test_grant_operations_require_an_engine_authenticated_client(
+    engine: OAuthEngine, source: str
+) -> None:
+    if source == "registration":
+        service = cast(AuthenticatedClient, _SERVICE)
+        browser = cast(AuthenticatedClient, _PUBLIC)
+    elif source == "different-engine":
+        other = OAuthEngine((_PUBLIC, _SERVICE), _POLICY)
+        service = other.authenticate(_SERVICE.client_id, _SERVICE.client_secret)
+        browser = other.authenticate(_PUBLIC.client_id, None)
+    else:
+        service = AuthenticatedClient(_SERVICE.client_id)
+        browser = AuthenticatedClient(_PUBLIC.client_id)
+
+    with pytest.raises(OAuthError, match="invalid_client"):
+        engine.issue_client_credentials(service, _SCOPES)
+    code = _code(engine)
+    with pytest.raises(OAuthError, match="invalid_client"):
+        engine.exchange_code(
+            browser, code=code, verifier=_VERIFIER, redirect_uri=_REDIRECT, scopes=None
+        )
+
+    tokens = _exchange(engine, code)
+    assert tokens.refresh_token is not None
+    with pytest.raises(OAuthError, match="invalid_client"):
+        engine.refresh(browser, tokens.refresh_token)
+    with pytest.raises(OAuthError, match="invalid_client"):
+        engine.revoke(browser, tokens.access_token)
+    assert engine.accepts(tokens.access_token)
+
+
+def test_authorization_preparation_binds_validated_scopes(
+    engine: OAuthEngine, browser: AuthenticatedClient
+) -> None:
+    with pytest.raises(OAuthError, match="invalid_scope"):
+        _prepare(engine, requested_scopes=("other:read",))
+
+    read_only = (_SCOPES[0],)
+    prepared = _prepare(engine, requested_scopes=read_only)
+    other = OAuthEngine((_PUBLIC, _SERVICE), _POLICY)
+    for invalid in (_prepare(other), replace(prepared, scopes=_SCOPES)):
+        with pytest.raises(OAuthError, match="invalid_request"):
+            engine.issue_code(invalid)
+
+    code = engine.issue_code(prepared)
+    with pytest.raises(OAuthError, match="invalid_request"):
+        engine.issue_code(prepared)
+    with pytest.raises(OAuthError, match="invalid_scope"):
+        engine.exchange_code(
+            browser,
+            code=code,
+            verifier=_VERIFIER,
+            redirect_uri=_REDIRECT,
+            scopes=_SCOPES,
+        )
+    tokens = _exchange(engine, code)
+    assert tokens.scopes == read_only
+    assert tokens.refresh_token is not None
+    with pytest.raises(OAuthError, match="invalid_scope"):
+        engine.refresh(browser, tokens.refresh_token, _SCOPES)
+
+
+def test_pkce_code_expiry_and_single_use(engine: OAuthEngine, clock: _Clock) -> None:
+    expired = _code(engine)
+    clock.now = 20
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        _exchange(engine, expired)
+
+    code = _code(engine, allow_refresh=False)
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        _exchange(engine, code, verifier="z" * 43)
+    tokens = _exchange(engine, code)
+    assert tokens.refresh_token is None
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        _exchange(engine, code)
+
+
+def test_expired_access_still_revokes_grant(
+    engine: OAuthEngine, clock: _Clock, browser: AuthenticatedClient
+) -> None:
+    original = _exchange(engine, _code(engine))
+    assert original.refresh_token is not None
+    clock.now = 5
+    rotated = engine.refresh(browser, original.refresh_token)
+    assert rotated.refresh_token is not None
+    clock.now = 10
+    assert not engine.accepts(original.access_token)
+    assert engine.accepts(rotated.access_token)
+
+    engine.revoke(browser, original.access_token)
+    assert not engine.accepts(rotated.access_token)
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        engine.refresh(browser, rotated.refresh_token)
+
+
+def test_reuse_at_grace_boundary_revokes_all_tokens(
+    engine: OAuthEngine, clock: _Clock, browser: AuthenticatedClient
+) -> None:
+    original = _exchange(engine, _code(engine))
+    assert original.refresh_token is not None
+    narrowed = engine.refresh(browser, original.refresh_token, (_SCOPES[0],))
+    assert narrowed.scopes == (_SCOPES[0],)
+    assert narrowed.refresh_token is not None
+    clock.now = 4
+    retry = engine.refresh(browser, original.refresh_token, (_SCOPES[0],))
+    assert retry.refresh_token == narrowed.refresh_token
+    assert retry.access_token == narrowed.access_token
+
+    clock.now = 5
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        engine.refresh(browser, original.refresh_token)
+    assert not engine.accepts(original.access_token)
+    assert not engine.accepts(narrowed.access_token)
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        engine.refresh(browser, narrowed.refresh_token)
+
+
+def test_concurrent_refresh_creates_one_successor(
+    engine: OAuthEngine, browser: AuthenticatedClient
+) -> None:
+    original = _exchange(engine, _code(engine))
+    refresh_token = original.refresh_token
+    assert refresh_token is not None
+    start = Barrier(2)
+
+    def refresh() -> TokenSet:
+        start.wait(timeout=5)
+        return engine.refresh(browser, refresh_token)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(refresh)
+        second = workers.submit(refresh)
+        rotated = first.result(timeout=5)
+        assert second.result(timeout=5) == rotated
+    assert rotated.refresh_token != refresh_token
+    assert rotated.access_token != original.access_token
+
+
+def test_refresh_idle_timeout_is_configurable(
+    engine: OAuthEngine, clock: _Clock, browser: AuthenticatedClient
+) -> None:
+    original = _exchange(engine, _code(engine))
+    assert original.refresh_token is not None
+    clock.now = 99
+    rotated = engine.refresh(browser, original.refresh_token)
+    assert rotated.refresh_token is not None
+    clock.now = 199
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        engine.refresh(browser, rotated.refresh_token)
