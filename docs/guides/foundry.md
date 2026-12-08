@@ -45,9 +45,20 @@ Omitting `--fixture` serves the bundled `acme` example.
 
 - `disabled` — ignore `Authorization`
 - `optional` (default) — missing token is OK; malformed `Bearer` values return 401
-- `strict` — token must be in `FoundryMockConfig.tokens`
+- `strict` — requires a configured static token or a valid access token issued by this mock.
 
-Authentication errors never echo the token. This is not an OAuth server and does not validate real Palantir credentials.
+Authentication errors never echo credentials. Set `FoundryMockConfig.oauth_clients`
+to a tuple of `OAuthClientCredentials` to enable the local client credentials
+grant at `POST /multipass/api/oauth2/token`. Send a URL encoded form with
+`grant_type=client_credentials` and authenticate the client using the form or
+HTTP Basic. Strict auth accepts the issued bearer token until it expires.
+
+Register `OAuthPublicClient` with an HTTP(S) callback to use
+`GET /multipass/api/oauth2/authorize` with S256 PKCE. The mock simulates consent.
+`oauth_auto_approve=False` redirects to the registered callback with
+`access_denied`. Request `offline_access` to exercise refresh token rotation.
+The mock accepts retries for 60 seconds, rejects later reuse and invalidates
+the grant. SDK sign-out calls `POST /multipass/api/oauth2/revoke_token`.
 
 ## What 0.1.0 covers
 
@@ -77,12 +88,27 @@ List endpoints use `pageSize` / `pageToken` / `nextPageToken`. Tokens are opaque
 
 ## Testing with the official SDK
 
-HTTP contract tests are the required surface. An optional extra pins `foundry-platform-sdk==1.101.0` for localhost compatibility checks; untested SDK versions are not implied compatible.
+The optional SDK tests run `foundry-platform-sdk==1.101.0` against a local
+server. They exercise token issuance and authenticated ontology requests.
+The public client test also exercises sign-in, refresh, and sign-out.
 
 ```bash
 pip install "semblance-foundry[sdk]"
 pytest packages/semblance-foundry/tests -m sdk
 ```
+
+The TypeScript compatibility test runs the published `@osdk/oauth@1.16.0`
+browser build in Chromium and sends real HTTP requests to the local mock.
+
+```bash
+osdk_tests=packages/semblance-foundry/tests/compat/typescript
+npm ci --prefix "$osdk_tests"
+npm exec --prefix "$osdk_tests" -- playwright install chromium
+pytest packages/semblance-foundry/tests/compat/test_typescript_sdk.py -m sdk
+```
+
+Set `SEMBLANCE_CHROMIUM_CHANNEL=chrome` to use an installed Google Chrome
+instead of downloading Playwright's Chromium.
 
 ## Further reading
 
