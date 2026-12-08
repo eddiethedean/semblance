@@ -6,7 +6,7 @@
 - **Import package:** `semblance_databricks`
 - **Repository:** developed alongside `semblance` under `packages/semblance-databricks/`,
   independently versioned and publishable
-- **Status:** implemented as `semblance-databricks` 0.1.0 (Phase 10 A–D). Tag `databricks-v0.1.0` to publish.
+- **Status:** workspace REST phases A–D and OAuth PR 1 are implemented. Tag `databricks-v0.3.0` to publish this release.
 - **Roadmap mapping:** [Phase 10](roadmap.md#phase-10-external-api-mock-packages-databricks)
   is phases A–D (workspace compute, jobs, artifacts, permissions, SQL statements).
   Unity Catalog, Model Serving, and DLT are post–Phase 10.
@@ -310,13 +310,16 @@ is out of Phase 10 except as `unsupported` 404 (or 501 in `strict` if listed).
 ### Later (not Phase 10)
 
 Unity Catalog (including `GET /api/2.1/unity-catalog/secrets`), Model Serving,
-Spark Declarative Pipelines / DLT, account-level APIs, OAuth device flows, and a
-Databricks adapter `1.0.0` stability gate.
+Spark Declarative Pipelines / DLT, account-level APIs, OAuth browser login and
+refresh (planned for OAuth PR 2), device flows, and a Databricks adapter `1.0.0`
+stability gate.
 
 ## 9. Auth, errors, IDs, pagination, headers
 
 **Auth modes:** `disabled` | `optional` (default) | `strict` (token must be in
-`DatabricksMockConfig.tokens`). Never echo tokens. Not an OAuth server.
+`DatabricksMockConfig.tokens` or issued by a configured OAuth service principal).
+Opt-in workspace OAuth supports client credentials with configured scope
+allow-lists and the Databricks discovery and token paths. Never echo tokens.
 
 **Errors:** Databricks `{error_code, message}` (and documented extras). Map
 missing resource, bad request, permission denied, invalid token, conflict,

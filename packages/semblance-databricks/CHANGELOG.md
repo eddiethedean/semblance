@@ -4,6 +4,13 @@ All notable changes to `semblance-databricks` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add opt-in workspace OAuth client credentials for configured service principals,
+  with Databricks discovery and token endpoints.
+- Accept locally issued OAuth access tokens in strict auth mode.
+- Verify `databricks-sdk==0.57.0` OAuth M2M against a loopback server in CI.
+
 ## [0.2.0] - 2026-10-27
 
 ### Changed
@@ -60,6 +67,7 @@ Workspace compute / jobs / artifacts / permissions / SQL-statement MVP (Phase 10
 - DBFS put stores base64 contents and refuses path traversal in the temp-dir backend
 
 [Unreleased]: https://github.com/eddiethedean/semblance/compare/databricks-v0.2.0...HEAD
+[0.3.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.2.0...databricks-v0.3.0
 [0.2.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.2...databricks-v0.2.0
 [0.1.2]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.1...databricks-v0.1.2
 [0.1.1]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.0...databricks-v0.1.1

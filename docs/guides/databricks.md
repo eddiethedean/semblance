@@ -45,9 +45,16 @@ Omitting `--fixture` serves the bundled `acme` example.
 
 - `disabled` — ignore `Authorization`
 - `optional` (default) — missing token is OK; malformed `Bearer` values return 401
-- `strict` — token must be in `DatabricksMockConfig.tokens`
+- `strict` — token must be in `DatabricksMockConfig.tokens` or issued by the
+  mock's configured OAuth service-principal clients
 
-Authentication errors never echo the token. This is not an OAuth server and does not validate real Databricks credentials.
+Authentication errors never echo credentials. Set `DatabricksMockConfig.oauth_clients`
+to enable workspace-level client credentials at the Databricks-compatible
+`/oidc/v1/token` endpoint. The pinned SDK discovers this endpoint through
+`/oidc/.well-known/oauth-authorization-server`. Each client can allow-list OAuth
+scopes, with `all-apis` as the default. Access tokens expire after one hour by
+default. This is a local OAuth simulation and does not validate real Databricks
+credentials.
 
 ## What 0.1.0 covers
 
