@@ -2,12 +2,30 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from base64 import urlsafe_b64encode
 from hashlib import sha256
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from examples.custom_oauth_provider.app import PATHS, app
 from fastapi.testclient import TestClient
+
+_EXAMPLE_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "examples"
+    / "custom_oauth_provider"
+    / "app.py"
+)
+_EXAMPLE_SPEC = importlib.util.spec_from_file_location(
+    "custom_oauth_provider_example", _EXAMPLE_PATH
+)
+assert _EXAMPLE_SPEC is not None and _EXAMPLE_SPEC.loader is not None
+_EXAMPLE = importlib.util.module_from_spec(_EXAMPLE_SPEC)
+sys.modules[_EXAMPLE_SPEC.name] = _EXAMPLE
+_EXAMPLE_SPEC.loader.exec_module(_EXAMPLE)
+PATHS = _EXAMPLE.PATHS
+app = _EXAMPLE.app
 
 _CALLBACK = "http://localhost:8000/callback"
 _VERIFIER = "v" * 43
@@ -42,9 +60,9 @@ def test_custom_provider_discovery_and_error_format_match_openapi() -> None:
         "code": "invalid_client",
         "message": "Invalid client credentials.",
     }
-    assert token_operation["responses"]["401"]["content"]["application/json"][
-        "schema"
-    ]["required"] == ["code", "message"]
+    unauthorized_response = token_operation["responses"]["401"]
+    error_schema = unauthorized_response["content"]["application/json"]["schema"]
+    assert error_schema["required"] == ["code", "message"]
 
 
 def test_custom_provider_interactive_pkce_refresh_and_revoke_flow() -> None:
@@ -64,9 +82,9 @@ def test_custom_provider_interactive_pkce_refresh_and_revoke_flow() -> None:
         assert authorization.status_code == 200
         assert "Bookshelf access request" in authorization.text
         assert "books:read" in authorization.text
-        transaction = authorization.text.split('name=\'transaction\' value=\'')[
-            1
-        ].split("'", 1)[0]
+        transaction = authorization.text.split("name='transaction' value='")[1].split(
+            "'", 1
+        )[0]
 
         consent = client.post(
             "/identity/consent",

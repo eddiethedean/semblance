@@ -32,12 +32,14 @@ parameters = {
     "code_challenge_method": "S256",
 }
 print("Verifier (keep it for the token request):", verifier)
+print("Expected state (compare with the callback):", state)
 print("Open: http://localhost:8000/identity/authorize?" + urlencode(parameters))
 PY
 ```
 
-Allow access on the consent page. The callback displays the authorization code
-and state. Exchange the code using the verifier printed above:
+Allow access on the consent page. Before exchanging the code, compare the
+callback's state with the expected state printed by the script. Continue only
+when they match. Exchange the code using the verifier printed above:
 
 ```bash
 curl --data-urlencode 'grant_type=authorization_code' \

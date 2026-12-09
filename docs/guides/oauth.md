@@ -140,10 +140,12 @@ Serve the browser app and mock from the same origin or configure CORS.
 Pass `redirect_uri` on the authorize request when the client has more than one
 distinct registered callback. A client with one distinct callback can omit it.
 
-Authorization errors return `error`, `error_description`, and any supplied
-`state` to the verified callback. Unverified callbacks receive an error
-response at the authorize endpoint. The OpenAPI document describes the
-authorization query parameters and the token and revocation forms.
+By default, authorization errors return `error`, `error_description`, and any
+supplied `state` to a verified callback. Unverified callbacks receive an error
+response at the authorize endpoint. If `authorization_error` is supplied, its
+response handles authorization and consent errors directly, including errors
+that could otherwise redirect to a verified callback. The OpenAPI document
+describes the authorization query parameters and the token and revocation forms.
 
 Use the [Foundry adapter](foundry.md) when a client expects Palantir's
 Multipass paths and defaults.
@@ -179,7 +181,7 @@ method sets above are intersected with each client's capabilities.
 | `client_id` | required | Identifier sent to the OAuth endpoints. |
 | `client_secret` | `None` | A secret makes the client confidential; `None` creates a public client. |
 | `redirect_uris` | `()` | Exact HTTP(S) callback URIs for authorization-code clients. |
-| `scopes` | `None` | Allowed scope list. If set, requests outside the list are rejected; if omitted, requested scopes are not restricted by the registration. |
+| `scopes` | `None` | Allowed scope list and defaults for authorization requests with no requested scopes. If set, requested resource scopes outside the list are rejected; if omitted, requested scopes are not restricted by the registration. The issuer's configured `refresh_scope` is handled separately and can be requested even when it is absent from this list. |
 | `allow_client_credentials` | `True` | Enables client credentials for a confidential client when `grant_types` is inferred. |
 | `grant_types` | inferred | Optional per-client grant allow-list. Otherwise, a secret enables client credentials when allowed, and a registered callback enables authorization code and refresh. |
 | `client_authentication_methods` | inferred | Optional per-client method allow-list. Defaults to Basic and form for confidential clients, and `none` for public clients. |
@@ -200,7 +202,7 @@ that the issuer has disabled.
 | `include_revoke` | `True` | Add the token revocation endpoint. |
 | `realm` | `semblance` | Realm used in HTTP Basic authentication challenges. |
 | `basic_auth_form_encoded` | `True` | Decode HTTP Basic client credentials using form-url-encoding rules; set `False` for raw Latin-1 credentials. |
-| `authorization_error` | `None` | Optional provider-specific response callback for authorize and consent errors. |
+| `authorization_error` | `None` | Optional provider-specific response callback for authorize and consent errors. When supplied, its response takes precedence over built-in redirects to verified callbacks. |
 | `consent_store` | new store per router | Share an `OAuthConsentStore` when multiple routers serve the same issuer. |
 | `discovery` | `None` | Add OAuth authorization-server metadata routes. |
 | `token_response_formatter` | standard OAuth JSON | Customize the token JSON response and its OpenAPI schema. |
