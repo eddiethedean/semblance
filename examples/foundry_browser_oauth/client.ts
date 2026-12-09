@@ -2,11 +2,14 @@ import { createPublicOauthClient } from "@osdk/oauth";
 
 const clientId = "local-osdk-browser";
 const readScope = "api:use-ontologies-read";
+const home = new URL("/", window.location.origin).href;
 const auth = createPublicOauthClient(
   clientId,
   window.location.origin,
   new URL("/callback", window.location.origin).href,
   {
+    loginPage: home,
+    postLoginPage: home,
     scopes: [readScope, "offline_access"],
     tokenStorage: "localStorage",
   },
@@ -23,7 +26,10 @@ declare global {
 
 const status = document.querySelector<HTMLElement>("#status");
 const data = document.querySelector<HTMLElement>("#ontology-data");
-const demo = { status: "ready" } as Window["oauthDemo"];
+const signIn = document.querySelector<HTMLButtonElement>("#sign-in")!;
+const refresh = document.querySelector<HTMLButtonElement>("#refresh")!;
+const signOut = document.querySelector<HTMLButtonElement>("#sign-out")!;
+const demo: Window["oauthDemo"] = { status: "ready" };
 
 window.auth = auth;
 window.oauthDemo = demo;
@@ -60,45 +66,79 @@ async function showSession(tokens: SessionToken): Promise<void> {
   }
 }
 
-document.querySelector("#sign-in")?.addEventListener("click", () => {
-  void auth.signIn();
-});
+function updateControls(busy: boolean): void {
+  signIn.disabled = busy || Boolean(demo.tokens);
+  refresh.disabled = busy || !demo.tokens;
+  signOut.disabled = busy || !demo.tokens;
+}
 
-document.querySelector("#refresh")?.addEventListener("click", async () => {
+async function runAction(action: () => Promise<void>, fallback: string): Promise<void> {
+  updateControls(true);
   try {
-    await showSession(await auth.refresh());
+    await action();
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : "Refresh failed");
+    setStatus(error instanceof Error ? error.message : fallback);
+  } finally {
+    updateControls(false);
   }
+}
+
+signIn.addEventListener("click", () => {
+  void runAction(async () => {
+    await showSession(await auth.signIn());
+  }, "Sign-in failed");
 });
 
-document.querySelector("#sign-out")?.addEventListener("click", async () => {
-  try {
+refresh.addEventListener("click", () => {
+  void runAction(async () => {
+    const tokens = await auth.refresh();
+    if (!tokens) {
+      setStatus("Refresh returned no session");
+      return;
+    }
+    await showSession(tokens);
+  }, "Refresh failed");
+});
+
+signOut.addEventListener("click", () => {
+  void runAction(async () => {
     await auth.signOut();
     demo.tokens = undefined;
     if (data) data.textContent = "[]";
     setStatus("signed-out");
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : "Sign-out failed");
-  }
+  }, "Sign-out failed");
 });
 
-const callback = new URLSearchParams(window.location.search);
-if (window.location.pathname === "/callback" && callback.has("error")) {
-  setStatus(`sign-in-denied: ${callback.get("error")}`);
-} else if (window.location.pathname === "/callback" && callback.has("code")) {
-  void auth.signIn().then(showSession).catch((error: unknown) => {
-    setStatus(error instanceof Error ? error.message : "Sign-in failed");
-  });
-} else {
-  const accessToken = auth.getTokenOrUndefined();
-  if (accessToken) {
-    demo.tokens = { access_token: accessToken } as SessionToken;
-    setStatus("signed-in");
-    void readOntology(accessToken).catch((error: unknown) => {
-      setStatus(error instanceof Error ? error.message : "Ontology request failed");
-    });
+async function initialize(): Promise<void> {
+  const callback = new URLSearchParams(window.location.search);
+  if (window.location.pathname === "/callback" &&
+      (callback.has("code") || callback.has("error"))) {
+    try {
+      const tokens = await auth.signIn();
+      if (tokens) {
+        await showSession(tokens);
+      } else if (callback.has("error")) {
+        setStatus(`sign-in-denied: ${callback.get("error")}`);
+      }
+    } catch (error) {
+      if (!callback.has("error")) throw error;
+      setStatus(`sign-in-denied: ${callback.get("error")}`);
+    } finally {
+      // OSDK 1.16.0 leaves the completed PKCE handshake in session storage.
+      window.sessionStorage.removeItem(`@osdk/oauth : refresh : ${clientId}`);
+      window.history.replaceState({}, "", home);
+    }
+    return;
+  }
+
+  // The access token lives in memory. Restore it from the stored refresh token
+  // before enabling sign-out. A fresh browser has no refresh token.
+  const tokens = await auth.refresh().catch(() => undefined);
+  if (tokens) {
+    await showSession(tokens);
   } else {
     setStatus("signed-out");
   }
 }
+
+void runAction(initialize, "Sign-in failed");

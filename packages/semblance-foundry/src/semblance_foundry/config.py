@@ -99,9 +99,7 @@ class FoundryMockConfig:
         ):
             raise ValueError("oauth_access_token_ttl must be a positive integer")
         if self.oauth_consent_mode not in ("automatic", "interactive"):
-            raise ValueError(
-                "oauth_consent_mode must be 'automatic' or 'interactive'"
-            )
+            raise ValueError("oauth_consent_mode must be 'automatic' or 'interactive'")
         if type(self.oauth_auto_approve) is not bool:
             raise ValueError("oauth_auto_approve must be a boolean")
         if len({client.client_id for client in self.oauth_clients}) != len(

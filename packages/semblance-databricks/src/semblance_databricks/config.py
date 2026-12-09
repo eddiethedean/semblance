@@ -32,9 +32,10 @@ class OAuthClientCredentials:
             raise ValueError(
                 "OAuth clients require an ID and a nonempty secret if configured"
             )
-        if self.allow_client_credentials is not None and type(
-            self.allow_client_credentials
-        ) is not bool:
+        if (
+            self.allow_client_credentials is not None
+            and type(self.allow_client_credentials) is not bool
+        ):
             raise ValueError("allow_client_credentials must be a boolean")
         if self.allow_client_credentials and self.client_secret is None:
             raise ValueError(
