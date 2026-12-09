@@ -523,7 +523,80 @@ def test_discovery_supports_explicit_issuer_and_provider_fields() -> None:
     )
     assert metadata["token_endpoint"] == "http://testserver/proxy/auth/token"
     assert metadata["revocation_endpoint"] == "http://testserver/proxy/auth/revoke"
+    assert metadata["revocation_endpoint_auth_methods_supported"] == [
+        "none",
+        "client_secret_basic",
+        "client_secret_post",
+    ]
     assert metadata["provider_feature"] == ["custom-grants"]
+
+
+def test_discovery_urls_include_router_prefix_root_path_and_public_base() -> None:
+    app = FastAPI()
+    router = create_oauth_router(
+        OAuthEngine((_SERVICE, _BROWSER), _POLICY),
+        paths=_PATHS,
+        discovery=OAuthDiscoveryConfig(
+            paths=("/.well-known/provider",),
+            issuer_path="/issuer",
+            endpoint_base_url="https://public.example.test",
+        ),
+    )
+    app.include_router(router, prefix="/tenant")
+
+    with TestClient(app, root_path="/gateway") as client:
+        metadata = client.get("/gateway/tenant/.well-known/provider").json()
+
+    assert metadata["issuer"] == "https://public.example.test/gateway/tenant/issuer"
+    assert metadata["token_endpoint"] == (
+        "https://public.example.test/gateway/tenant/auth/token"
+    )
+    assert metadata["authorization_endpoint"] == (
+        "https://public.example.test/gateway/tenant/auth/authorize"
+    )
+    assert metadata["revocation_endpoint"] == (
+        "https://public.example.test/gateway/tenant/auth/revoke"
+    )
+
+
+def test_discovery_advertises_provider_owned_authorization_endpoint() -> None:
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            OAuthEngine((_BROWSER,), _POLICY),
+            paths=_PATHS,
+            include_authorize=False,
+            discovery=OAuthDiscoveryConfig(
+                paths=("/.well-known/provider",),
+                authorization_endpoint_url="https://login.example.test/start",
+            ),
+        )
+    )
+
+    with TestClient(app) as client:
+        metadata = client.get("/.well-known/provider").json()
+
+    assert metadata["authorization_endpoint"] == "https://login.example.test/start"
+    assert "authorization_code" in metadata["grant_types_supported"]
+    assert metadata["response_types_supported"] == ["code"]
+    assert metadata["code_challenge_methods_supported"] == ["S256"]
+
+
+def test_discovery_snapshots_provider_metadata_at_configuration_time() -> None:
+    provider_metadata = {"feature": {"enabled": True}}
+    discovery = OAuthDiscoveryConfig(
+        paths=("/.well-known/provider",), additional_metadata=provider_metadata
+    )
+    provider_metadata["feature"] = {"enabled": False}
+
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(OAuthEngine((_SERVICE,), _POLICY), discovery=discovery)
+    )
+    with TestClient(app) as client:
+        metadata = client.get("/.well-known/provider").json()
+
+    assert metadata["feature"] == {"enabled": True}
 
 
 def test_discovery_rejects_reserved_fields_and_endpoint_collisions() -> None:
@@ -577,6 +650,37 @@ def test_client_credentials_router_discovery_reports_only_its_endpoint() -> None
     assert "authorization_endpoint" not in metadata
     assert "revocation_endpoint" not in metadata
     assert metadata["token_endpoint"] == f"http://testserver{_PATHS.token}"
+
+
+def test_client_credentials_discovery_accepts_custom_token_path() -> None:
+    app = FastAPI()
+    app.include_router(
+        create_client_credentials_router(
+            OAuthEngine((_SERVICE,), _POLICY),
+            path="/oauth/revoke",
+            discovery=OAuthDiscoveryConfig(paths=("/.well-known/cc-only",)),
+        )
+    )
+
+    with TestClient(app) as client:
+        metadata = client.get("/.well-known/cc-only").json()
+
+    assert metadata["token_endpoint"] == "http://testserver/oauth/revoke"
+
+
+def test_client_credentials_response_keeps_an_explicit_empty_scope() -> None:
+    app = FastAPI()
+    app.include_router(create_oauth_router(OAuthEngine((_SERVICE,), _POLICY)))
+
+    with TestClient(app) as client:
+        issued = client.post(
+            "/oauth/token",
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "client_credentials", "scope": "offline_access"},
+        )
+
+    assert issued.status_code == 200
+    assert issued.json()["scope"] == ""
 
 
 def test_custom_oauth_response_formatters_control_bodies_and_openapi_only() -> None:
