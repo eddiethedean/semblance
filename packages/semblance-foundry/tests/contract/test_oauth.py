@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, quote_plus, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
+from semblance import oauth_http
 from semblance_foundry import (
     FoundryMockConfig,
     OAuthClientCredentials,
@@ -493,6 +494,7 @@ def test_interactive_consent_expires_and_cannot_be_replayed(
 ) -> None:
     now = 0.0
     monkeypatch.setattr(oauth, "monotonic", lambda: now)
+    monkeypatch.setattr(oauth_http, "monotonic", lambda: now)
     oauth_config.oauth_consent_mode = "interactive"
     with foundry_test_client(config=oauth_config) as client:
         page = client.get(AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False)

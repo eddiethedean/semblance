@@ -37,6 +37,16 @@ scope-dependent resource permissions.
 The router is opt-in through `app.include_router(create_oauth_router(issuer))`.
 Supply `OAuthPaths(authorize=..., token=..., revoke=...)` to use custom paths.
 
+The router approves authorization requests by default. Set `auto_approve=False`
+to return an `access_denied` response automatically, or provide `consent_page`
+to show an interactive browser prompt. The callback receives an
+`OAuthConsentRequest` with the validated client ID and scopes, a one-time
+transaction ID, and the form `action_url`. The router owns the short-lived,
+browser-bound transaction and consumes it once when the form posts `transaction`
+and `decision` (`allow` or `deny`). Set `consent_path` when the adapter needs a
+provider-specific path. Consent forms use same-origin POSTs; callbacks on another
+origin complete through a local continuation page.
+
 Use `OAuthPolicy.grant_types` to limit the grants an issuer accepts. Disabled
 grants are rejected at the engine and token endpoint; the token OpenAPI schema
 lists only enabled grants, and the authorize route is omitted when
