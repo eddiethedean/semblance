@@ -1,6 +1,8 @@
+import re
 from base64 import b64encode, urlsafe_b64encode
 from collections.abc import Iterator
 from hashlib import sha256
+from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
 import pytest
@@ -18,6 +20,7 @@ from semblance_foundry.testing import foundry_test_client
 TOKEN_PATH = "/multipass/api/oauth2/token"
 AUTHORIZE_PATH = "/multipass/api/oauth2/authorize"
 REVOKE_PATH = "/multipass/api/oauth2/revoke_token"
+CONSENT_PATH = "/multipass/api/oauth2/consent"
 ONTOLOGIES_PATH = "/api/v2/ontologies"
 CLIENT_ID = "local:service"
 CLIENT_SECRET = "fake +:sécret"
@@ -70,6 +73,25 @@ def oauth_config() -> FoundryMockConfig:
 def oauth_client(oauth_config: FoundryMockConfig) -> Iterator[TestClient]:
     with foundry_test_client(config=oauth_config) as client:
         yield client
+
+
+@pytest.fixture
+def interactive_client(oauth_config: FoundryMockConfig) -> Iterator[TestClient]:
+    oauth_config.oauth_consent_mode = "interactive"
+    with foundry_test_client(config=oauth_config) as client:
+        yield client
+
+
+def _consent_form(response) -> tuple[str, str, str]:
+    match = re.search(
+        r'<input type="hidden" name="transaction" value="([^"]+)">',
+        response.text,
+    )
+    assert match is not None
+    cookies = SimpleCookie()
+    cookies.load(response.headers["set-cookie"])
+    cookie_name = next(iter(cookies))
+    return match.group(1), cookie_name, cookies[cookie_name].value
 
 
 @pytest.mark.parametrize("basic", [False, True], ids=["form", "basic"])
@@ -266,6 +288,203 @@ def test_simulated_consent_denial_returns_state(
         "error": ["access_denied"],
         "state": [AUTHORIZE["state"]],
     }
+
+
+def test_interactive_consent_page_shows_registered_client_and_scopes(
+    interactive_client: TestClient,
+) -> None:
+    response = interactive_client.get(
+        AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False
+    )
+
+    assert response.status_code == 200
+    assert "local-browser" in response.text
+    assert SCOPE in response.text
+    assert "offline_access" in response.text
+    assert AUTHORIZE["state"] not in response.text
+    assert CHALLENGE not in response.text
+    assert 'name="decision" value="allow">Allow</button>' in response.text
+    assert 'name="decision" value="deny">Deny</button>' in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["content-security-policy"] == (
+        "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    _, _, cookie_secret = _consent_form(response)
+    assert cookie_secret
+    assert "httponly" in response.headers["set-cookie"].lower()
+    assert "samesite=lax" in response.headers["set-cookie"].lower()
+    bearer = interactive_client.post(TOKEN_PATH, data=FORM).json()["access_token"]
+    routes = interactive_client.get(
+        "/openapi.json", headers=_bearer(bearer)
+    ).json()["paths"]
+    authorize = routes[AUTHORIZE_PATH]["get"]
+    consent = routes[CONSENT_PATH]["post"]
+    assert {
+        parameter["name"] for parameter in authorize["parameters"]
+    } == {
+        "response_type",
+        "client_id",
+        "redirect_uri",
+        "scope",
+        "state",
+        "code_challenge",
+        "code_challenge_method",
+    }
+    form = consent["requestBody"]["content"]["application/x-www-form-urlencoded"][
+        "schema"
+    ]
+    assert form["required"] == ["transaction", "decision"]
+    assert form["properties"]["decision"]["enum"] == ["allow", "deny"]
+
+
+def test_interactive_consent_allow_issues_code_and_returns_state(
+    interactive_client: TestClient,
+) -> None:
+    page = interactive_client.get(
+        AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False
+    )
+    transaction, cookie_name, cookie_secret = _consent_form(page)
+
+    response = interactive_client.post(
+        CONSENT_PATH,
+        data={"transaction": transaction, "decision": "allow"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    callback = parse_qs(urlsplit(response.headers["location"]).query)
+    assert callback["state"] == [AUTHORIZE["state"]]
+    assert callback["code"]
+    assert cookie_name in response.headers["set-cookie"]
+    assert "max-age=0" in response.headers["set-cookie"].lower()
+
+    tokens = interactive_client.post(
+        TOKEN_PATH, data={**EXCHANGE, "code": callback["code"][0]}
+    )
+    assert tokens.status_code == 200
+    assert tokens.json()["scope"] == f"{SCOPE} offline_access"
+    assert (
+        interactive_client.get(
+            ONTOLOGIES_PATH, headers=_bearer(tokens.json()["access_token"])
+        ).status_code
+        == 200
+    )
+    replay = interactive_client.post(
+        CONSENT_PATH,
+        data={"transaction": transaction, "decision": "allow"},
+        headers={"Cookie": f"{cookie_name}={cookie_secret}"},
+    )
+    assert replay.status_code == 400
+    assert "already been used" in replay.text
+
+
+def test_interactive_consent_deny_returns_access_denied_and_state(
+    interactive_client: TestClient,
+) -> None:
+    page = interactive_client.get(
+        AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False
+    )
+    transaction, _, _ = _consent_form(page)
+
+    response = interactive_client.post(
+        CONSENT_PATH,
+        data={"transaction": transaction, "decision": "deny"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    assert parse_qs(urlsplit(response.headers["location"]).query) == {
+        "app": ["acme"],
+        "error": ["access_denied"],
+        "state": [AUTHORIZE["state"]],
+    }
+
+
+def test_interactive_consent_is_bound_to_the_initiating_browser(
+    interactive_client: TestClient,
+) -> None:
+    page = interactive_client.get(
+        AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False
+    )
+    transaction, _, _ = _consent_form(page)
+    with TestClient(interactive_client.app) as other_browser:
+        rejected = other_browser.post(
+            CONSENT_PATH,
+            data={"transaction": transaction, "decision": "allow"},
+            follow_redirects=False,
+        )
+    allowed = interactive_client.post(
+        CONSENT_PATH,
+        data={"transaction": transaction, "decision": "allow"},
+        follow_redirects=False,
+    )
+
+    assert rejected.status_code == 400
+    assert "initiating browser" in rejected.text
+    assert allowed.status_code == 302
+    assert parse_qs(urlsplit(allowed.headers["location"]).query)["code"]
+
+
+def test_interactive_consent_expires_and_cannot_be_replayed(
+    oauth_config: FoundryMockConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+    monkeypatch.setattr(oauth, "monotonic", lambda: now)
+    oauth_config.oauth_consent_mode = "interactive"
+    with foundry_test_client(config=oauth_config) as client:
+        page = client.get(AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False)
+        transaction, _, _ = _consent_form(page)
+
+        now = 5 * 60
+        expired = client.post(
+            CONSENT_PATH,
+            data={"transaction": transaction, "decision": "allow"},
+            follow_redirects=False,
+        )
+
+    assert expired.status_code == 400
+    assert "expired" in expired.text
+    assert "location" not in expired.headers
+
+
+def test_interactive_authorization_rejects_unregistered_callback_before_consent(
+    interactive_client: TestClient,
+) -> None:
+    response = interactive_client.get(
+        AUTHORIZE_PATH,
+        params={**AUTHORIZE, "redirect_uri": "https://unregistered.example/callback"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 400
+    assert "location" not in response.headers
+    assert "set-cookie" not in response.headers
+    assert "not registered" in response.text
+
+
+def test_interactive_mode_preserves_simulated_denial(
+    oauth_config: FoundryMockConfig,
+) -> None:
+    oauth_config.oauth_consent_mode = "interactive"
+    oauth_config.oauth_auto_approve = False
+    with foundry_test_client(config=oauth_config) as client:
+        response = client.get(
+            AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False
+        )
+
+    assert response.status_code == 302
+    assert parse_qs(urlsplit(response.headers["location"]).query) == {
+        "app": ["acme"],
+        "error": ["access_denied"],
+        "state": [AUTHORIZE["state"]],
+    }
+    assert "set-cookie" not in response.headers
+
+
+def test_oauth_consent_mode_validates_configuration() -> None:
+    with pytest.raises(ValueError, match="oauth_consent_mode"):
+        FoundryMockConfig(oauth_consent_mode="manual")  # type: ignore[arg-type]
 
 
 def test_authorization_code_expires_and_offline_access_is_opt_in(

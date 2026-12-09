@@ -54,11 +54,18 @@ grant at `POST /multipass/api/oauth2/token`. Send a URL encoded form with
 HTTP Basic. Strict auth accepts the issued bearer token until it expires.
 
 Register `OAuthPublicClient` with an HTTP(S) callback to use
-`GET /multipass/api/oauth2/authorize` with S256 PKCE. The mock simulates consent.
-`oauth_auto_approve=False` redirects to the registered callback with
-`access_denied`. Request `offline_access` to exercise refresh token rotation.
-The mock accepts retries for 60 seconds, rejects later reuse and invalidates
-the grant. SDK sign-out calls `POST /multipass/api/oauth2/revoke_token`.
+`GET /multipass/api/oauth2/authorize` with S256 PKCE. Consent is automatically
+approved by default. Set `oauth_consent_mode="interactive"` to show an
+Allow/Deny page for the registered application and requested scopes. Its
+submission is tied to the initiating browser and expires after five minutes.
+`oauth_auto_approve=False` keeps the simulated denial behavior and redirects to
+the registered callback with `access_denied`. Request `offline_access` to
+exercise refresh token rotation. The mock accepts retries for 60 seconds,
+rejects later reuse, and invalidates the grant. SDK sign-out calls
+`POST /multipass/api/oauth2/revoke_token`.
+
+See the [same-origin OSDK browser example](../../examples/foundry_browser_oauth/README.md)
+for a runnable app that signs in, reads fixture data, refreshes, and signs out.
 
 ### Browser origins
 
