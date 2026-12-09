@@ -37,6 +37,45 @@ scope-dependent resource permissions.
 The router is opt-in through `app.include_router(create_oauth_router(issuer))`.
 Supply `OAuthPaths(authorize=..., token=..., revoke=...)` to use custom paths.
 
+Use `OAuthPolicy.grant_types` to limit the grants an issuer accepts. Disabled
+grants are rejected at the engine and token endpoint; the token OpenAPI schema
+lists only enabled grants, and the authorize route is omitted when
+`authorization_code` is disabled. Each `ClientRegistration` can further limit
+its own `grant_types`. The issuer and client lists are intersected. When a
+client leaves `grant_types` unset, its existing capabilities are inferred from
+its secret, callback URIs, and `allow_client_credentials` setting.
+
+Set `OAuthPolicy.client_authentication_methods` to choose the authentication
+methods accepted by the issuer: `client_secret_basic`, `client_secret_post`,
+and `none`. A registration can narrow that list with its own
+`client_authentication_methods`. By default, confidential clients accept Basic
+and form credentials while public clients accept `none`. Public clients cannot
+use a secret, and confidential clients cannot use `none`. OpenAPI form fields
+are included only when the issuer accepts that form of authentication.
+
+For example, an issuer can serve only a public PKCE client and require that
+client to authenticate without a secret:
+
+```python
+policy = OAuthPolicy(
+    access_token_ttl=3600,
+    code_ttl=600,
+    refresh_idle_ttl=86400,
+    refresh_grace=30,
+    refresh_scope="offline_access",
+    grant_types=("authorization_code", "refresh_token"),
+    client_authentication_methods=("none",),
+)
+browser = ClientRegistration(
+    "browser-app",
+    redirect_uris=("http://localhost:8080/callback",),
+    scopes=("records:read",),
+    grant_types=("authorization_code", "refresh_token"),
+    client_authentication_methods=("none",),
+)
+issuer = OAuthEngine((browser,), policy)
+```
+
 For browser clients, register a `ClientRegistration` with a callback URI and
 omit the secret. The authorize route supports the authorization code flow
 with S256 PKCE and simulates consent. Use `auto_approve=False` on the router

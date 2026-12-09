@@ -311,3 +311,148 @@ def test_oauth_openapi_describes_requests_and_responses() -> None:
     assert set(token_schema["required"]) == {"access_token", "token_type", "expires_in"}
     assert "refresh_token" in token_schema["properties"]
     assert "content" not in revoke["responses"]["200"]
+
+
+def test_issuer_grant_configuration_filters_routes_and_openapi() -> None:
+    policy = OAuthPolicy(
+        10,
+        30,
+        90,
+        5,
+        refresh_scope="offline_access",
+        grant_types=("client_credentials",),
+    )
+    engine = OAuthEngine((_SERVICE, _BROWSER), policy)
+
+    with _client(engine) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+        token_operation = paths[_PATHS.token]["post"]
+        token_schema = token_operation["requestBody"]["content"][
+            "application/x-www-form-urlencoded"
+        ]["schema"]
+        assert _PATHS.authorize not in paths
+        assert [
+            branch["properties"]["grant_type"]["const"]
+            for branch in token_schema["oneOf"]
+        ] == ["client_credentials"]
+        assert client.get(_PATHS.authorize).status_code == 404
+
+        disabled = client.post(
+            _PATHS.token,
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "authorization_code", "code": "unused"},
+        )
+        assert disabled.status_code == 400
+        assert disabled.json()["error"] == "unsupported_grant_type"
+        enabled = client.post(
+            _PATHS.token,
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+        assert enabled.status_code == 200
+
+
+def test_client_authentication_configuration_restricts_basic_and_form() -> None:
+    service = ClientRegistration(
+        _SERVICE.client_id,
+        "example-secret",
+        scopes=("records:read",),
+        client_authentication_methods=("client_secret_basic",),
+    )
+    policy = OAuthPolicy(
+        10,
+        30,
+        90,
+        5,
+        client_authentication_methods=("client_secret_basic",),
+    )
+
+    with _client(OAuthEngine((service,), policy)) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+        token_schema = paths[_PATHS.token]["post"]["requestBody"]["content"][
+            "application/x-www-form-urlencoded"
+        ]["schema"]
+        revoke_schema = paths[_PATHS.revoke]["post"]["requestBody"]["content"][
+            "application/x-www-form-urlencoded"
+        ]["schema"]
+        assert "client_id" not in token_schema["properties"]
+        assert "client_secret" not in token_schema["properties"]
+        assert "client_id" not in revoke_schema["properties"]
+        assert "client_secret" not in revoke_schema["properties"]
+
+        basic = client.post(
+            _PATHS.token,
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+        assert basic.status_code == 200
+
+        form = client.post(
+            _PATHS.token,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": _SERVICE.client_id,
+                "client_secret": "example-secret",
+            },
+        )
+        assert form.status_code == 400
+        assert form.json()["error"] == "invalid_client"
+
+
+def test_issuer_can_allow_form_authentication_without_basic() -> None:
+    policy = OAuthPolicy(
+        10,
+        30,
+        90,
+        5,
+        client_authentication_methods=("client_secret_post",),
+    )
+
+    with _client(OAuthEngine((_SERVICE,), policy)) as client:
+        form = client.post(
+            _PATHS.token,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": _SERVICE.client_id,
+                "client_secret": "example-secret",
+            },
+        )
+        basic = client.post(
+            _PATHS.token,
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+
+    assert form.status_code == 200
+    assert basic.status_code == 401
+    assert basic.json()["error"] == "invalid_client"
+    assert basic.headers["www-authenticate"] == 'Basic realm="semblance"'
+
+
+def test_public_client_can_opt_into_the_none_authentication_method() -> None:
+    browser = ClientRegistration(
+        _BROWSER.client_id,
+        redirect_uris=(_REDIRECT,),
+        scopes=("records:read",),
+        client_authentication_methods=("none",),
+    )
+    engine = OAuthEngine((browser,), _POLICY)
+
+    with _client(engine) as client:
+        authorization = client.get(
+            _PATHS.authorize, params=_AUTHORIZE, follow_redirects=False
+        )
+        callback = parse_qs(urlsplit(authorization.headers["location"]).query)
+        exchanged = client.post(
+            _PATHS.token,
+            data={
+                "grant_type": "authorization_code",
+                "client_id": browser.client_id,
+                "code": callback["code"][0],
+                "code_verifier": _VERIFIER,
+                "redirect_uri": _REDIRECT,
+            },
+        )
+
+    assert exchanged.status_code == 200
+    assert "access_token" in exchanged.json()
