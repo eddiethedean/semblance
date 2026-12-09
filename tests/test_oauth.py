@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -13,6 +14,7 @@ from semblance import SemblanceAPI
 from semblance import test_client as make_test_client
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
 from semblance.oauth_http import (
+    OAuthConsentRequest,
     OAuthDiscoveryConfig,
     OAuthPaths,
     OAuthResponseFormatter,
@@ -176,6 +178,144 @@ def test_pkce_refresh_and_revocation_through_core_router() -> None:
             ).json()["error"]
             == "invalid_grant"
         )
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_interactive_consent_uses_shared_browser_bound_transaction(
+    decision: str,
+) -> None:
+    same_origin_redirect = "http://testserver/callback"
+    browser = ClientRegistration(
+        "browser",
+        redirect_uris=(same_origin_redirect,),
+        scopes=("records:read",),
+    )
+    engine = OAuthEngine((browser,), _POLICY)
+    prompts: list[OAuthConsentRequest] = []
+
+    def render_consent(prompt: OAuthConsentRequest) -> HTMLResponse:
+        prompts.append(prompt)
+        return HTMLResponse("<form method='post'></form>")
+
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            engine,
+            paths=_PATHS,
+            consent_page=render_consent,
+            consent_path="/auth/consent",
+        ),
+        prefix="/tenant",
+    )
+
+    with TestClient(app, root_path="/gateway") as client:
+        page = client.get(
+            "/gateway/tenant/auth/authorize",
+            params={**_AUTHORIZE, "redirect_uri": same_origin_redirect},
+            follow_redirects=False,
+        )
+        assert page.status_code == 200
+        assert page.headers["cache-control"] == "no-store"
+        assert "Path=/gateway/tenant/auth/consent" in page.headers["set-cookie"]
+        assert len(prompts) == 1
+        prompt = prompts[0]
+        transaction_id = prompt.transaction_id
+        assert prompt.action_url == "/gateway/tenant/auth/consent"
+        assert prompt.client_id == browser.client_id
+        assert prompt.scopes == ("records:read", "offline_access")
+
+        paths = app.openapi()["paths"]
+        authorize_schema = paths["/tenant/auth/authorize"]["get"]
+        assert {"200", "302", "400"} <= authorize_schema["responses"].keys()
+        consent_schema = paths["/tenant/auth/consent"]["post"]
+        form_schema = consent_schema["requestBody"]["content"][
+            "application/x-www-form-urlencoded"
+        ]["schema"]
+        assert form_schema["required"] == ["transaction", "decision"]
+        assert form_schema["properties"]["decision"]["enum"] == ["allow", "deny"]
+
+        transaction = client.post(
+            "/gateway/tenant/auth/consent",
+            data={"transaction": transaction_id, "decision": decision},
+            follow_redirects=False,
+        )
+        assert transaction.status_code == 302
+        callback = parse_qs(urlsplit(transaction.headers["location"]).query)
+        assert callback["state"] == [_AUTHORIZE["state"]]
+        if decision == "allow":
+            assert callback.get("code")
+            assert "error" not in callback
+        else:
+            assert callback["error"] == ["access_denied"]
+            assert "code" not in callback
+
+        replay = client.post(
+            "/gateway/tenant/auth/consent",
+            data={"transaction": transaction_id, "decision": "allow"},
+        )
+
+    assert replay.status_code == 400
+    assert replay.json()["error"] == "invalid_request"
+
+
+@pytest.mark.parametrize(
+    "consent_path",
+    ["/auth/authorize", "/auth/token", "/auth/consent?unexpected=query"],
+)
+def test_interactive_consent_path_must_be_distinct_literal(
+    consent_path: str,
+) -> None:
+    with pytest.raises(ValueError, match="OAuth consent path"):
+        create_oauth_router(
+            OAuthEngine((_BROWSER,), _POLICY),
+            paths=_PATHS,
+            consent_path=consent_path,
+            consent_page=lambda _prompt: HTMLResponse("<form></form>"),
+        )
+
+
+def test_interactive_consent_encodes_browser_path_for_form_and_cookie() -> None:
+    callback = "http://testserver/callback"
+    browser = ClientRegistration("browser", redirect_uris=(callback,))
+    prompt: list[OAuthConsentRequest] = []
+
+    def render_consent(value: OAuthConsentRequest) -> HTMLResponse:
+        prompt.append(value)
+        return HTMLResponse("consent")
+
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            OAuthEngine((browser,), _POLICY),
+            paths=_PATHS,
+            consent_path="/auth/consenté",
+            consent_page=render_consent,
+        )
+    )
+    with TestClient(app) as client:
+        page = client.get(
+            _PATHS.authorize,
+            params={**_AUTHORIZE, "redirect_uri": callback},
+        )
+        assert prompt[0].action_url == "/auth/consent%C3%A9"
+        assert "Path=/auth/consent%C3%A9" in page.headers["set-cookie"]
+        result = client.post(
+            "/auth/consent%C3%A9",
+            data={"transaction": prompt[0].transaction_id, "decision": "allow"},
+            follow_redirects=False,
+        )
+
+    assert result.status_code == 302
+    assert parse_qs(urlsplit(result.headers["location"]).query).get("code")
+
+
+@pytest.mark.parametrize(
+    "redirect_uri",
+    ["http://localhost:invalid/callback", "http://localhost:65536/callback"],
+)
+def test_oauth_client_rejects_invalid_redirect_uri_ports(redirect_uri: str) -> None:
+    with pytest.raises(ValueError, match="invalid port"):
+        ClientRegistration("browser", redirect_uris=(redirect_uri,))
 
 
 def test_oauth_routes_are_opt_in() -> None:
