@@ -2,6 +2,7 @@ import re
 from base64 import b64encode, urlsafe_b64encode
 from collections.abc import Iterator
 from hashlib import sha256
+from html import unescape
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
@@ -95,6 +96,12 @@ def _consent_form(response) -> tuple[str, str, str]:
     cookies.load(response.headers["set-cookie"])
     cookie_name = next(iter(cookies))
     return match.group(1), cookie_name, cookies[cookie_name].value
+
+
+def _consent_callback(response) -> dict[str, list[str]]:
+    match = re.search(r'<a id="continue" href="([^"]+)">Continue</a>', response.text)
+    assert match is not None
+    return parse_qs(urlsplit(unescape(match.group(1))).query)
 
 
 @pytest.mark.parametrize("basic", [False, True], ids=["form", "basic"])
@@ -335,7 +342,7 @@ def test_interactive_consent_page_shows_registered_client_and_scopes(
     assert 'name="decision" value="deny">Deny</button>' in response.text
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["content-security-policy"] == (
-        "default-src 'none'; form-action 'self' http://localhost:8000; "
+        "default-src 'none'; form-action 'self'; "
         "base-uri 'none'; frame-ancestors 'none'"
     )
     _, _, cookie_secret = _consent_form(response)
@@ -360,6 +367,8 @@ def test_interactive_consent_page_shows_registered_client_and_scopes(
     form = consent["requestBody"]["content"]["application/x-www-form-urlencoded"][
         "schema"
     ]
+    assert "200" in consent["responses"]
+    assert "302" not in consent["responses"]
     assert form["required"] == ["transaction", "decision"]
     assert form["properties"]["decision"]["enum"] == ["allow", "deny"]
 
@@ -378,8 +387,12 @@ def test_interactive_consent_allow_issues_code_and_returns_state(
         follow_redirects=False,
     )
 
-    assert response.status_code == 302
-    callback = parse_qs(urlsplit(response.headers["location"]).query)
+    assert response.status_code == 200
+    assert "location" not in response.headers
+    assert response.headers["cache-control"] == "no-store"
+    assert "form-action 'self'" in response.headers["content-security-policy"]
+    assert "script-src 'nonce-" in response.headers["content-security-policy"]
+    callback = _consent_callback(response)
     assert callback["state"] == [AUTHORIZE["state"]]
     assert callback["code"]
     assert cookie_name in response.headers["set-cookie"]
@@ -419,8 +432,9 @@ def test_interactive_consent_deny_returns_access_denied_and_state(
         follow_redirects=False,
     )
 
-    assert response.status_code == 302
-    assert parse_qs(urlsplit(response.headers["location"]).query) == {
+    assert response.status_code == 200
+    assert "location" not in response.headers
+    assert _consent_callback(response) == {
         "app": ["acme"],
         "error": ["access_denied"],
         "state": [AUTHORIZE["state"]],
@@ -448,8 +462,8 @@ def test_interactive_consent_is_bound_to_the_initiating_browser(
 
     assert rejected.status_code == 400
     assert "initiating browser" in rejected.text
-    assert allowed.status_code == 302
-    assert parse_qs(urlsplit(allowed.headers["location"]).query)["code"]
+    assert allowed.status_code == 200
+    assert _consent_callback(allowed)["code"]
 
 
 def test_interactive_consent_expires_and_cannot_be_replayed(

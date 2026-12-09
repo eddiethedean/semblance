@@ -1,8 +1,10 @@
 import { createPublicOauthClient } from "@osdk/oauth";
+import { OSDK116RefreshLifecycle } from "./osdk-refresh-lifecycle";
 
 const clientId = "local-osdk-browser";
 const readScope = "api:use-ontologies-read";
 const home = new URL("/", window.location.origin).href;
+const refreshLifecycle = new OSDK116RefreshLifecycle();
 const auth = createPublicOauthClient(
   clientId,
   window.location.origin,
@@ -12,8 +14,10 @@ const auth = createPublicOauthClient(
     postLoginPage: home,
     scopes: [readScope, "offline_access"],
     tokenStorage: "localStorage",
+    fetchFn: refreshLifecycle.fetch,
   },
 );
+refreshLifecycle.attach(auth);
 
 type SessionToken = Awaited<ReturnType<typeof auth.signIn>>;
 
@@ -56,15 +60,58 @@ async function readOntology(accessToken: string): Promise<void> {
   }
 }
 
-async function showSession(tokens: SessionToken): Promise<void> {
+function showSession(tokens: SessionToken): void {
   demo.tokens = tokens;
   setStatus("signed-in");
-  try {
-    await readOntology(tokens.access_token);
-  } catch (error) {
+  void readOntology(tokens.access_token).catch((error: unknown) => {
     setStatus(error instanceof Error ? error.message : "Ontology request failed");
+  });
+}
+
+class OAuthSessionController {
+  private signingOut = false;
+
+  constructor() {
+    auth.addEventListener("signIn", (event) => {
+      if (!this.signingOut) showSession(event.detail);
+    });
+    auth.addEventListener("refresh", (event) => {
+      if (!this.signingOut) showSession(event.detail);
+    });
+  }
+
+  async signIn(): Promise<void> {
+    await auth.signIn();
+  }
+
+  refresh(): Promise<SessionToken | undefined> {
+    return auth.refresh();
+  }
+
+  async restore(): Promise<SessionToken | undefined> {
+    const tokens = await this.refresh().catch(() => undefined);
+    setStatus(tokens ? "signed-in" : "signed-out");
+    return tokens;
+  }
+
+  async signOut(): Promise<void> {
+    this.signingOut = true;
+    setStatus("signing-out");
+    try {
+      refreshLifecycle.cancelScheduledRefresh();
+      await refreshLifecycle.waitForRefreshes();
+      refreshLifecycle.cancelScheduledRefresh();
+      await auth.signOut();
+      demo.tokens = undefined;
+      if (data) data.textContent = "[]";
+      setStatus("signed-out");
+    } finally {
+      this.signingOut = false;
+    }
   }
 }
+
+const session = new OAuthSessionController();
 
 function updateControls(busy: boolean): void {
   signIn.disabled = busy || Boolean(demo.tokens);
@@ -85,28 +132,21 @@ async function runAction(action: () => Promise<void>, fallback: string): Promise
 
 signIn.addEventListener("click", () => {
   void runAction(async () => {
-    await showSession(await auth.signIn());
+    await session.signIn();
   }, "Sign-in failed");
 });
 
 refresh.addEventListener("click", () => {
   void runAction(async () => {
-    const tokens = await auth.refresh();
+    const tokens = await session.refresh();
     if (!tokens) {
       setStatus("Refresh returned no session");
-      return;
     }
-    await showSession(tokens);
   }, "Refresh failed");
 });
 
 signOut.addEventListener("click", () => {
-  void runAction(async () => {
-    await auth.signOut();
-    demo.tokens = undefined;
-    if (data) data.textContent = "[]";
-    setStatus("signed-out");
-  }, "Sign-out failed");
+  void runAction(() => session.signOut(), "Sign-out failed");
 });
 
 async function initialize(): Promise<void> {
@@ -114,10 +154,8 @@ async function initialize(): Promise<void> {
   if (window.location.pathname === "/callback" &&
       (callback.has("code") || callback.has("error"))) {
     try {
-      const tokens = await auth.signIn();
-      if (tokens) {
-        await showSession(tokens);
-      } else if (callback.has("error")) {
+      await session.signIn();
+      if (callback.has("error")) {
         setStatus(`sign-in-denied: ${callback.get("error")}`);
       }
     } catch (error) {
@@ -133,12 +171,7 @@ async function initialize(): Promise<void> {
 
   // The access token lives in memory. Restore it from the stored refresh token
   // before enabling sign-out. A fresh browser has no refresh token.
-  const tokens = await auth.refresh().catch(() => undefined);
-  if (tokens) {
-    await showSession(tokens);
-  } else {
-    setStatus("signed-out");
-  }
+  await session.restore();
 }
 
 void runAction(initialize, "Sign-in failed");

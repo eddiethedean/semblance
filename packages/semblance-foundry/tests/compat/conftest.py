@@ -12,11 +12,14 @@ from fastapi import FastAPI
 
 
 @contextmanager
-def _serve_foundry(create_app: Callable[[str], FastAPI]) -> Iterator[str]:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        host, port = listener.getsockname()
-        hostname = f"{host}:{port}"
+def _serve_foundry(
+    create_app: Callable[[str], FastAPI], host: str = "127.0.0.1"
+) -> Iterator[str]:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as listener:
+        listener.bind((host, 0))
+        port = listener.getsockname()[1]
+        hostname = f"[{host}]:{port}" if family == socket.AF_INET6 else f"{host}:{port}"
         server = uvicorn.Server(
             uvicorn.Config(
                 create_app(f"http://{hostname}"),
@@ -47,3 +50,11 @@ def _serve_foundry(create_app: Callable[[str], FastAPI]) -> Iterator[str]:
 def serve_foundry() -> Iterator[Callable[[Callable[[str], FastAPI]], str]]:
     with ExitStack() as stack:
         yield lambda create_app: stack.enter_context(_serve_foundry(create_app))
+
+
+@pytest.fixture
+def serve_foundry_ipv6() -> Iterator[Callable[[Callable[[str], FastAPI]], str]]:
+    with ExitStack() as stack:
+        yield lambda create_app: stack.enter_context(
+            _serve_foundry(create_app, host="::1")
+        )
