@@ -6,7 +6,7 @@ This repository publishes independently versioned packages:
 |---|---|---|---|
 | `semblance` | 0.11.0 | `v0.11.0` | https://pypi.org/project/semblance/ |
 | `semblance-foundry` | 0.3.0 | `foundry-v0.3.0` | https://pypi.org/project/semblance-foundry/ |
-| `semblance-databricks` | 0.2.0 | `databricks-v0.2.0` | https://pypi.org/project/semblance-databricks/ |
+| `semblance-databricks` | 0.4.0 | `databricks-v0.4.0` | https://pypi.org/project/semblance-databricks/ |
 
 Publish core Semblance 0.11.0 first. Confirm its wheel is available from PyPI
 before tagging Foundry 0.3.0, which depends on that core release. Python
@@ -52,8 +52,8 @@ git tag foundry-v0.3.0
 git push origin foundry-v0.3.0
 
 # Databricks adapter (separate tag, separate PyPI project)
-git tag databricks-v0.2.0
-git push origin databricks-v0.2.0
+git tag databricks-v0.4.0
+git push origin databricks-v0.4.0
 ```
 
 You cannot reuse a version number once it has been published.

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
 ### Added
 
 - Add local OAuth simulations with a shared token engine, configurable FastAPI
@@ -269,7 +271,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation site (MkDocs)
 - Example galleries
 
-[Unreleased]: https://github.com/eddiethedean/semblance/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/eddiethedean/semblance/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/eddiethedean/semblance/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/eddiethedean/semblance/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/eddiethedean/semblance/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/eddiethedean/semblance/compare/v0.9.0...v0.9.1
