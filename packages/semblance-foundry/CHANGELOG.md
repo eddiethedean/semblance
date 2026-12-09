@@ -14,6 +14,9 @@ All notable changes to `semblance-foundry` are documented in this file.
   client authentication and expiring access tokens accepted in strict auth mode.
 - Simulate authorization code with S256 PKCE, refresh token rotation with reuse
   detection, and access and refresh token revocation.
+- Add opt-in interactive OAuth consent with browser-bound, single-use Allow/Deny
+  submissions while keeping automatic approval as the default.
+- Add a runnable same-origin browser example using pinned `@osdk/oauth@1.16.0`.
 
 ## [0.2.0] - 2026-10-27
 

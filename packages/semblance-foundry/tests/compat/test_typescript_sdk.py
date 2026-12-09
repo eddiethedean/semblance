@@ -1,22 +1,37 @@
 """Run the published TypeScript OSDK OAuth client in Chromium."""
 
+import importlib.util
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, HTMLResponse
 
-from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthPublicClient
+from semblance_foundry import oauth
 
 _HARNESS = Path(__file__).with_name("typescript")
+_EXAMPLE_DIR = Path(__file__).resolve().parents[4] / "examples" / "foundry_browser_oauth"
+_EXAMPLE_MODULE_PATH = _EXAMPLE_DIR / "app.py"
+
+
+def _load_example_module():
+    spec = importlib.util.spec_from_file_location(
+        "semblance_foundry_browser_oauth_example", _EXAMPLE_MODULE_PATH
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.mark.sdk
-def test_typescript_osdk_pkce_refresh_and_sign_out(
+def test_typescript_osdk_interactive_consent_refresh_and_sign_out(
     serve_foundry: Callable[[Callable[[str], FastAPI]], str],
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     node = shutil.which("node")
@@ -25,42 +40,18 @@ def test_typescript_osdk_pkce_refresh_and_sign_out(
             "Install Node and run npm ci in the TypeScript compatibility directory"
         )
 
-    bundle = tmp_path / "oauth-test.js"
+    elapsed = [0.0]
+    monkeypatch.setattr(oauth, "monotonic", lambda: elapsed[0])
+    bundle = tmp_path / "oauth-example.js"
     _run(node, "--bundle", str(bundle))
+    example = _load_example_module()
 
     def create_app(origin: str) -> FastAPI:
-        mock = (
-            FoundryMock(
-                FoundryMockConfig(
-                    auth="strict",
-                    oauth_clients=(
-                        OAuthPublicClient(
-                            "test-osdk-browser",
-                            (f"{origin}/callback",),
-                            ("api:use-ontologies-read",),
-                        ),
-                    ),
-                )
-            )
-            .load_bundled_fixture()
-            .as_fastapi()
+        return example.create_app(
+            origin,
+            bundle_path=bundle,
+            test_clock=elapsed,
         )
-        app = FastAPI()
-
-        @app.get("/app", response_class=HTMLResponse)
-        @app.get("/callback", response_class=HTMLResponse)
-        def browser_app() -> str:
-            return (
-                "<!doctype html><title>OAuth compatibility test</title>"
-                '<script src="/oauth-test.js"></script>'
-            )
-
-        @app.get("/oauth-test.js")
-        def browser_bundle() -> FileResponse:
-            return FileResponse(bundle, media_type="text/javascript")
-
-        app.mount("/", mock)
-        return app
 
     host = serve_foundry(create_app)
     _run(node, f"http://{host}")
@@ -72,7 +63,7 @@ def _run(node: str, *args: str) -> None:
         cwd=_HARNESS,
         capture_output=True,
         text=True,
-        timeout=45,
+        timeout=60,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

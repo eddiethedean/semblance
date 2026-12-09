@@ -265,6 +265,7 @@ def create_oauth_router(
     realm: str = "semblance",
     authorization_error: Callable[[OAuthError], Response] | None = None,
     include_revoke: bool = True,
+    include_authorize: bool = True,
 ) -> APIRouter:
     """Expose a local engine through configurable OAuth endpoints.
 
@@ -279,21 +280,6 @@ def create_oauth_router(
     if authorization_error is None:
         authorization_bad_request["model"] = _OAuthErrorResponse
 
-    @router.get(
-        paths.authorize,
-        status_code=302,
-        response_class=RedirectResponse,
-        openapi_extra=_authorize_openapi(),
-        responses={
-            302: {
-                "description": "Redirect to the registered callback with a code or OAuth error.",
-                "headers": {
-                    "Location": {"schema": {"type": "string", "format": "uri"}}
-                },
-            },
-            400: authorization_bad_request,
-        },
-    )
     async def authorize(request: Request) -> Response:
         try:
             params = _unique_parameters(request.query_params.multi_items())
@@ -323,6 +309,27 @@ def create_oauth_router(
             if redirect is not None:
                 return redirect
             return _error_response(request, exc, realm)
+
+    if include_authorize:
+        router.add_api_route(
+            paths.authorize,
+            authorize,
+            methods=["GET"],
+            status_code=302,
+            response_class=RedirectResponse,
+            openapi_extra=_authorize_openapi(),
+            responses={
+                302: {
+                    "description": "Redirect to the registered callback with a code or OAuth error.",
+                    "headers": {
+                        "Location": {
+                            "schema": {"type": "string", "format": "uri"}
+                        }
+                    },
+                },
+                400: authorization_bad_request,
+            },
+        )
 
     _add_token_route(router, engine, paths.token, realm, tuple(_GRANT_FIELDS))
 

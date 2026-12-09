@@ -48,6 +48,7 @@ class FoundryMock:
                 self.config.oauth_clients,
                 self.config.oauth_access_token_ttl,
                 auto_approve=self.config.oauth_auto_approve,
+                consent_mode=self.config.oauth_consent_mode,
             )
             if self.config.oauth_clients
             else None
