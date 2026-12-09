@@ -11,7 +11,11 @@ from semblance.oauth import (
     OAuthEngine,
     OAuthPolicy,
 )
-from semblance.oauth_http import OAuthPaths, create_oauth_router
+from semblance.oauth_http import (
+    OAuthDiscoveryConfig,
+    OAuthPaths,
+    create_oauth_router,
+)
 from semblance_databricks.config import OAuthClientCredentials
 
 ISSUER_PATH = "/oidc"
@@ -80,40 +84,14 @@ class DatabricksOAuth:
         return self._engine.accepts(token, ("all-apis",))
 
     def router(self) -> APIRouter:
-        router = APIRouter()
-
-        async def metadata(request: Request) -> dict[str, object]:
-            root = request.scope.get("root_path", "").rstrip("/")
-            return {
-                "issuer": str(request.base_url.replace(path=root + ISSUER_PATH)),
-                "authorization_endpoint": str(
-                    request.base_url.replace(path=root + AUTHORIZE_PATH)
-                ),
-                "token_endpoint": str(request.base_url.replace(path=root + TOKEN_PATH)),
-                "grant_types_supported": [
-                    "authorization_code",
-                    "refresh_token",
-                    "client_credentials",
-                ],
-                "token_endpoint_auth_methods_supported": [
-                    "none",
-                    "client_secret_basic",
-                    "client_secret_post",
-                ],
-                "response_types_supported": ["code"],
-                "code_challenge_methods_supported": ["S256"],
-                "scopes_supported": list(_WORKSPACE_SCOPES),
-            }
-
-        router.add_api_route(METADATA_PATH, metadata, methods=["GET"])
-        router.add_api_route(OPENID_CONFIGURATION_PATH, metadata, methods=["GET"])
-        router.include_router(
-            create_oauth_router(
-                self._engine,
-                paths=OAuthPaths(AUTHORIZE_PATH, TOKEN_PATH, REVOKE_PATH),
-                realm="semblance-databricks",
-                include_revoke=False,
-                basic_auth_form_encoded=self._basic_auth_form_encoded,
-            )
+        return create_oauth_router(
+            self._engine,
+            paths=OAuthPaths(AUTHORIZE_PATH, TOKEN_PATH, REVOKE_PATH),
+            realm="semblance-databricks",
+            include_revoke=False,
+            basic_auth_form_encoded=self._basic_auth_form_encoded,
+            discovery=OAuthDiscoveryConfig(
+                paths=(METADATA_PATH, OPENID_CONFIGURATION_PATH),
+                issuer_path=ISSUER_PATH,
+            ),
         )
-        return router
