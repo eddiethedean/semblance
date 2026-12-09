@@ -52,7 +52,9 @@ Omitting `--fixture` serves the bundled `acme` example.
 Authentication errors never echo credentials. Set `DatabricksMockConfig.oauth_clients`
 to enable workspace-level client credentials at the Databricks-compatible
 `/oidc/v1/token` endpoint. The pinned SDK discovers this endpoint through
-`/oidc/.well-known/oauth-authorization-server`. The mock supports the
+`/oidc/.well-known/oauth-authorization-server`. Both that route and the OpenID
+configuration alias use Semblance's shared discovery generator; Databricks
+supplies its `/oidc` issuer path and workspace scopes. The mock supports the
 `all-apis` scope with an access token lifetime of one hour by default. The SDK
 uses client credentials to obtain a new token after expiry.
 

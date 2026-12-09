@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Literal
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Generic, Literal, TypeVar
 from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Request
@@ -20,7 +20,13 @@ from semblance.oauth import (
     TokenSet,
 )
 
-__all__ = ["OAuthPaths", "create_client_credentials_router", "create_oauth_router"]
+__all__ = [
+    "OAuthDiscoveryConfig",
+    "OAuthPaths",
+    "OAuthResponseFormatter",
+    "create_client_credentials_router",
+    "create_oauth_router",
+]
 
 _NO_CACHE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 _GRANT_FIELDS = {
@@ -43,14 +49,233 @@ class _OAuthErrorResponse(BaseModel):
     error_description: str
 
 
-_GRANT_ERRORS: dict[int | str, dict[str, object]] = {
-    400: {"model": _OAuthErrorResponse, "description": "Invalid OAuth request."},
-    401: {
-        "model": _OAuthErrorResponse,
-        "description": "Client authentication failed.",
-        "headers": {"WWW-Authenticate": {"schema": {"type": "string"}}},
+_DEFAULT_TOKEN_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "access_token": {"type": "string"},
+        "token_type": {"type": "string", "enum": ["Bearer"]},
+        "expires_in": {"type": "integer"},
+        "scope": {"type": "string"},
+        "refresh_token": {"type": "string"},
     },
+    "required": ["access_token", "token_type", "expires_in"],
 }
+_DEFAULT_ERROR_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "error": {"type": "string"},
+        "error_description": {"type": "string"},
+    },
+    "required": ["error", "error_description"],
+}
+
+
+PayloadT = TypeVar("PayloadT")
+
+
+@dataclass(frozen=True)
+class OAuthResponseFormatter(Generic[PayloadT]):
+    """Serialize an OAuth response body and describe it in OpenAPI."""
+
+    serializer: Callable[[PayloadT], Mapping[str, object]]
+    schema: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        if not callable(self.serializer):
+            raise ValueError("OAuth response formatter serializer must be callable")
+        if not isinstance(self.schema, Mapping) or not self.schema:
+            raise ValueError(
+                "OAuth response formatter schema must be a nonempty mapping"
+            )
+
+
+_DISCOVERY_FIELDS = frozenset(
+    {
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+        "revocation_endpoint",
+        "grant_types_supported",
+        "token_endpoint_auth_methods_supported",
+        "response_types_supported",
+        "code_challenge_methods_supported",
+        "scopes_supported",
+    }
+)
+
+
+def _valid_literal_path(path: str) -> bool:
+    return (
+        isinstance(path, str)
+        and path.startswith("/")
+        and not path.startswith("//")
+        and not any(char in "{}?#" or char.isspace() for char in path)
+    )
+
+
+@dataclass(frozen=True)
+class OAuthDiscoveryConfig:
+    """Opt-in OAuth metadata routes and provider-specific discovery fields."""
+
+    paths: tuple[str, ...]
+    issuer_path: str = "/"
+    issuer_url: str | None = None
+    additional_metadata: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.paths, tuple)
+            or not self.paths
+            or any(not _valid_literal_path(path) for path in self.paths)
+            or len(set(self.paths)) != len(self.paths)
+        ):
+            raise ValueError("OAuth discovery paths must be distinct literal paths")
+        if not _valid_literal_path(self.issuer_path):
+            raise ValueError("OAuth discovery issuer_path must be a literal path")
+        if self.issuer_url is not None:
+            if not isinstance(self.issuer_url, str):
+                raise ValueError(
+                    "OAuth discovery issuer_url must be an absolute HTTP(S) URL"
+                )
+            issuer = urlsplit(self.issuer_url)
+            if (
+                issuer.scheme not in ("http", "https")
+                or not issuer.netloc
+                or issuer.username is not None
+                or issuer.password is not None
+                or issuer.query
+                or issuer.fragment
+            ):
+                raise ValueError(
+                    "OAuth discovery issuer_url must be an absolute HTTP(S) URL"
+                )
+        if not isinstance(self.additional_metadata, Mapping) or any(
+            not isinstance(name, str) or not name for name in self.additional_metadata
+        ):
+            raise ValueError("OAuth additional discovery metadata must use string keys")
+        conflicts = _DISCOVERY_FIELDS.intersection(self.additional_metadata)
+        if conflicts:
+            raise ValueError(
+                "OAuth additional discovery metadata cannot replace generated fields: "
+                + ", ".join(sorted(conflicts))
+            )
+
+
+def _default_token_body(tokens: TokenSet) -> Mapping[str, object]:
+    body: dict[str, object] = {
+        "access_token": tokens.access_token,
+        "token_type": "Bearer",
+        "expires_in": tokens.expires_in,
+    }
+    if tokens.scopes:
+        body["scope"] = " ".join(tokens.scopes)
+    if tokens.refresh_token is not None:
+        body["refresh_token"] = tokens.refresh_token
+    return body
+
+
+def _default_error_body(error: OAuthError) -> Mapping[str, object]:
+    return {"error": error.error, "error_description": error.description}
+
+
+_DEFAULT_TOKEN_FORMATTER = OAuthResponseFormatter(
+    _default_token_body, _DEFAULT_TOKEN_SCHEMA
+)
+_DEFAULT_ERROR_FORMATTER = OAuthResponseFormatter(
+    _default_error_body, _DEFAULT_ERROR_SCHEMA
+)
+
+
+def _response_documentation(
+    description: str, schema: Mapping[str, object]
+) -> dict[str, Any]:
+    return {
+        "description": description,
+        "content": {"application/json": {"schema": dict(schema)}},
+    }
+
+
+def _error_responses(
+    formatter: OAuthResponseFormatter[OAuthError],
+) -> dict[int | str, dict[str, Any]]:
+    if formatter is _DEFAULT_ERROR_FORMATTER:
+        bad_request: dict[str, Any] = {
+            "model": _OAuthErrorResponse,
+            "description": "Invalid OAuth request.",
+        }
+        unauthenticated: dict[str, Any] = {
+            "model": _OAuthErrorResponse,
+            "description": "Client authentication failed.",
+        }
+    else:
+        bad_request = _response_documentation(
+            "Invalid OAuth request.", formatter.schema
+        )
+        unauthenticated = _response_documentation(
+            "Client authentication failed.", formatter.schema
+        )
+    unauthenticated["headers"] = {"WWW-Authenticate": {"schema": {"type": "string"}}}
+    return {
+        400: bad_request,
+        401: unauthenticated,
+    }
+
+
+def _absolute_url(request: Request, path: str) -> str:
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return str(request.base_url.replace(path=root_path + path))
+
+
+def _discovery_document(
+    request: Request,
+    engine: OAuthEngine,
+    paths: OAuthPaths,
+    config: OAuthDiscoveryConfig,
+    *,
+    include_authorize: bool,
+    include_revoke: bool,
+    grants: tuple[OAuthGrantType, ...],
+) -> dict[str, object]:
+    grant_order: tuple[OAuthGrantType, ...] = (
+        "authorization_code",
+        "refresh_token",
+        "client_credentials",
+    )
+    auth_order: tuple[OAuthClientAuthenticationMethod, ...] = (
+        "none",
+        "client_secret_basic",
+        "client_secret_post",
+    )
+    advertised_grants = [grant for grant in grant_order if grant in grants]
+    authorize_enabled = include_authorize and "authorization_code" in advertised_grants
+    if not authorize_enabled:
+        advertised_grants = [
+            grant for grant in advertised_grants if grant != "authorization_code"
+        ]
+
+    metadata: dict[str, object] = {
+        "issuer": config.issuer_url or _absolute_url(request, config.issuer_path),
+        "token_endpoint": _absolute_url(request, paths.token),
+        "grant_types_supported": advertised_grants,
+        "token_endpoint_auth_methods_supported": [
+            method
+            for method in auth_order
+            if method in engine.client_authentication_methods
+        ],
+        "scopes_supported": list(engine.scopes_supported),
+    }
+    if authorize_enabled:
+        metadata.update(
+            {
+                "authorization_endpoint": _absolute_url(request, paths.authorize),
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+            }
+        )
+    if include_revoke:
+        metadata["revocation_endpoint"] = _absolute_url(request, paths.revoke)
+    metadata.update(config.additional_metadata)
+    return metadata
 
 
 @dataclass(frozen=True)
@@ -63,12 +288,9 @@ class OAuthPaths:
 
     def __post_init__(self) -> None:
         paths = (self.authorize, self.token, self.revoke)
-        if len(set(paths)) != len(paths) or any(
-            not path.startswith("/")
-            or path.startswith("//")
-            or any(char in "{}?#" or char.isspace() for char in path)
-            for path in paths
-        ):
+        if any(not _valid_literal_path(path) for path in paths) or len(
+            set(paths)
+        ) != len(paths):
             raise ValueError("OAuth paths must be distinct literal HTTP paths")
 
 
@@ -76,6 +298,7 @@ def _error_response(
     request: Request,
     exc: OAuthError,
     realm: str,
+    formatter: OAuthResponseFormatter[OAuthError],
 ) -> JSONResponse:
     challenge_basic = (
         exc.error == "invalid_client"
@@ -86,7 +309,7 @@ def _error_response(
     if challenge_basic:
         headers["WWW-Authenticate"] = f'Basic realm="{realm}"'
     return JSONResponse(
-        {"error": exc.error, "error_description": exc.description},
+        dict(formatter.serializer(exc)),
         status_code=401 if challenge_basic else 400,
         headers=headers,
     )
@@ -280,18 +503,9 @@ def _token_openapi(
 
 
 def _token_response(
-    tokens: TokenSet, *, include_empty_scope: bool = False
+    tokens: TokenSet, formatter: OAuthResponseFormatter[TokenSet]
 ) -> JSONResponse:
-    body: dict[str, str | int] = {
-        "access_token": tokens.access_token,
-        "token_type": "Bearer",
-        "expires_in": tokens.expires_in,
-    }
-    if tokens.scopes or include_empty_scope:
-        body["scope"] = " ".join(tokens.scopes)
-    if tokens.refresh_token is not None:
-        body["refresh_token"] = tokens.refresh_token
-    return JSONResponse(body, headers=_NO_CACHE)
+    return JSONResponse(dict(formatter.serializer(tokens)), headers=_NO_CACHE)
 
 
 def _validate_realm(realm: str) -> None:
@@ -311,6 +525,9 @@ def create_oauth_router(
     include_revoke: bool = True,
     include_authorize: bool = True,
     basic_auth_form_encoded: bool = True,
+    discovery: OAuthDiscoveryConfig | None = None,
+    token_response_formatter: OAuthResponseFormatter[TokenSet] | None = None,
+    error_response_formatter: OAuthResponseFormatter[OAuthError] | None = None,
 ) -> APIRouter:
     """Expose a local engine through configurable OAuth endpoints.
 
@@ -318,14 +535,26 @@ def create_oauth_router(
     of authorization errors while using the normal OAuth JSON token endpoints.
     Set ``basic_auth_form_encoded=False`` for clients that send raw Latin-1
     credentials in HTTP Basic headers. This does not affect form authentication.
+    Discovery routes are opt-in. Response formatters customize JSON bodies while
+    the router retains control of status codes, cache headers, and challenges.
     """
     _validate_realm(realm)
     router = APIRouter()
+    token_formatter = token_response_formatter or _DEFAULT_TOKEN_FORMATTER
+    error_formatter = error_response_formatter or _DEFAULT_ERROR_FORMATTER
     authorization_bad_request: dict[str, object] = {
         "description": "Authorization request could not be completed by redirect."
     }
     if authorization_error is None:
-        authorization_bad_request["model"] = _OAuthErrorResponse
+        if error_formatter is _DEFAULT_ERROR_FORMATTER:
+            authorization_bad_request["model"] = _OAuthErrorResponse
+        else:
+            authorization_bad_request.update(
+                _response_documentation(
+                    "Authorization request could not be completed by redirect.",
+                    error_formatter.schema,
+                )
+            )
 
     async def authorize(request: Request) -> Response:
         try:
@@ -355,7 +584,7 @@ def create_oauth_router(
             redirect = _authorization_error_redirect(engine, request, exc)
             if redirect is not None:
                 return redirect
-            return _error_response(request, exc, realm)
+            return _error_response(request, exc, realm, error_formatter)
 
     if include_authorize and "authorization_code" in engine.grant_types:
         router.add_api_route(
@@ -384,6 +613,8 @@ def create_oauth_router(
         engine.grant_types,
         engine.client_authentication_methods,
         basic_auth_form_encoded=basic_auth_form_encoded,
+        token_response_formatter=token_formatter,
+        error_response_formatter=error_formatter,
     )
 
     if include_revoke:
@@ -394,13 +625,46 @@ def create_oauth_router(
             realm,
             engine.client_authentication_methods,
             basic_auth_form_encoded=basic_auth_form_encoded,
+            error_response_formatter=error_formatter,
         )
+
+    if discovery is not None:
+        configured_paths = {paths.authorize, paths.token, paths.revoke}
+        if configured_paths.intersection(discovery.paths):
+            raise ValueError(
+                "OAuth discovery paths must not overlap OAuth endpoint paths"
+            )
+
+        async def metadata(request: Request) -> dict[str, object]:
+            return _discovery_document(
+                request,
+                engine,
+                paths,
+                discovery,
+                include_authorize=include_authorize,
+                include_revoke=include_revoke,
+                grants=engine.grant_types,
+            )
+
+        for index, path in enumerate(discovery.paths):
+            router.add_api_route(
+                path,
+                metadata,
+                methods=["GET"],
+                name=f"oauth_discovery_{index}",
+            )
 
     return router
 
 
 def create_client_credentials_router(
-    engine: OAuthEngine, *, path: str = OAuthPaths.token, realm: str = "semblance"
+    engine: OAuthEngine,
+    *,
+    path: str = OAuthPaths.token,
+    realm: str = "semblance",
+    discovery: OAuthDiscoveryConfig | None = None,
+    token_response_formatter: OAuthResponseFormatter[TokenSet] | None = None,
+    error_response_formatter: OAuthResponseFormatter[OAuthError] | None = None,
 ) -> APIRouter:
     """Expose only the client credentials grant at a token endpoint."""
     _validate_realm(realm)
@@ -414,7 +678,35 @@ def create_client_credentials_router(
         realm,
         ("client_credentials",),
         engine.client_authentication_methods,
+        token_response_formatter=token_response_formatter or _DEFAULT_TOKEN_FORMATTER,
+        error_response_formatter=error_response_formatter or _DEFAULT_ERROR_FORMATTER,
     )
+    if discovery is not None:
+        if path in discovery.paths:
+            raise ValueError(
+                "OAuth discovery paths must not overlap the token endpoint"
+            )
+
+        discovery_paths = OAuthPaths(authorize="/oauth/authorize", token=path)
+
+        async def metadata(request: Request) -> dict[str, object]:
+            return _discovery_document(
+                request,
+                engine,
+                discovery_paths,
+                discovery,
+                include_authorize=False,
+                include_revoke=False,
+                grants=("client_credentials",),
+            )
+
+        for index, metadata_path in enumerate(discovery.paths):
+            router.add_api_route(
+                metadata_path,
+                metadata,
+                methods=["GET"],
+                name=f"oauth_discovery_{index}",
+            )
     return router
 
 
@@ -426,11 +718,15 @@ def _add_revoke_route(
     authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
     *,
     basic_auth_form_encoded: bool = True,
+    error_response_formatter: OAuthResponseFormatter[OAuthError],
 ) -> None:
     @router.post(
         path,
         response_class=Response,
-        responses={200: {"description": "Revocation accepted."}, **_GRANT_ERRORS},
+        responses={
+            200: {"description": "Revocation accepted."},
+            **_error_responses(error_response_formatter),
+        },
         openapi_extra=_form_openapi(
             {
                 "type": "object",
@@ -455,7 +751,7 @@ def _add_revoke_route(
             client = engine.authenticate(client_id, client_secret, method=method)
             engine.revoke(client, form.get("token", ""))
         except OAuthError as exc:
-            return _error_response(request, exc, realm)
+            return _error_response(request, exc, realm, error_response_formatter)
         return Response(status_code=200, headers=_NO_CACHE)
 
 
@@ -468,11 +764,24 @@ def _add_token_route(
     authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
     *,
     basic_auth_form_encoded: bool = True,
+    token_response_formatter: OAuthResponseFormatter[TokenSet],
+    error_response_formatter: OAuthResponseFormatter[OAuthError],
 ) -> None:
+    responses: dict[int | str, dict[str, Any]] = _error_responses(
+        error_response_formatter
+    )
+    response_model: type[BaseModel] | None = None
+    if token_response_formatter is _DEFAULT_TOKEN_FORMATTER:
+        response_model = _OAuthTokenResponse
+    else:
+        responses[200] = _response_documentation(
+            "OAuth token issued.", token_response_formatter.schema
+        )
+
     @router.post(
         path,
-        response_model=_OAuthTokenResponse,
-        responses=_GRANT_ERRORS,
+        response_model=response_model,
+        responses=responses,
         openapi_extra=_token_openapi(grants, authentication_methods),
         description=_authentication_description(authentication_methods),
     )
@@ -501,14 +810,14 @@ def _add_token_route(
                     redirect_uri=form.get("redirect_uri"),
                     scopes=requested if scope else None,
                 )
-                return _token_response(tokens)
+                return _token_response(tokens, token_response_formatter)
             if grant_type == "refresh_token":
                 tokens = engine.refresh(
                     client, form.get("refresh_token", ""), requested
                 )
-                return _token_response(tokens)
+                return _token_response(tokens, token_response_formatter)
 
             tokens = engine.issue_client_credentials(client, requested)
-            return _token_response(tokens, include_empty_scope=bool(requested))
+            return _token_response(tokens, token_response_formatter)
         except OAuthError as exc:
-            return _error_response(request, exc, realm)
+            return _error_response(request, exc, realm, error_response_formatter)

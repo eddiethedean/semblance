@@ -5,13 +5,20 @@ from hashlib import sha256
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from semblance import SemblanceAPI
 from semblance import test_client as make_test_client
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
-from semblance.oauth_http import OAuthPaths, create_oauth_router
+from semblance.oauth_http import (
+    OAuthDiscoveryConfig,
+    OAuthPaths,
+    OAuthResponseFormatter,
+    create_client_credentials_router,
+    create_oauth_router,
+)
 
 _PATHS = OAuthPaths("/auth/authorize", "/auth/token", "/auth/revoke")
 _POLICY = OAuthPolicy(10, 30, 90, 5, refresh_scope="offline_access")
@@ -175,6 +182,7 @@ def test_oauth_routes_are_opt_in() -> None:
     app = SemblanceAPI().as_fastapi()
     with make_test_client(app) as client:
         assert client.post("/oauth/token").status_code == 404
+        assert client.get("/.well-known/oauth-authorization-server").status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -456,3 +464,187 @@ def test_public_client_can_opt_into_the_none_authentication_method() -> None:
 
     assert exchanged.status_code == 200
     assert "access_token" in exchanged.json()
+
+
+def test_discovery_is_opt_in_and_uses_root_path_for_public_endpoints() -> None:
+    policy = OAuthPolicy(
+        10,
+        30,
+        90,
+        5,
+        grant_types=("client_credentials",),
+        client_authentication_methods=("client_secret_basic",),
+    )
+    engine = OAuthEngine((_SERVICE,), policy)
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            engine,
+            paths=_PATHS,
+            include_revoke=False,
+            discovery=OAuthDiscoveryConfig(
+                paths=("/.well-known/local-oauth",), issuer_path="/issuer"
+            ),
+        )
+    )
+
+    with TestClient(app, root_path="/gateway") as client:
+        metadata = client.get("/gateway/.well-known/local-oauth")
+        assert metadata.status_code == 200
+        assert metadata.json() == {
+            "issuer": "http://testserver/gateway/issuer",
+            "token_endpoint": "http://testserver/gateway/auth/token",
+            "grant_types_supported": ["client_credentials"],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+            "scopes_supported": ["records:read"],
+        }
+
+
+def test_discovery_supports_explicit_issuer_and_provider_fields() -> None:
+    engine = OAuthEngine((_SERVICE,), _POLICY)
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            engine,
+            paths=_PATHS,
+            discovery=OAuthDiscoveryConfig(
+                paths=("/.well-known/provider",),
+                issuer_url="https://auth.example.test/tenant",
+                additional_metadata={"provider_feature": ["custom-grants"]},
+            ),
+        )
+    )
+    with TestClient(app, root_path="/proxy") as client:
+        metadata = client.get("/proxy/.well-known/provider").json()
+
+    assert metadata["issuer"] == "https://auth.example.test/tenant"
+    assert metadata["authorization_endpoint"] == (
+        "http://testserver/proxy/auth/authorize"
+    )
+    assert metadata["token_endpoint"] == "http://testserver/proxy/auth/token"
+    assert metadata["revocation_endpoint"] == "http://testserver/proxy/auth/revoke"
+    assert metadata["provider_feature"] == ["custom-grants"]
+
+
+def test_discovery_rejects_reserved_fields_and_endpoint_collisions() -> None:
+    with pytest.raises(ValueError, match="cannot replace generated fields"):
+        OAuthDiscoveryConfig(
+            paths=("/.well-known/oauth",),
+            additional_metadata={"token_endpoint": "https://wrong.example"},
+        )
+    with pytest.raises(ValueError, match="distinct literal paths"):
+        OAuthDiscoveryConfig(paths=([],))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"absolute HTTP\(S\) URL"):
+        OAuthDiscoveryConfig(
+            paths=("/.well-known/oauth",),
+            issuer_url=123,  # type: ignore[arg-type]
+        )
+
+    engine = OAuthEngine((_SERVICE,), _POLICY)
+    with pytest.raises(ValueError, match="must not overlap"):
+        create_oauth_router(
+            engine,
+            paths=_PATHS,
+            discovery=OAuthDiscoveryConfig(paths=(_PATHS.token,)),
+        )
+
+
+def test_client_credentials_router_discovery_reports_only_its_endpoint() -> None:
+    engine = OAuthEngine(
+        (_SERVICE, _BROWSER),
+        OAuthPolicy(
+            10,
+            30,
+            90,
+            5,
+            refresh_scope="offline_access",
+        ),
+    )
+    app = FastAPI()
+    app.include_router(
+        create_client_credentials_router(
+            engine,
+            path=_PATHS.token,
+            discovery=OAuthDiscoveryConfig(
+                paths=("/.well-known/cc-only",), issuer_path="/issuer"
+            ),
+        )
+    )
+    with TestClient(app) as client:
+        metadata = client.get("/.well-known/cc-only").json()
+
+    assert metadata["grant_types_supported"] == ["client_credentials"]
+    assert "authorization_endpoint" not in metadata
+    assert "revocation_endpoint" not in metadata
+    assert metadata["token_endpoint"] == f"http://testserver{_PATHS.token}"
+
+
+def test_custom_oauth_response_formatters_control_bodies_and_openapi_only() -> None:
+    token_schema = {
+        "type": "object",
+        "properties": {
+            "bearer": {"type": "string"},
+            "lifetime": {"type": "integer"},
+        },
+        "required": ["bearer", "lifetime"],
+    }
+    error_schema = {
+        "type": "object",
+        "properties": {
+            "code": {"type": "string"},
+            "detail": {"type": "string"},
+        },
+        "required": ["code", "detail"],
+    }
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            OAuthEngine((_SERVICE,), _POLICY),
+            paths=_PATHS,
+            token_response_formatter=OAuthResponseFormatter(
+                lambda tokens: {
+                    "bearer": tokens.access_token,
+                    "lifetime": tokens.expires_in,
+                },
+                token_schema,
+            ),
+            error_response_formatter=OAuthResponseFormatter(
+                lambda error: {"code": error.error, "detail": error.description},
+                error_schema,
+            ),
+        )
+    )
+
+    with TestClient(app) as client:
+        issued = client.post(
+            _PATHS.token,
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+        assert issued.status_code == 200
+        assert set(issued.json()) == {"bearer", "lifetime"}
+        assert issued.headers["Cache-Control"] == "no-store"
+
+        rejected = client.post(
+            _PATHS.token,
+            auth=(_SERVICE.client_id, "wrong-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+        assert rejected.status_code == 401
+        assert rejected.json() == {
+            "code": "invalid_client",
+            "detail": "Invalid client credentials.",
+        }
+        assert rejected.headers["Cache-Control"] == "no-store"
+        assert rejected.headers["WWW-Authenticate"] == 'Basic realm="semblance"'
+
+        operation = client.get("/openapi.json").json()["paths"][_PATHS.token]["post"]
+        assert (
+            operation["responses"]["200"]["content"]["application/json"]["schema"]
+            == token_schema
+        )
+        assert (
+            operation["responses"]["401"]["content"]["application/json"]["schema"]
+            == error_schema
+        )
+        assert "WWW-Authenticate" in operation["responses"]["401"]["headers"]

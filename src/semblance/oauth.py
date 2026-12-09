@@ -414,6 +414,18 @@ class OAuthEngine:
         """Return the client authentication methods enabled by this issuer."""
         return self._policy.client_authentication_methods
 
+    @property
+    def scopes_supported(self) -> tuple[str, ...]:
+        """Return the ordered set of scopes configured for this issuer."""
+        scopes = dict.fromkeys(
+            scope
+            for client in self._clients.values()
+            for scope in (client.scopes or ())
+        )
+        if self._policy.refresh_scope is not None:
+            scopes.setdefault(self._policy.refresh_scope, None)
+        return tuple(scopes)
+
     def grant_types_for_client(self, client_id: str) -> tuple[OAuthGrantType, ...]:
         """Return the enabled grant types usable by one registered client."""
         client = self._clients.get(client_id)
