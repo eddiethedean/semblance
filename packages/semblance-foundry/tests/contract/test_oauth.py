@@ -31,6 +31,7 @@ FORM = {**GRANT, "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET}
 PUBLIC_ID = "local-browser"
 OTHER_ID = "other-browser"
 REDIRECT = "http://localhost:8000/callback?app=acme"
+SECOND_REDIRECT = "http://localhost:8001/callback?app=acme"
 VERIFIER = "a" * 43
 CHALLENGE = urlsafe_b64encode(sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
 AUTHORIZE = {
@@ -62,7 +63,9 @@ def oauth_config() -> FoundryMockConfig:
         tokens=(TokenGrant("static-token"),),
         oauth_clients=(
             OAuthClientCredentials(CLIENT_ID, CLIENT_SECRET, (SCOPE,), (REDIRECT,)),
-            OAuthPublicClient(PUBLIC_ID, (REDIRECT,), (SCOPE, WRITE_SCOPE)),
+            OAuthPublicClient(
+                PUBLIC_ID, (REDIRECT, SECOND_REDIRECT), (SCOPE, WRITE_SCOPE)
+            ),
             OAuthPublicClient(OTHER_ID, (REDIRECT,), (SCOPE,)),
         ),
         oauth_access_token_ttl=10,
@@ -274,6 +277,31 @@ def test_invalid_authorization_request_does_not_redirect(
     assert response.status_code == 400
     assert "location" not in response.headers
     assert response.headers["content-type"].startswith("text/html")
+
+
+def test_authorization_requires_callback_when_multiple_are_registered(
+    oauth_client: TestClient,
+) -> None:
+    without_callback = {
+        key: value for key, value in AUTHORIZE.items() if key != "redirect_uri"
+    }
+    omitted = oauth_client.get(
+        AUTHORIZE_PATH, params=without_callback, follow_redirects=False
+    )
+    explicit = oauth_client.get(
+        AUTHORIZE_PATH,
+        params={**AUTHORIZE, "redirect_uri": SECOND_REDIRECT},
+        follow_redirects=False,
+    )
+
+    assert omitted.status_code == 400
+    assert "location" not in omitted.headers
+    assert "required when multiple callbacks" in omitted.text
+    assert explicit.status_code == 302
+    callback = urlsplit(explicit.headers["location"])
+    assert callback.hostname == "localhost"
+    assert callback.port == 8001
+    assert callback.path == "/callback"
 
 
 def test_simulated_consent_denial_returns_state(
