@@ -65,6 +65,7 @@ nav:
     - Request links: examples/request_links.md
     - Custom links: examples/plugins.md
     - Error simulation: examples/error_simulation.md
+    - Custom OAuth provider: examples/custom_oauth_provider.md
   - Adapters:
     - Foundry: guides/foundry.md
     - Databricks: guides/databricks.md
