@@ -16,9 +16,15 @@ from semblance.oauth import (
     AuthenticatedClient,
     ClientRegistration,
     OAuthEngine,
+    OAuthError,
     OAuthPolicy,
+    TokenSet,
 )
-from semblance.oauth_http import create_oauth_router
+from semblance.oauth_http import (
+    OAuthDiscoveryConfig,
+    OAuthResponseFormatter,
+    create_oauth_router,
+)
 from semblance_databricks import DatabricksMock
 from semblance_foundry import FoundryMock
 
@@ -49,7 +55,24 @@ issuer = OAuthEngine(
     (ClientRegistration("local-client", "example-secret"),), OAuthPolicy(60, 30, 300, 5)
 )
 assert_type(issuer.authenticate("local-client", "example-secret"), AuthenticatedClient)
-assert_type(create_oauth_router(issuer), APIRouter)
+assert_type(issuer.scopes_supported, tuple[str, ...])
+token_formatter = OAuthResponseFormatter[TokenSet](
+    lambda token: {"access_token": token.access_token}, {"type": "object"}
+)
+error_formatter = OAuthResponseFormatter[OAuthError](
+    lambda error: {"error": error.error}, {"type": "object"}
+)
+discovery = OAuthDiscoveryConfig(paths=("/.well-known/local-oauth",))
+assert_type(discovery, OAuthDiscoveryConfig)
+assert_type(
+    create_oauth_router(
+        issuer,
+        discovery=discovery,
+        token_response_formatter=token_formatter,
+        error_response_formatter=error_formatter,
+    ),
+    APIRouter,
+)
 
 
 class CustomLink:
