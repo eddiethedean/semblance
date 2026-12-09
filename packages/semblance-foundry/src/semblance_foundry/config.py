@@ -7,6 +7,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 AuthMode = Literal["disabled", "optional", "strict"]
+OAuthConsentMode = Literal["automatic", "interactive"]
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class FoundryMockConfig:
     oauth_clients: tuple[OAuthClientCredentials | OAuthPublicClient, ...] = ()
     oauth_access_token_ttl: int = 3600
     oauth_auto_approve: bool = True
+    oauth_consent_mode: OAuthConsentMode = "automatic"
 
     def __post_init__(self) -> None:
         if self.error_codes is None:
@@ -96,6 +98,10 @@ class FoundryMockConfig:
             or self.oauth_access_token_ttl <= 0
         ):
             raise ValueError("oauth_access_token_ttl must be a positive integer")
+        if self.oauth_consent_mode not in ("automatic", "interactive"):
+            raise ValueError("oauth_consent_mode must be 'automatic' or 'interactive'")
+        if type(self.oauth_auto_approve) is not bool:
+            raise ValueError("oauth_auto_approve must be a boolean")
         if len({client.client_id for client in self.oauth_clients}) != len(
             self.oauth_clients
         ):

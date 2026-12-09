@@ -115,10 +115,12 @@ Ontology-read MVP for an unofficial `semblance-foundry` adapter. Detailed spec: 
   - `POST /api/v2/ontologies/{ontology}/queries/{queryApiName}/execute` (static fixture or allow-listed Python callback; never eval fixture expressions)
 - **Auth, errors, pagination** ✓ — auth modes `disabled`, `optional` (default), and `strict`; Foundry-style error envelope; opaque checksummed page tokens owned by the adapter (`PageTokenCodec`); request-id header. Do not add Foundry-shaped helpers to core unless a second adapter immediately needs the same primitive.
 - **Testing surface** ✓ for HTTP — `FoundryMock.as_fastapi()`, pytest context/fixtures, golden HTTP contracts. No live Foundry; no network in unit/contract tests.
-- **SDK compatibility acceptance — follow-up needed** — The optional `foundry-platform-sdk` smoke test does not currently prove compatibility: it doesn't use its in-process `client` fixture, configures neither the mock server's port nor HTTP scheme, and converts all request failures into skips. Replace it with an optional integration test that starts a local HTTP server, points the pinned SDK at its loopback host/port with `Config(scheme="http")`, and asserts returned fixture data. Connection/setup skips must be narrow; SDK request or response mismatches must fail.
-- **Exit criterion** ✓ for HTTP — HTTP client lists fixture objects across two pages, gets by primary key, follows one link, and executes one configured query — all locally. SDK acceptance remains open until the configured client passes the same scenario against the local server.
+- **OAuth and SDK compatibility** ✓ — The pinned Python SDK uses client credentials and browser PKCE against a loopback server to read the fixture ontology. The pinned TypeScript `@osdk/oauth` client runs in Chromium through PKCE, refresh rotation, and sign-out. Both tests use the same Multipass endpoints as Foundry clients.
+- **Exit criterion** ✓ for HTTP and OAuth SDKs — HTTP client lists fixture objects across two pages, gets by primary key, follows one link, and executes one configured query locally. Pinned Python and TypeScript SDK tests exercise OAuth and read the fixture ontology locally.
 
 ### Later (see Foundry plan)
+
+- **OAuth PR 3 — Interactive browser consent and example** ✓ — Added browser-bound Allow/Deny consent and a runnable same-origin OSDK example that signs in, reads fixture data, refreshes, and signs out. See the [Foundry PR 3 plan](semblance_foundry_plan.md#oauth-pr-3-interactive-browser-consent-and-example).
 
 Not Phase 9: apply/applyBatch actions, aggregates, object sets, datasets/transactions, orchestration/streams, Foundry 1.0. Those are post–Phase 9 milestones in the [Foundry plan](semblance_foundry_plan.md).
 
@@ -138,12 +140,13 @@ Unofficial `semblance-databricks` adapter covering workspace compute, jobs, arti
 - **Phase C — artifacts** ✓ — libraries install/uninstall, `GET /api/2.2/jobs/runs/get-output`, cluster events, DBFS `list`/`read` and `POST /api/2.0/dbfs/add-block` stub. No invented audit-log URLs.
 - **Phase D — permissions and SQL** ✓ — `GET`/`PATCH /api/2.0/permissions/{object_type}/{object_id}`; `POST`/`GET /api/2.0/sql/statements` (fixture or allow-listed callback chunks; no Spark SQL).
 - **Auth, errors, pagination** ✓ — auth modes `disabled`, `optional` (default), and `strict`; Databricks `{error_code, message}` (not Foundry envelopes); opaque checksummed page tokens owned by the adapter (`PageTokenCodec` copy); request-id header. Do not add Databricks-shaped helpers to core in Phase 10.
-- **Testing surface** ✓ — `DatabricksMock.as_fastapi()`, pytest context/fixtures, golden HTTP contracts. HTTP contract tests are required; one pinned `databricks-sdk` version is the compatibility acceptance test (optional/non-blocking if the SDK cannot target localhost in CI). No live Databricks; no network in unit/contract tests.
+- **Testing surface** ✓ — `DatabricksMock.as_fastapi()`, pytest context/fixtures, golden HTTP contracts. The pinned `databricks-sdk==0.57.0` client-credentials flow is exercised against a loopback server in CI. No live Databricks; no network in unit/contract tests.
+- **Workspace OAuth** ✓ — Workspace discovery and `/oidc/v1/token` support service principal client credentials. Registered browser apps can sign in with S256 PKCE and use refresh tokens, with optional rotation. Strict auth accepts issued bearer tokens. Device flows remain a follow-up in the [Databricks plan](semblance_databricks_plan.md).
 - **Exit criterion** ✓ — HTTP client (and SDK if CI-feasible) lists fixture clusters across two pages, gets a cluster and job, gets a run, drives one virtual-clock write (create/restart cluster or submit/cancel run), lists secret keys without values, and hits get-status plus one SQL statement or permissions get — all locally.
 
 ### Later (see Databricks plan)
 
-Not Phase 10: Unity Catalog (including UC secrets), Model Serving, Spark Declarative Pipelines / DLT, Jobs 2.0 as primary, OAuth, Databricks adapter 1.0. Those are post–Phase 10 in the [Databricks plan](semblance_databricks_plan.md).
+Not Phase 10: Unity Catalog (including UC secrets), Model Serving, Spark Declarative Pipelines / DLT, Jobs 2.0 as primary, OAuth device flows, Databricks adapter 1.0. Those are post–Phase 10 in the [Databricks plan](semblance_databricks_plan.md).
 
 ## Phase 11 — Core Infrastructure for Multi-Package Development ✓
 
