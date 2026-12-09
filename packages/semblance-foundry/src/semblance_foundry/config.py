@@ -62,6 +62,10 @@ def _validate_redirect_uris(uris: tuple[str, ...]) -> None:
             raise ValueError(
                 "OAuth redirect URIs must be absolute HTTP(S) URLs without fragments or credentials"
             )
+        try:
+            url.port
+        except ValueError:
+            raise ValueError("OAuth redirect URI contains an invalid port") from None
 
 
 @dataclass

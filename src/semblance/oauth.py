@@ -205,6 +205,12 @@ class ClientRegistration:
                 raise ValueError(
                     "OAuth redirect URIs must be absolute HTTP(S) URLs without fragments or credentials"
                 )
+            try:
+                url.port
+            except ValueError:
+                raise ValueError(
+                    "OAuth redirect URI contains an invalid port"
+                ) from None
 
 
 @dataclass(frozen=True, eq=False)
