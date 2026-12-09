@@ -75,6 +75,38 @@ def test_rejects_duplicate_clients_and_invalid_redirects() -> None:
         ClientRegistration("browser", redirect_uris=("/callback",))
 
 
+def test_callback_must_be_explicit_when_multiple_are_registered() -> None:
+    second_redirect = "http://localhost:8001/callback"
+    client = ClientRegistration(
+        "browser", redirect_uris=(_REDIRECT, second_redirect), scopes=_SCOPES
+    )
+    engine = OAuthEngine((client,), _POLICY)
+
+    assert (
+        engine.authorization_redirect(client_id="browser", redirect_uri=_REDIRECT)
+        == _REDIRECT
+    )
+    assert (
+        engine.authorization_redirect(client_id="browser", redirect_uri=second_redirect)
+        == second_redirect
+    )
+    with pytest.raises(OAuthError, match="invalid_request"):
+        engine.authorization_redirect(client_id="browser", redirect_uri=None)
+
+
+@pytest.mark.parametrize("redirect_uris", [(_REDIRECT,), (_REDIRECT, _REDIRECT)])
+def test_omitted_callback_uses_the_only_distinct_registered_uri(
+    redirect_uris: tuple[str, ...],
+) -> None:
+    client = replace(_PUBLIC, redirect_uris=redirect_uris)
+    engine = OAuthEngine((client,), _POLICY)
+
+    assert (
+        engine.authorization_redirect(client_id=client.client_id, redirect_uri=None)
+        == _REDIRECT
+    )
+
+
 def test_client_credentials_can_be_disabled_for_confidential_browser_client() -> None:
     browser = ClientRegistration(
         "confidential-browser",

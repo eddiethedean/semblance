@@ -219,6 +219,33 @@ def test_authorization_error_does_not_redirect_for_unknown_client_or_callback(
     assert response.json()["error"] in {"invalid_request", "unauthorized_client"}
 
 
+def test_authorization_requires_callback_when_client_has_multiple() -> None:
+    second_redirect = "http://localhost:8081/callback"
+    browser = ClientRegistration(
+        _BROWSER.client_id,
+        redirect_uris=(_REDIRECT, second_redirect),
+        scopes=("records:read",),
+    )
+    without_callback = {
+        key: value for key, value in _AUTHORIZE.items() if key != "redirect_uri"
+    }
+    with _client(OAuthEngine((browser,), _POLICY)) as client:
+        omitted = client.get(
+            _PATHS.authorize, params=without_callback, follow_redirects=False
+        )
+        explicit = client.get(
+            _PATHS.authorize,
+            params={**_AUTHORIZE, "redirect_uri": second_redirect},
+            follow_redirects=False,
+        )
+
+    assert omitted.status_code == 400
+    assert omitted.json()["error"] == "invalid_request"
+    assert "location" not in omitted.headers
+    assert explicit.status_code == 302
+    assert urlsplit(explicit.headers["Location"]).netloc == "localhost:8081"
+
+
 @pytest.mark.parametrize("key", ["client_id", "redirect_uri", "state", "scope"])
 def test_duplicate_parameters_redirect_only_when_callback_context_is_unambiguous(
     key: str,
