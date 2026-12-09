@@ -34,11 +34,120 @@ const browser = await chromium.launch(channel ? { channel } : {});
 try {
   if (mode === "--cross-origin") {
     await crossOriginConsent(browser);
+  } else if (mode === "--refresh-race") {
+    await signOutWaitsForScheduledRefresh(browser, mockOrigin);
   } else {
     await sdkFlow(browser, mode);
   }
 } finally {
   await browser.close();
+}
+
+async function signOutWaitsForScheduledRefresh(browser, origin) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  let releaseRefresh;
+  let refreshStarted;
+  const heldRefresh = new Promise((resolve) => {
+    releaseRefresh = resolve;
+  });
+  const started = new Promise((resolve) => {
+    refreshStarted = resolve;
+  });
+  let revocationStarted = false;
+  let refreshRequests = 0;
+  page.on("request", (request) => {
+    if (request.url() === `${origin}${revokePath}`) revocationStarted = true;
+  });
+
+  await page.addInitScript(() => {
+    const originalSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = ((handler, delay, ...args) => {
+      const shortenedDelay =
+        typeof handler === "function" && typeof delay === "number" && delay >= 120_000
+          ? 500
+          : delay;
+      return originalSetTimeout(handler, shortenedDelay, ...args);
+    });
+  });
+  await page.route(`${origin}${tokenPath}`, async (route) => {
+    const parameters = new URLSearchParams(route.request().postData() ?? "");
+    if (parameters.get("grant_type") === "refresh_token") {
+      refreshRequests += 1;
+      refreshStarted();
+      await heldRefresh;
+    }
+    await route.continue();
+  });
+
+  try {
+    await page.goto(`${origin}/`);
+    await button("Sign in").click();
+    await page.waitForURL((url) => url.pathname === authorizePath);
+    const authorization = new URL(page.url());
+    const callbackNavigation = page.waitForRequest((request) =>
+      request.isNavigationRequest() &&
+      new URL(request.url()).pathname === "/callback",
+    );
+    await button("Allow").click();
+    await callbackNavigation;
+    await page.waitForURL(`${origin}/`);
+    await page.waitForFunction(() => window.oauthDemo?.status === "signed-in");
+    const original = await page.evaluate(() => window.oauthDemo.tokens);
+
+    const autoRefreshResponse = page.waitForResponse(
+      (response) => response.url() === `${origin}${tokenPath}`,
+    );
+    await started;
+    await page.evaluate(() => void window.oauthSession.refresh());
+    await page.waitForTimeout(100);
+    assert.equal(refreshRequests, 1);
+    await button("Sign out").click();
+    await page.waitForFunction(() => window.oauthDemo?.status === "signing-out");
+    await page.waitForTimeout(100);
+    assert.equal(revocationStarted, false);
+
+    const revocationResponsePromise = page.waitForResponse(
+      (response) => response.url() === `${origin}${revokePath}`,
+    );
+    releaseRefresh();
+    const refreshResponse = await autoRefreshResponse;
+    assert.equal(refreshResponse.status(), 200);
+    const rotated = await refreshResponse.json();
+    assert.notEqual(rotated.refresh_token, original.refresh_token);
+    const revocationResponse = await revocationResponsePromise;
+    assert.equal(revocationResponse.status(), 200);
+    await page.waitForFunction(() => window.oauthDemo?.status === "signed-out");
+
+    const signedOut = await page.evaluate(() => ({
+      status: window.oauthDemo?.status,
+      hasToken: Boolean(window.auth.getTokenOrUndefined()),
+      storageLength: window.localStorage.length,
+    }));
+    assert.equal(signedOut.hasToken, false, JSON.stringify(signedOut));
+    assert.equal(signedOut.storageLength, 0, JSON.stringify(signedOut));
+
+    for (const token of [original, rotated]) {
+      const access = await page.request.get(`${origin}${ontologyPath}`, {
+        headers: { Authorization: `Bearer ${token.access_token}` },
+      });
+      assert.equal(access.status(), 401);
+      const refresh = await page.request.post(`${origin}${tokenPath}`, {
+        form: {
+          client_id: "local-osdk-browser",
+          grant_type: "refresh_token",
+          refresh_token: token.refresh_token,
+        },
+      });
+      assert.equal(refresh.status(), 400);
+      assert.equal((await refresh.json()).error, "invalid_grant");
+    }
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+  } finally {
+    releaseRefresh();
+    await page.close();
+  }
 }
 
 async function crossOriginConsent(browser) {
