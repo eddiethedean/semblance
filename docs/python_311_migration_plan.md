@@ -1,29 +1,27 @@
 # Python 3.11 minimum support and typing — Semblance 0.10.0
 
-Status: implemented in source. The Python 3.11 environment, package metadata,
-typing changes, documentation, changelogs, CI matrices, and release tags are
-prepared. CI still needs to pass before publishing any package.
+This historical plan records the Python 3.11 migration released in Semblance
+0.10.0 and version 0.2.0 of both adapters. See the [publishing guide](publishing.md)
+for the current release versions.
 
 ## Release scope
 
-Semblance **0.10.0** will require **Python >=3.11** and use typing features
-available in Python 3.11 throughout the maintained workspace. Dropping Python
-3.10 is an intentional compatibility break and must appear prominently in the
-release notes. Existing application behavior, HTTP contracts, and fixture formats
-should remain compatible on supported interpreters.
+Semblance **0.10.0** raised the minimum to **Python 3.11** and adopted typing
+features available in that version. The changelog recorded the Python 3.10
+compatibility break. The migration aimed to preserve application behavior,
+HTTP contracts, and fixture formats on supported interpreters.
 
-Apply the same baseline to new Foundry and Databricks adapter releases. They
-remain independently versioned; the proposed coordinated releases are:
+The independently versioned Foundry and Databricks adapters adopted the same
+Python baseline in their 0.2.0 releases.
 
-| Package | Last published version | Prepared source version | Release tag |
+| Package | Previous version | Migration release | Release tag |
 |---|---|---|---|
 | `semblance` | 0.9.2 | **0.10.0** | `v0.10.0` |
 | `semblance-foundry` | 0.1.3 | **0.2.0** | `foundry-v0.2.0` |
 | `semblance-databricks` | 0.1.2 | **0.2.0** | `databricks-v0.2.0` |
 
-The adapter minor bumps communicate the interpreter support break. Set their
-core dependency to `semblance>=0.10.0,<1.0` so this release set has one baseline.
-Previously published adapter versions keep their existing metadata.
+The adapter minor bumps communicated the interpreter support break. Both 0.2.0
+adapters depend on `semblance>=0.10.0,<1.0`.
 
 ## Starting baseline
 
@@ -155,7 +153,6 @@ adding corresponding classifiers or making a tested-support claim.
   commitments or changing the maintenance policy for older releases.
 - [x] Prepare dated release notes, source version bumps, compare links, and
   publishing instructions for core `v0.10.0` and adapter `v0.2.0` releases.
-  Publishing remains a later release action.
 
 ## Acceptance criteria
 

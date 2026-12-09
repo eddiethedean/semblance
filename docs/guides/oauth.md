@@ -1,8 +1,8 @@
 # OAuth simulation
 
-Use one `OAuthEngine` to issue bearer tokens and protect selected Semblance
-routes. The OAuth state is in memory and belongs to that engine instance. Use
-local test credentials.
+Semblance 0.11.0 introduced local OAuth simulation. Use one `OAuthEngine` to
+issue bearer tokens and protect selected routes. The engine keeps clients and
+OAuth state in memory. Use local test credentials.
 
 ## Serve a protected route
 
@@ -13,15 +13,27 @@ and protects `GET /items` with `oauth=issuer`.
 {% include-markdown "../../examples/oauth/app.py" %}
 ```
 
-From the repository root, run `uvicorn examples.oauth.app:app`. Request a
-token using a form body or HTTP Basic authentication:
+Install the source and start the example from the repository root.
+
+```bash
+python -m pip install -e .
+python -m uvicorn examples.oauth.app:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal, send an unauthenticated request to see the `401` response.
+
+```bash
+curl -i http://127.0.0.1:8000/items
+```
+
+Request a token using HTTP Basic client authentication.
 
 ```bash
 curl -u local-service:example-secret \
   -d grant_type=client_credentials http://127.0.0.1:8000/oauth/token
 ```
 
-Use the returned access token:
+Copy `access_token` from the JSON response and use it to call the protected route.
 
 ```bash
 curl -H "Authorization: Bearer <access_token>" http://127.0.0.1:8000/items
@@ -147,8 +159,8 @@ response handles authorization and consent errors directly, including errors
 that could otherwise redirect to a verified callback. The OpenAPI document
 describes the authorization query parameters and the token and revocation forms.
 
-Use the [Foundry adapter](foundry.md) when a client expects Palantir's
-Multipass paths and defaults.
+Use the [Foundry adapter](foundry.md) for Palantir's Multipass paths and
+defaults or the [Databricks adapter](databricks.md) for workspace OAuth.
 
 ## Configuration reference
 

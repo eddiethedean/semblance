@@ -273,7 +273,6 @@ jobs:
 
   build-and-publish-databricks:
     # PyPI Trusted Publisher: workflow filename release.yml, Environment empty.
-    # First upload creates the project from the pending publisher.
     if: startsWith(github.ref_name, 'databricks-v')
     needs: [lint, typecheck, typing-consumer, test, security]
     runs-on: ubuntu-latest

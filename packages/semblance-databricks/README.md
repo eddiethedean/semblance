@@ -6,7 +6,7 @@ This package is **not affiliated with, endorsed by, or equivalent to Databricks*
 
 Verified against public workspace REST documentation dated **2026-08-19**. See `compatibility.yaml` (also served at `/.well-known/semblance-databricks-compat.json`).
 
-Requires Python 3.11+ and `semblance` 0.11.x (`>=0.11.0,<1.0`). Python 3.10 users can use Databricks 0.1.x with `semblance<0.10`.
+Version 0.4.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`.
 
 ## Install
 
@@ -24,14 +24,15 @@ pip install -e ".[dev]"
 pip install -e "packages/semblance-databricks[dev]"
 ```
 
-Optional official SDK extra:
+To run the SDK compatibility tests from the repository root, add the `[sdk]`
+extra to the editable adapter install.
 
 ```bash
-pip install "semblance-databricks[sdk]"
-pytest packages/semblance-databricks/tests -m sdk
+python -m pip install -e "packages/semblance-databricks[dev,sdk]"
+python -m pytest packages/semblance-databricks/tests/compat -m sdk
 ```
 
-Pinned SDK: `databricks-sdk==0.57.0`. Untested SDK versions are not implied compatible.
+CI tests `databricks-sdk==0.57.0` against a local mock, including OAuth client credentials and browser authorization. See the [Databricks guide](https://semblance.readthedocs.io/en/latest/guides/databricks/) for the supported token flows.
 
 ## Quick start (HTTP)
 
@@ -63,7 +64,7 @@ Environment variables for local clients (not Databricks credentials): `SEMBLANCE
 
 - `disabled` — ignore `Authorization`
 - `optional` (default) — missing token is OK; malformed `Bearer` values return 401
-- `strict` — accept configured static tokens and active OAuth access tokens
+- `strict` — accept configured static tokens and active workspace OAuth access tokens with the `all-apis` scope
 
 Authentication errors never echo credentials. Set `oauth_clients` to enable local
 workspace OAuth. Confidential clients with a secret can use client credentials;

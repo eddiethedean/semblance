@@ -1,20 +1,28 @@
 # Roadmap
 
+## Phase 0.11 — Local OAuth simulation
+
+Semblance 0.11.0 adds a shared in-memory OAuth engine and configurable
+FastAPI routes for client credentials, browser authorization with S256 PKCE,
+refresh, and revocation. Apps can protect selected routes with tokens issued
+by that engine. See the [OAuth guide](guides/oauth.md).
+
+- Foundry 0.3.0 simulates Multipass OAuth, including interactive consent,
+  refresh rotation, and sign-out. CI runs the pinned Python SDK and the
+  TypeScript OAuth client in Chromium. See the [Foundry guide](guides/foundry.md).
+- Databricks 0.4.0 simulates workspace discovery, service-principal tokens,
+  and browser authorization with refresh tokens. CI runs both flows with the
+  pinned Python SDK. See the [Databricks guide](guides/databricks.md).
+
+Both adapters require Semblance 0.11.0 or newer within the 0.x series.
+See the [publishing guide](publishing.md) for the release order and tags.
+
 ## Phase 0.10 — Python 3.11 minimum and typing
 
-**Release:** Semblance 0.10.0; adapters 0.2.0. **Status:** implementation
-prepared; release gates await CI.
-
-This phase raises the minimum supported Python version to 3.11, adopts the
-Python 3.11 typing standards in public APIs, and ships PEP 561 typing markers
-for Semblance and its adapters.
-
-- [x] Update runtime metadata, tooling targets, package typing markers, docs,
-  changelogs, and compatibility guidance.
-- [x] Add typed public API consumer coverage, TOML config coverage, and wheel
-  artifact checks to CI and release workflows.
-- [ ] Pass the Python 3.11/3.12 CI matrix and confirm type, package, and
-  downstream adapter checks before creating the 0.10.0 and 0.2.0 tags.
+Semblance 0.10.0 and both 0.2.0 adapters raised the minimum supported Python
+version to 3.11, adopted Python 3.11 typing features in public APIs, and shipped
+PEP 561 typing markers. The release added public API type checks against
+installed wheels, TOML configuration tests, and artifact checks.
 
 See the [Python 3.11 migration plan](python_311_migration_plan.md) for the
 implementation details, migration guidance, and release checklist.

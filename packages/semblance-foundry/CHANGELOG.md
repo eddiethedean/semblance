@@ -4,6 +4,8 @@ All notable changes to `semblance-foundry` are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Changed
 
 - Use core Semblance's OAuth engine and router. Requires `semblance>=0.11.0,<1.0`.
@@ -68,7 +70,8 @@ Ontology-read MVP. Independently versioned from `semblance` 0.7.0.
 - CLI: `serve` (bundled acme if `--fixture` omitted), `validate`, `fixture init`, `operations`
 - HTTP contract tests; optional `sdk` extra (`foundry-platform-sdk==1.101.0`) skipped unless installed
 
-[Unreleased]: https://github.com/eddiethedean/semblance/compare/foundry-v0.2.0...HEAD
+[Unreleased]: https://github.com/eddiethedean/semblance/compare/foundry-v0.3.0...HEAD
+[0.3.0]: https://github.com/eddiethedean/semblance/compare/foundry-v0.2.0...foundry-v0.3.0
 [0.2.0]: https://github.com/eddiethedean/semblance/compare/foundry-v0.1.3...foundry-v0.2.0
 [0.1.3]: https://github.com/eddiethedean/semblance/compare/foundry-v0.1.2...foundry-v0.1.3
 [0.1.2]: https://github.com/eddiethedean/semblance/compare/foundry-v0.1.1...foundry-v0.1.2
