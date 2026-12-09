@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import re
 import secrets
 from dataclasses import dataclass, field
 from html import escape
@@ -56,14 +55,49 @@ def _authorization_error(exc: OAuthError) -> HTMLResponse:
 
 
 def _redirect(uri: str, state: str | None, **parameters: str) -> RedirectResponse:
+    callback = _callback_url(uri, state, **parameters)
+    return RedirectResponse(
+        callback,
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+def _callback_url(uri: str, state: str | None, **parameters: str) -> str:
     if state is not None:
         parameters["state"] = state
     parts = urlsplit(uri)
     query = "&".join(filter(None, (parts.query, urlencode(parameters))))
-    return RedirectResponse(
-        urlunsplit(parts._replace(query=query)),
-        status_code=302,
-        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    return urlunsplit(parts._replace(query=query))
+
+
+def _consent_completion(callback_url: str) -> HTMLResponse:
+    nonce = secrets.token_urlsafe(18)
+    safe_callback = escape(callback_url, quote=True)
+    html = (
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>Consent complete</title><main>"
+        "<h1>Consent complete</h1>"
+        "<p>Continue to the application to finish sign-in.</p>"
+        f'<a id="continue" href="{safe_callback}">Continue</a>'
+        "</main>"
+        f'<script nonce="{nonce}">'
+        'window.location.replace(document.getElementById("continue").href);'
+        "</script></html>"
+    )
+    return HTMLResponse(
+        html,
+        headers={
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+            "Content-Security-Policy": (
+                "default-src 'none'; form-action 'self'; base-uri 'none'; "
+                f"frame-ancestors 'none'; script-src 'nonce-{nonce}'"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+        },
     )
 
 
@@ -95,22 +129,6 @@ async def _read_consent_form(request: Request) -> dict[str, str]:
 
 def _cookie_name(transaction_id: str) -> str:
     return f"{_CONSENT_COOKIE_PREFIX}{transaction_id}"
-
-
-def _consent_form_sources(redirect_uri: str) -> str:
-    # Chromium applies form-action to the callback reached by the POST redirect.
-    callback = urlsplit(redirect_uri)
-    try:
-        host = (callback.hostname or "").encode("idna").decode("ascii")
-        port = callback.port
-    except ValueError:
-        return "'self'"
-    if ":" in host:  # IPv6 literals use brackets in URLs.
-        host = f"[{host}]"
-    if not re.fullmatch(r"[a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\]", host):
-        return "'self'"
-    authority = host if port is None else f"{host}:{port}"
-    return f"'self' {callback.scheme}://{authority}"
 
 
 def _authorize_openapi() -> dict[str, object]:
@@ -244,15 +262,13 @@ class OAuthTokenIssuer:
                 CONSENT_PATH,
                 self._submit_consent,
                 methods=["POST"],
-                status_code=302,
-                response_class=RedirectResponse,
+                status_code=200,
+                response_class=HTMLResponse,
                 openapi_extra=_consent_form_openapi(),
                 responses={
-                    302: {
-                        "description": "Consent result sent to the callback.",
-                        "headers": {
-                            "Location": {"schema": {"type": "string", "format": "uri"}}
-                        },
+                    200: {
+                        "description": "Same-origin completion page navigates to the callback.",
+                        "content": {"text/html": {}},
                     },
                     400: {
                         "description": "Consent request is invalid or expired.",
@@ -343,8 +359,7 @@ class OAuthTokenIssuer:
                     "Cache-Control": "no-store",
                     "Pragma": "no-cache",
                     "Content-Security-Policy": (
-                        "default-src 'none'; "
-                        f"form-action {_consent_form_sources(authorization.redirect_uri)}; "
+                        "default-src 'none'; form-action 'self'; "
                         "base-uri 'none'; frame-ancestors 'none'"
                     ),
                     "X-Content-Type-Options": "nosniff",
@@ -400,15 +415,16 @@ class OAuthTokenIssuer:
             authorization = transaction.authorization
             if decision == "allow":
                 code = self._engine.issue_code(authorization)
-                response = _redirect(
+                callback_url = _callback_url(
                     authorization.redirect_uri, transaction.state, code=code
                 )
             else:
-                response = _redirect(
+                callback_url = _callback_url(
                     authorization.redirect_uri,
                     transaction.state,
                     error="access_denied",
                 )
+            response = _consent_completion(callback_url)
             self._clear_consent_cookie(response, request, transaction_id)
             return response
         except OAuthError as exc:

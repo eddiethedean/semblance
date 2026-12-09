@@ -24,9 +24,10 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8000
 Open [http://localhost:8000](http://localhost:8000), choose **Sign in**, and
 approve the requested `api:use-ontologies-read` and `offline_access` scopes.
 The app lists the bundled ontology after the callback. The mock uses a five
-minute access-token lifetime for this demo; after the token expires, choose
-**Refresh session** to rotate the access and refresh tokens. Choose **Sign out**
-to revoke the grant and clear local storage.
+minute access-token lifetime for this demo. The pinned OAuth client refreshes
+the session automatically, and **Refresh session** runs the same operation
+manually. **Sign out** waits for an active refresh, revokes the resulting grant,
+and clears local storage.
 
 The app and OAuth endpoints share the same origin, so no CORS configuration is
 needed. Keep the URL on `localhost:8000`; the callback is registered for that
