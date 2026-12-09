@@ -3,18 +3,31 @@
 from __future__ import annotations
 
 import base64
+import hmac
+import secrets
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from hashlib import sha256
+from html import escape as html_escape
+from threading import Lock
+from time import monotonic
 from types import MappingProxyType
 from typing import Any, Generic, Literal, TypeVar
-from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
+from urllib.parse import (
+    parse_qsl,
+    unquote_plus,
+    urlencode,
+    urlsplit,
+    urlunsplit,
+)
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from semblance.oauth import (
+    AuthorizationRequest,
     OAuthClientAuthenticationMethod,
     OAuthEngine,
     OAuthError,
@@ -24,6 +37,7 @@ from semblance.oauth import (
 
 __all__ = [
     "OAuthDiscoveryConfig",
+    "OAuthConsentRequest",
     "OAuthPaths",
     "OAuthResponseFormatter",
     "create_client_credentials_router",
@@ -36,6 +50,9 @@ _GRANT_FIELDS = {
     "authorization_code": ("code", "code_verifier"),
     "refresh_token": ("refresh_token",),
 }
+_CONSENT_COOKIE_PREFIX = "semblance_oauth_consent_"
+_CONSENT_TTL = 5 * 60
+_MAX_PENDING_CONSENTS = 1024
 
 
 class _OAuthTokenResponse(BaseModel):
@@ -73,6 +90,24 @@ _DEFAULT_ERROR_SCHEMA: dict[str, object] = {
 
 
 PayloadT = TypeVar("PayloadT")
+
+
+@dataclass(frozen=True)
+class OAuthConsentRequest:
+    """Safe, validated details for rendering an interactive consent page."""
+
+    client_id: str
+    scopes: tuple[str, ...]
+    transaction_id: str
+    action_url: str
+
+
+@dataclass(frozen=True)
+class _ConsentTransaction:
+    authorization: AuthorizationRequest
+    state: str | None
+    expires_at: float
+    cookie_digest: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -369,6 +404,29 @@ class OAuthPaths:
             raise ValueError("OAuth paths must be distinct literal HTTP paths")
 
 
+def _consent_form_openapi() -> dict[str, object]:
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["transaction", "decision"],
+                        "properties": {
+                            "transaction": {"type": "string"},
+                            "decision": {
+                                "type": "string",
+                                "enum": ["allow", "deny"],
+                            },
+                        },
+                    }
+                }
+            },
+        }
+    }
+
+
 def _error_response(
     request: Request,
     exc: OAuthError,
@@ -388,6 +446,88 @@ def _error_response(
         status_code=401 if challenge_basic else 400,
         headers=headers,
     )
+
+
+def _callback_url(uri: str, state: str | None, **parameters: str) -> str:
+    if state is not None:
+        parameters["state"] = state
+    parts = urlsplit(uri)
+    query = "&".join(filter(None, (parts.query, urlencode(parameters))))
+    return urlunsplit(parts._replace(query=query))
+
+
+def _same_origin(first: str, second: str) -> bool:
+    def origin(value: str) -> tuple[str, str, int | None]:
+        parts = urlsplit(value)
+        port = parts.port
+        if port is None:
+            port = 443 if parts.scheme.lower() == "https" else 80
+        return parts.scheme.lower(), (parts.hostname or "").lower(), port
+
+    return origin(first) == origin(second)
+
+
+def _consent_completion(callback_url: str) -> HTMLResponse:
+    nonce = secrets.token_urlsafe(18)
+    safe_callback = html_escape(callback_url, quote=True)
+    html = (
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>Consent complete</title><main>"
+        "<h1>Consent complete</h1>"
+        "<p>Continue to the application to finish sign-in.</p>"
+        f'<a id="continue" href="{safe_callback}">Continue</a>'
+        "</main>"
+        f'<script nonce="{nonce}">'
+        'window.location.replace(document.getElementById("continue").href);'
+        "</script></html>"
+    )
+    return HTMLResponse(
+        html,
+        headers={
+            **_NO_CACHE,
+            "Content-Security-Policy": (
+                "default-src 'none'; form-action 'self'; base-uri 'none'; "
+                f"frame-ancestors 'none'; script-src 'nonce-{nonce}'"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+        },
+    )
+
+
+async def _read_consent_form(request: Request) -> dict[str, str]:
+    content_type = request.headers.get("content-type", "").partition(";")[0]
+    if content_type.strip().lower() != "application/x-www-form-urlencoded":
+        raise OAuthError("invalid_request", "Expected a URL encoded form.")
+    try:
+        pairs = parse_qsl(
+            (await request.body()).decode("utf-8"),
+            keep_blank_values=True,
+            errors="strict",
+        )
+    except (UnicodeDecodeError, ValueError):
+        raise OAuthError("invalid_request", "Malformed consent form.") from None
+    params = dict(pairs)
+    if len(params) != len(pairs) or set(params) != {"transaction", "decision"}:
+        raise OAuthError("invalid_request", "Consent form is invalid.")
+    return params
+
+
+def _consent_cookie_name(transaction_id: str) -> str:
+    return f"{_CONSENT_COOKIE_PREFIX}{transaction_id}"
+
+
+def _route_prefix(request: Request, endpoint_path: str) -> str:
+    request_path = str(request.scope.get("path", ""))
+    root_path = str(request.scope.get("root_path", "")).rstrip("/")
+    if root_path and (
+        request_path == root_path or request_path.startswith(root_path + "/")
+    ):
+        request_path = request_path[len(root_path) :]
+    if request_path.endswith(endpoint_path):
+        return request_path[: -len(endpoint_path)]
+    return ""
 
 
 def _unique_parameters(pairs: list[tuple[str, str]]) -> dict[str, str]:
@@ -609,6 +749,8 @@ def create_oauth_router(
     authorization_error: Callable[[OAuthError], Response] | None = None,
     include_revoke: bool = True,
     include_authorize: bool = True,
+    consent_page: Callable[[OAuthConsentRequest], Response] | None = None,
+    consent_path: str = "/oauth/consent",
     basic_auth_form_encoded: bool = True,
     discovery: OAuthDiscoveryConfig | None = None,
     token_response_formatter: OAuthResponseFormatter[TokenSet] | None = None,
@@ -616,10 +758,14 @@ def create_oauth_router(
 ) -> APIRouter:
     """Expose a local engine through configurable OAuth endpoints.
 
-    This router simulates consent. An application can override the presentation
-    of authorization errors while using the normal OAuth JSON token endpoints.
+    Authorization can be approved automatically, denied automatically, or
+    presented through a browser-bound consent page. An application can override
+    consent and authorization-error presentation while using the shared OAuth
+    validation, transaction, and token endpoints.
     Set ``basic_auth_form_encoded=False`` for clients that send raw Latin-1
     credentials in HTTP Basic headers. This does not affect form authentication.
+    Set ``auto_approve=False`` to simulate automatic denial. Supply
+    ``consent_page`` to present a browser-bound Allow/Deny prompt instead.
     Discovery routes are opt-in. Response formatters customize JSON bodies while
     the router retains control of status codes, cache headers, and challenges.
     """
@@ -627,6 +773,20 @@ def create_oauth_router(
     router = APIRouter()
     token_formatter = token_response_formatter or _DEFAULT_TOKEN_FORMATTER
     error_formatter = error_response_formatter or _DEFAULT_ERROR_FORMATTER
+    interactive_consent = (
+        auto_approve
+        and consent_page is not None
+        and include_authorize
+        and "authorization_code" in engine.grant_types
+    )
+    if interactive_consent:
+        active_paths = {paths.token}
+        if include_revoke:
+            active_paths.add(paths.revoke)
+        if include_authorize and "authorization_code" in engine.grant_types:
+            active_paths.add(paths.authorize)
+        if not _valid_literal_path(consent_path) or consent_path in active_paths:
+            raise ValueError("OAuth consent path must be a distinct literal HTTP path")
     authorization_bad_request: dict[str, object] = {
         "description": "Authorization request could not be completed by redirect."
     }
@@ -640,6 +800,9 @@ def create_oauth_router(
                     error_formatter.schema,
                 )
             )
+
+    consents: dict[str, _ConsentTransaction] = {}
+    consent_lock = Lock()
 
     async def authorize(request: Request) -> Response:
         try:
@@ -660,6 +823,68 @@ def create_oauth_router(
                 return _redirect(
                     authorization.redirect_uri, state, error="access_denied"
                 )
+            if interactive_consent:
+                assert consent_page is not None
+                now = monotonic()
+                transaction_id = secrets.token_urlsafe(24)
+                browser_secret = secrets.token_urlsafe(32)
+                transaction = _ConsentTransaction(
+                    authorization=authorization,
+                    state=state,
+                    expires_at=now + _CONSENT_TTL,
+                    cookie_digest=sha256(browser_secret.encode()).hexdigest(),
+                )
+                with consent_lock:
+                    expired = [
+                        key
+                        for key, value in consents.items()
+                        if value.expires_at <= now
+                    ]
+                    for key in expired:
+                        del consents[key]
+                    if len(consents) >= _MAX_PENDING_CONSENTS:
+                        raise OAuthError(
+                            "temporarily_unavailable",
+                            "Too many consent requests are pending.",
+                        )
+                    consents[transaction_id] = transaction
+
+                route_prefix = _route_prefix(request, paths.authorize)
+                root_path = request.scope.get("root_path", "").rstrip("/")
+                action_url = f"{root_path}{route_prefix}{consent_path}"
+                try:
+                    response = consent_page(
+                        OAuthConsentRequest(
+                            client_id=authorization.client_id,
+                            scopes=authorization.scopes,
+                            transaction_id=transaction_id,
+                            action_url=action_url,
+                        )
+                    )
+                except Exception:
+                    with consent_lock:
+                        consents.pop(transaction_id, None)
+                    raise
+                response.headers.setdefault("Cache-Control", "no-store")
+                response.headers.setdefault("Pragma", "no-cache")
+                response.headers.setdefault(
+                    "Content-Security-Policy",
+                    "default-src 'none'; form-action 'self'; base-uri 'none'; "
+                    "frame-ancestors 'none'",
+                )
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                response.headers.setdefault("X-Frame-Options", "DENY")
+                cookie_path = f"{root_path}{route_prefix}{consent_path}"
+                response.set_cookie(
+                    key=_consent_cookie_name(transaction_id),
+                    value=browser_secret,
+                    max_age=_CONSENT_TTL,
+                    path=cookie_path,
+                    secure=request.url.scheme == "https",
+                    httponly=True,
+                    samesite="lax",
+                )
+                return response
             return _redirect(
                 authorization.redirect_uri, state, code=engine.issue_code(authorization)
             )
@@ -672,22 +897,28 @@ def create_oauth_router(
             return _error_response(request, exc, realm, error_formatter)
 
     if include_authorize and "authorization_code" in engine.grant_types:
+        authorize_responses: dict[int | str, dict[str, Any]] = {
+            302: {
+                "description": "Redirect to the registered callback with a code or OAuth error.",
+                "headers": {
+                    "Location": {"schema": {"type": "string", "format": "uri"}}
+                },
+            },
+            400: authorization_bad_request,
+        }
+        if interactive_consent:
+            authorize_responses[200] = {
+                "description": "Interactive authorization consent page.",
+                "content": {"text/html": {}},
+            }
         router.add_api_route(
             paths.authorize,
             authorize,
             methods=["GET"],
-            status_code=302,
-            response_class=RedirectResponse,
+            status_code=200 if interactive_consent else 302,
+            response_class=(HTMLResponse if interactive_consent else RedirectResponse),
             openapi_extra=_authorize_openapi(),
-            responses={
-                302: {
-                    "description": "Redirect to the registered callback with a code or OAuth error.",
-                    "headers": {
-                        "Location": {"schema": {"type": "string", "format": "uri"}}
-                    },
-                },
-                400: authorization_bad_request,
-            },
+            responses=authorize_responses,
         )
 
     _add_token_route(
@@ -713,12 +944,112 @@ def create_oauth_router(
             error_response_formatter=error_formatter,
         )
 
+    if interactive_consent:
+
+        async def submit_consent(request: Request) -> Response:
+            transaction_id: str | None = None
+            try:
+                form = await _read_consent_form(request)
+                transaction_id = form["transaction"]
+                decision = form["decision"]
+                if decision not in ("allow", "deny"):
+                    raise OAuthError("invalid_request", "Consent decision is invalid.")
+
+                now = monotonic()
+                browser_secret = request.cookies.get(
+                    _consent_cookie_name(transaction_id)
+                )
+                with consent_lock:
+                    transaction = consents.get(transaction_id)
+                    if transaction is None:
+                        raise OAuthError(
+                            "invalid_request",
+                            "Consent request is expired or has already been used.",
+                        )
+                    if transaction.expires_at <= now:
+                        del consents[transaction_id]
+                        raise OAuthError(
+                            "invalid_request", "Consent request has expired."
+                        )
+                    if browser_secret is None or not hmac.compare_digest(
+                        transaction.cookie_digest,
+                        sha256(browser_secret.encode()).hexdigest(),
+                    ):
+                        raise OAuthError(
+                            "invalid_request",
+                            "Consent must be submitted by the initiating browser.",
+                        )
+                    del consents[transaction_id]
+
+                if decision == "allow":
+                    code = engine.issue_code(transaction.authorization)
+                    callback_url = _callback_url(
+                        transaction.authorization.redirect_uri,
+                        transaction.state,
+                        code=code,
+                    )
+                else:
+                    callback_url = _callback_url(
+                        transaction.authorization.redirect_uri,
+                        transaction.state,
+                        error="access_denied",
+                    )
+                if _same_origin(
+                    str(request.url), transaction.authorization.redirect_uri
+                ):
+                    response: Response
+                    response = RedirectResponse(
+                        callback_url, status_code=302, headers=dict(_NO_CACHE)
+                    )
+                else:
+                    response = _consent_completion(callback_url)
+                root_path = request.scope.get("root_path", "").rstrip("/")
+                route_prefix = _route_prefix(request, consent_path)
+                response.delete_cookie(
+                    key=_consent_cookie_name(transaction_id),
+                    path=f"{root_path}{route_prefix}{consent_path}",
+                    secure=request.url.scheme == "https",
+                    httponly=True,
+                    samesite="lax",
+                )
+                return response
+            except OAuthError as exc:
+                if authorization_error is not None:
+                    return authorization_error(exc)
+                return _error_response(request, exc, realm, error_formatter)
+
+        consent_responses: dict[int | str, dict[str, Any]] = {
+            200: {
+                "description": "Cross-origin completion page navigates to the callback.",
+                "content": {"text/html": {}},
+            },
+            302: {
+                "description": "Same-origin callback redirect.",
+                "headers": {
+                    "Location": {"schema": {"type": "string", "format": "uri"}}
+                },
+            },
+            400: {"description": "Consent request is invalid or expired."},
+        }
+        router.add_api_route(
+            consent_path,
+            submit_consent,
+            methods=["POST"],
+            status_code=200,
+            response_class=HTMLResponse,
+            openapi_extra=_consent_form_openapi(),
+            responses=consent_responses,
+            name="oauth_consent",
+        )
+
     if discovery is not None:
         configured_paths = {paths.token}
         if include_authorize and "authorization_code" in engine.grant_types:
             configured_paths.add(paths.authorize)
         if include_revoke:
             configured_paths.add(paths.revoke)
+        if interactive_consent:
+            configured_paths.add(consent_path)
         if configured_paths.intersection(discovery.paths):
             raise ValueError(
                 "OAuth discovery paths must not overlap OAuth endpoint paths"
