@@ -5,11 +5,12 @@ Foundry mock. It displays the interactive Allow/Deny consent page, signs in to
 the bundled `acme` fixture, refreshes the session, and revokes it on sign-out.
 It does not use Palantir credentials or contact a Foundry service.
 
-From the repository root, install the local package and build the browser
-bundle:
+Use Node.js 22, the version used in CI. From the repository root, install
+core Semblance and the adapter from the same checkout and build the browser
+bundle.
 
 ```bash
-python -m pip install -e "packages/semblance-foundry[test]"
+python -m pip install -e . -e packages/semblance-foundry
 npm ci --prefix examples/foundry_browser_oauth
 npm run build --prefix examples/foundry_browser_oauth
 ```

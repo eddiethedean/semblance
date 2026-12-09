@@ -4,13 +4,13 @@ Build a simulator that returns users whose names and creation dates come from th
 
 ## Install
 
-Use **Python 3.11+**. Python 3.10 users can install `semblance<0.10`:
+Use **Python 3.11+**.
 
 ```bash
 pip install semblance
 ```
 
-The package includes FastAPI, Pydantic, Polyfactory, Uvicorn, and the `semblance` command.
+The package provides the `semblance` command and installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
 
 ## Describe the request and response
 
@@ -125,5 +125,6 @@ With the same seed, date range, and dependency versions, the generated timestamp
 | Add realistic names and emails | [Realistic data with Capper](realistic-data.md) |
 | Write a pytest test for this API | [Testing](testing.md) |
 | Return a temporary failure, then recover | [Simulation options](simulation-options.md#scenario-steps) |
+| Protect routes with locally issued access tokens | [OAuth simulation](oauth.md) |
 | Add POST, lookups, updates, and deletes | [Stateful mode](stateful-mode.md) |
 | Understand generation and seeding | [Concepts](concepts.md) |
