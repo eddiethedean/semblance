@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Generic, Literal, TypeVar
 from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
@@ -95,6 +97,7 @@ _DISCOVERY_FIELDS = frozenset(
         "authorization_endpoint",
         "token_endpoint",
         "revocation_endpoint",
+        "revocation_endpoint_auth_methods_supported",
         "grant_types_supported",
         "token_endpoint_auth_methods_supported",
         "response_types_supported",
@@ -120,6 +123,8 @@ class OAuthDiscoveryConfig:
     paths: tuple[str, ...]
     issuer_path: str = "/"
     issuer_url: str | None = None
+    endpoint_base_url: str | None = None
+    authorization_endpoint_url: str | None = None
     additional_metadata: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -132,12 +137,18 @@ class OAuthDiscoveryConfig:
             raise ValueError("OAuth discovery paths must be distinct literal paths")
         if not _valid_literal_path(self.issuer_path):
             raise ValueError("OAuth discovery issuer_path must be a literal path")
-        if self.issuer_url is not None:
-            if not isinstance(self.issuer_url, str):
+        for name, value in (
+            ("issuer_url", self.issuer_url),
+            ("endpoint_base_url", self.endpoint_base_url),
+            ("authorization_endpoint_url", self.authorization_endpoint_url),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, str):
                 raise ValueError(
-                    "OAuth discovery issuer_url must be an absolute HTTP(S) URL"
+                    f"OAuth discovery {name} must be an absolute HTTP(S) URL"
                 )
-            issuer = urlsplit(self.issuer_url)
+            issuer = urlsplit(value)
             if (
                 issuer.scheme not in ("http", "https")
                 or not issuer.netloc
@@ -147,7 +158,7 @@ class OAuthDiscoveryConfig:
                 or issuer.fragment
             ):
                 raise ValueError(
-                    "OAuth discovery issuer_url must be an absolute HTTP(S) URL"
+                    f"OAuth discovery {name} must be an absolute HTTP(S) URL"
                 )
         if not isinstance(self.additional_metadata, Mapping) or any(
             not isinstance(name, str) or not name for name in self.additional_metadata
@@ -159,6 +170,11 @@ class OAuthDiscoveryConfig:
                 "OAuth additional discovery metadata cannot replace generated fields: "
                 + ", ".join(sorted(conflicts))
             )
+        object.__setattr__(
+            self,
+            "additional_metadata",
+            MappingProxyType(deepcopy(dict(self.additional_metadata))),
+        )
 
 
 def _default_token_body(tokens: TokenSet) -> Mapping[str, object]:
@@ -221,17 +237,34 @@ def _error_responses(
     }
 
 
-def _absolute_url(request: Request, path: str) -> str:
+def _absolute_url(
+    request: Request,
+    path: str,
+    *,
+    route_prefix: str,
+    endpoint_base_url: str | None,
+) -> str:
+    base = urlsplit(endpoint_base_url or str(request.base_url))
     root_path = request.scope.get("root_path", "").rstrip("/")
-    return str(request.base_url.replace(path=root_path + path))
+    base_path = base.path.rstrip("/")
+    if (
+        root_path
+        and base_path.endswith(root_path)
+        and (len(base_path) == len(root_path) or base_path[-len(root_path) - 1] == "/")
+    ):
+        root_path = ""
+    endpoint_path = base_path + root_path + route_prefix + path
+    return str(urlunsplit((base.scheme, base.netloc, endpoint_path, "", "")))
 
 
 def _discovery_document(
     request: Request,
     engine: OAuthEngine,
-    paths: OAuthPaths,
-    config: OAuthDiscoveryConfig,
     *,
+    token_path: str,
+    authorize_path: str | None,
+    revoke_path: str | None,
+    config: OAuthDiscoveryConfig,
     include_authorize: bool,
     include_revoke: bool,
     grants: tuple[OAuthGrantType, ...],
@@ -247,33 +280,75 @@ def _discovery_document(
         "client_secret_post",
     )
     advertised_grants = [grant for grant in grant_order if grant in grants]
-    authorize_enabled = include_authorize and "authorization_code" in advertised_grants
+    authorize_enabled = "authorization_code" in advertised_grants and (
+        include_authorize or config.authorization_endpoint_url is not None
+    )
     if not authorize_enabled:
         advertised_grants = [
             grant for grant in advertised_grants if grant != "authorization_code"
         ]
 
+    matched_path = request.scope.get("path", "")
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    if root_path and (
+        matched_path == root_path or matched_path.startswith(root_path + "/")
+    ):
+        matched_path = matched_path[len(root_path) :]
+    metadata_path = next(
+        (path for path in config.paths if matched_path.endswith(path)), ""
+    )
+    route_prefix = matched_path[: -len(metadata_path)] if metadata_path else ""
     metadata: dict[str, object] = {
-        "issuer": config.issuer_url or _absolute_url(request, config.issuer_path),
-        "token_endpoint": _absolute_url(request, paths.token),
+        "issuer": config.issuer_url
+        or _absolute_url(
+            request,
+            config.issuer_path,
+            route_prefix=route_prefix,
+            endpoint_base_url=config.endpoint_base_url,
+        ),
+        "token_endpoint": _absolute_url(
+            request,
+            token_path,
+            route_prefix=route_prefix,
+            endpoint_base_url=config.endpoint_base_url,
+        ),
         "grant_types_supported": advertised_grants,
         "token_endpoint_auth_methods_supported": [
             method
             for method in auth_order
             if method in engine.client_authentication_methods
         ],
-        "scopes_supported": list(engine.scopes_supported),
     }
+    if engine.scopes_supported:
+        metadata["scopes_supported"] = list(engine.scopes_supported)
     if authorize_enabled:
+        authorization_endpoint = config.authorization_endpoint_url
+        if authorization_endpoint is None and authorize_path is not None:
+            authorization_endpoint = _absolute_url(
+                request,
+                authorize_path,
+                route_prefix=route_prefix,
+                endpoint_base_url=config.endpoint_base_url,
+            )
         metadata.update(
             {
-                "authorization_endpoint": _absolute_url(request, paths.authorize),
+                "authorization_endpoint": authorization_endpoint,
                 "response_types_supported": ["code"],
                 "code_challenge_methods_supported": ["S256"],
             }
         )
-    if include_revoke:
-        metadata["revocation_endpoint"] = _absolute_url(request, paths.revoke)
+    if include_revoke and revoke_path is not None:
+        metadata["revocation_endpoint"] = _absolute_url(
+            request,
+            revoke_path,
+            route_prefix=route_prefix,
+            endpoint_base_url=config.endpoint_base_url,
+        )
+        metadata["revocation_endpoint_auth_methods_supported"] = [
+            method
+            for method in auth_order
+            if method in engine.client_authentication_methods
+        ]
     metadata.update(config.additional_metadata)
     return metadata
 
@@ -503,9 +578,19 @@ def _token_openapi(
 
 
 def _token_response(
-    tokens: TokenSet, formatter: OAuthResponseFormatter[TokenSet]
+    tokens: TokenSet,
+    formatter: OAuthResponseFormatter[TokenSet],
+    *,
+    include_empty_scope: bool = False,
 ) -> JSONResponse:
-    return JSONResponse(dict(formatter.serializer(tokens)), headers=_NO_CACHE)
+    body = dict(formatter.serializer(tokens))
+    if (
+        include_empty_scope
+        and formatter is _DEFAULT_TOKEN_FORMATTER
+        and not tokens.scopes
+    ):
+        body["scope"] = ""
+    return JSONResponse(body, headers=_NO_CACHE)
 
 
 def _validate_realm(realm: str) -> None:
@@ -629,7 +714,11 @@ def create_oauth_router(
         )
 
     if discovery is not None:
-        configured_paths = {paths.authorize, paths.token, paths.revoke}
+        configured_paths = {paths.token}
+        if include_authorize and "authorization_code" in engine.grant_types:
+            configured_paths.add(paths.authorize)
+        if include_revoke:
+            configured_paths.add(paths.revoke)
         if configured_paths.intersection(discovery.paths):
             raise ValueError(
                 "OAuth discovery paths must not overlap OAuth endpoint paths"
@@ -639,8 +728,14 @@ def create_oauth_router(
             return _discovery_document(
                 request,
                 engine,
-                paths,
-                discovery,
+                token_path=paths.token,
+                authorize_path=(
+                    paths.authorize
+                    if include_authorize and "authorization_code" in engine.grant_types
+                    else None
+                ),
+                revoke_path=paths.revoke if include_revoke else None,
+                config=discovery,
                 include_authorize=include_authorize,
                 include_revoke=include_revoke,
                 grants=engine.grant_types,
@@ -687,14 +782,14 @@ def create_client_credentials_router(
                 "OAuth discovery paths must not overlap the token endpoint"
             )
 
-        discovery_paths = OAuthPaths(authorize="/oauth/authorize", token=path)
-
         async def metadata(request: Request) -> dict[str, object]:
             return _discovery_document(
                 request,
                 engine,
-                discovery_paths,
-                discovery,
+                token_path=path,
+                authorize_path=None,
+                revoke_path=None,
+                config=discovery,
                 include_authorize=False,
                 include_revoke=False,
                 grants=("client_credentials",),
@@ -818,6 +913,10 @@ def _add_token_route(
                 return _token_response(tokens, token_response_formatter)
 
             tokens = engine.issue_client_credentials(client, requested)
-            return _token_response(tokens, token_response_formatter)
+            return _token_response(
+                tokens,
+                token_response_formatter,
+                include_empty_scope=bool(requested),
+            )
         except OAuthError as exc:
             return _error_response(request, exc, realm, error_response_formatter)
