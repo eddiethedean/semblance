@@ -3,7 +3,7 @@
 import random
 from typing import Any, assert_type
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from semblance import (
     LinkProtocol,
@@ -21,6 +21,7 @@ from semblance.oauth import (
     TokenSet,
 )
 from semblance.oauth_http import (
+    OAuthConsentRequest,
     OAuthDiscoveryConfig,
     OAuthResponseFormatter,
     create_oauth_router,
@@ -65,9 +66,14 @@ error_formatter = OAuthResponseFormatter[OAuthError](
 discovery = OAuthDiscoveryConfig(paths=("/.well-known/local-oauth",))
 assert_type(discovery, OAuthDiscoveryConfig)
 assert_type(
+    OAuthConsentRequest("client", ("read",), "transaction", "/consent"),
+    OAuthConsentRequest,
+)
+assert_type(
     create_oauth_router(
         issuer,
         discovery=discovery,
+        consent_page=lambda prompt: Response(content=prompt.transaction_id),
         token_response_formatter=token_formatter,
         error_response_formatter=error_formatter,
     ),
