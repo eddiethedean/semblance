@@ -244,11 +244,16 @@ class OAuthEngine:
     def authorization_redirect(
         self, *, client_id: str, redirect_uri: str | None
     ) -> str:
-        """Resolve an exact registered callback, using the first URI when omitted."""
+        """Resolve an exact registered callback, requiring it when ambiguous."""
         client = self._clients.get(client_id)
         if client is None or not client.redirect_uris:
             raise OAuthError("unauthorized_client", "Unknown or unauthorized client.")
         if redirect_uri is None:
+            if len(client.redirect_uris) != 1:
+                raise OAuthError(
+                    "invalid_request",
+                    "The redirect URI is required when multiple callbacks are registered.",
+                )
             return client.redirect_uris[0]
         if redirect_uri not in client.redirect_uris:
             raise OAuthError("invalid_request", "The redirect URI is not registered.")

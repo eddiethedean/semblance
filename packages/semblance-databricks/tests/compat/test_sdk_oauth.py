@@ -12,7 +12,7 @@ from semblance_databricks import oauth as mock_oauth
 pytest.importorskip("databricks.sdk")
 
 CLIENT_ID = "test-databricks-service-principal"
-CLIENT_SECRET = "local-test-secret"
+CLIENT_SECRET = "local+test-secret"
 CLUSTERS_PATH = "/api/2.1/clusters/list"
 CLUSTER_IDS = [
     "0101-acme-0001",

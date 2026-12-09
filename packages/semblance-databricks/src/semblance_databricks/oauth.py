@@ -110,6 +110,7 @@ class DatabricksOAuth:
                 paths=OAuthPaths(AUTHORIZE_PATH, TOKEN_PATH, REVOKE_PATH),
                 realm="semblance-databricks",
                 include_revoke=False,
+                basic_auth_form_encoded=False,
             )
         )
         return router

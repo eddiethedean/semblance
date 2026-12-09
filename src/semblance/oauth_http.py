@@ -103,7 +103,10 @@ async def _read_form(request: Request) -> dict[str, str]:
 
 
 def _client_credentials(
-    request: Request, form: dict[str, str]
+    request: Request,
+    form: dict[str, str],
+    *,
+    basic_auth_form_encoded: bool = True,
 ) -> tuple[str, str | None]:
     headers = request.headers.getlist("authorization")
     if not headers:
@@ -119,6 +122,8 @@ def _client_credentials(
         client_id, separator, client_secret = decoded.partition(":")
         if not separator:
             raise ValueError("missing separator")
+        if not basic_auth_form_encoded:
+            return client_id, client_secret
         return (
             unquote_plus(client_id, errors="strict"),
             unquote_plus(client_secret, errors="strict"),
@@ -266,6 +271,7 @@ def create_oauth_router(
     authorization_error: Callable[[OAuthError], Response] | None = None,
     include_revoke: bool = True,
     include_authorize: bool = True,
+    basic_auth_form_encoded: bool = True,
 ) -> APIRouter:
     """Expose a local engine through configurable OAuth endpoints.
 
@@ -329,10 +335,23 @@ def create_oauth_router(
             },
         )
 
-    _add_token_route(router, engine, paths.token, realm, tuple(_GRANT_FIELDS))
+    _add_token_route(
+        router,
+        engine,
+        paths.token,
+        realm,
+        tuple(_GRANT_FIELDS),
+        basic_auth_form_encoded=basic_auth_form_encoded,
+    )
 
     if include_revoke:
-        _add_revoke_route(router, engine, paths.revoke, realm)
+        _add_revoke_route(
+            router,
+            engine,
+            paths.revoke,
+            realm,
+            basic_auth_form_encoded=basic_auth_form_encoded,
+        )
 
     return router
 
@@ -348,7 +367,12 @@ def create_client_credentials_router(
 
 
 def _add_revoke_route(
-    router: APIRouter, engine: OAuthEngine, path: str, realm: str
+    router: APIRouter,
+    engine: OAuthEngine,
+    path: str,
+    realm: str,
+    *,
+    basic_auth_form_encoded: bool = True,
 ) -> None:
     @router.post(
         path,
@@ -370,7 +394,11 @@ def _add_revoke_route(
     async def revoke(request: Request) -> Response:
         try:
             form = await _read_form(request)
-            client = engine.authenticate(*_client_credentials(request, form))
+            client = engine.authenticate(
+                *_client_credentials(
+                    request, form, basic_auth_form_encoded=basic_auth_form_encoded
+                )
+            )
             engine.revoke(client, form.get("token", ""))
         except OAuthError as exc:
             return _error_response(request, exc, realm)
@@ -383,6 +411,8 @@ def _add_token_route(
     path: str,
     realm: str,
     grants: tuple[str, ...],
+    *,
+    basic_auth_form_encoded: bool = True,
 ) -> None:
     @router.post(
         path,
@@ -402,7 +432,11 @@ def _add_token_route(
                     "unsupported_grant_type", "The requested grant is unsupported."
                 )
 
-            client = engine.authenticate(*_client_credentials(request, form))
+            client = engine.authenticate(
+                *_client_credentials(
+                    request, form, basic_auth_form_encoded=basic_auth_form_encoded
+                )
+            )
             scope = form.get("scope", "")
             requested = tuple(scope.split())
             if grant_type == "authorization_code":
