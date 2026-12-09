@@ -626,9 +626,9 @@ class OAuthEngine:
     ) -> TokenSet:
         """Exchange a client-bound code and PKCE verifier for a token set."""
         client = self._require_client(handle)
-        self._require_grant(client, "authorization_code")
         if not code or not verifier:
             raise OAuthError("invalid_request", "code and code_verifier are required.")
+        self._require_grant(client, "authorization_code")
         with self._lock:
             now = self._clock()
             self._cleanup_expired_grants(now)
@@ -790,9 +790,9 @@ class OAuthEngine:
     ) -> TokenSet:
         """Rotate a refresh token and optionally narrow the new access scope."""
         client = self._require_client(handle)
-        self._require_grant(client, "refresh_token")
         if not token:
             raise OAuthError("invalid_request", "refresh_token is required.")
+        self._require_grant(client, "refresh_token")
         with self._lock:
             now = self._clock()
             self._cleanup_expired_grants(now)
