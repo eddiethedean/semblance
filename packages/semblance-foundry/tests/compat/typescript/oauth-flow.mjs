@@ -1,37 +1,30 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
 import { chromium } from "playwright";
 
-const origin = process.argv[2];
-const clientId = "test-osdk-browser";
-const scope = "api:use-ontologies-read";
+const [mode, mockOrigin, callbackUrl] = process.argv.slice(2);
 const authorizePath = "/multipass/api/oauth2/authorize";
 const tokenPath = "/multipass/api/oauth2/token";
 const revokePath = "/multipass/api/oauth2/revoke_token";
 const ontologyPath = "/api/v2/ontologies";
+const directory = fileURLToPath(new URL(".", import.meta.url));
+const repository = resolve(directory, "../../../../..");
+const exampleClient = resolve(
+  repository,
+  "examples/foundry_browser_oauth/client.ts",
+);
 
-if (origin === "--bundle") {
+if (mode === "--bundle") {
   await build({
     bundle: true,
+    entryPoints: [exampleClient],
+    nodePaths: [resolve(directory, "node_modules")],
+    outfile: mockOrigin,
     platform: "browser",
-    outfile: process.argv[3],
-    stdin: {
-      resolveDir: process.cwd(),
-      loader: "ts",
-      contents: `
-        import { createPublicOauthClient } from "@osdk/oauth";
-
-        Object.assign(window, {
-          auth: createPublicOauthClient(
-            ${JSON.stringify(clientId)},
-            window.location.origin,
-            new URL("/callback", window.location.origin).href,
-            { scopes: [${JSON.stringify(scope)}], tokenStorage: "localStorage" },
-          ),
-        });
-      `,
-    },
   });
   process.exit(0);
 }
@@ -39,65 +32,189 @@ if (origin === "--bundle") {
 const channel = process.env.SEMBLANCE_CHROMIUM_CHANNEL;
 const browser = await chromium.launch(channel ? { channel } : {});
 try {
+  if (mode === "--cross-origin") {
+    await crossOriginConsent(browser);
+  } else {
+    await sdkFlow(browser, mode);
+  }
+} finally {
+  await browser.close();
+}
+
+async function crossOriginConsent(browser) {
+  const callback = new URL(callbackUrl);
+  assert.notEqual(callback.origin, mockOrigin);
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
+  const verifier = "a".repeat(43);
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  for (const decision of ["Allow", "Deny"]) {
+    const state = `cross-origin-${decision}`;
+    const authorization = new URL(authorizePath, mockOrigin);
+    authorization.search = new URLSearchParams({
+      client_id: "cross-origin-browser",
+      redirect_uri: callback.href,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state,
+    });
+    await page.goto(authorization.href);
+    await page.getByRole("button", { name: decision, exact: true }).click();
+    await page.waitForURL((url) =>
+      url.origin === callback.origin && url.pathname === callback.pathname,
+    );
+    assert.deepEqual(JSON.parse(await page.locator("body").innerText()), { received: true });
+    const result = new URL(page.url()).searchParams;
+    assert.equal(result.get("state"), state);
+    if (decision === "Allow") {
+      const code = result.get("code");
+      assert.ok(code);
+      const token = await page.request.post(`${mockOrigin}${tokenPath}`, {
+        form: {
+          grant_type: "authorization_code",
+          client_id: "cross-origin-browser",
+          redirect_uri: callback.href,
+          code,
+          code_verifier: verifier,
+        },
+      });
+      assert.equal(token.status(), 200);
+      assert.ok((await token.json()).access_token);
+    } else {
+      assert.equal(result.get("error"), "access_denied");
+      assert.equal(result.has("code"), false);
+    }
+  }
+}
 
-  await page.goto(`${origin}/app`);
-  await page.waitForFunction(() => Boolean(window.auth));
-
-  const authorizeRequest = page.waitForRequest((request) =>
-    request.isNavigationRequest() && request.url().startsWith(`${origin}${authorizePath}?`)
+async function sdkFlow(browser, origin) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const waitForCallback = () => page.waitForRequest((request) =>
+    request.isNavigationRequest() && new URL(request.url()).pathname === "/callback",
   );
-  await page.evaluate(() => { void window.auth.signIn(); });
-  const authorization = new URL((await authorizeRequest).url());
+
+  await page.goto(`${origin}/`);
+  await button("Sign in").click();
+  await page.waitForURL((url) => url.pathname === authorizePath);
+  const deniedRequest = new URL(page.url());
+  assert.equal(deniedRequest.searchParams.get("code_challenge_method"), "S256");
+  assert.ok(deniedRequest.searchParams.get("scope").split(" ").includes("offline_access"));
+  const deniedNavigation = waitForCallback();
+  await button("Deny").click();
+  const deniedCallback = new URL((await deniedNavigation).url());
+  assert.equal(deniedCallback.searchParams.get("error"), "access_denied");
+  assert.equal(
+    deniedCallback.searchParams.get("state"),
+    deniedRequest.searchParams.get("state"),
+  );
+  await page.waitForFunction(
+    () => window.oauthDemo?.status === "sign-in-denied: access_denied",
+  );
+  await page.waitForURL(`${origin}/`);
+  assert.equal(await page.evaluate(() => window.auth.getTokenOrUndefined()), undefined);
+
+  // Retry in the same tab so the SDK encounters any stale state from denial.
+  await button("Sign in").click();
+  await page.waitForURL((url) => url.pathname === authorizePath);
+  const authorization = new URL(page.url());
   assert.equal(authorization.searchParams.get("response_type"), "code");
   assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
   assert.match(authorization.searchParams.get("code_challenge"), /^[\w-]{43}$/);
   assert.ok(authorization.searchParams.get("scope").split(" ").includes("offline_access"));
-
-  await page.waitForURL((url) => url.origin === origin && url.pathname === "/callback");
-  const callback = new URL(page.url());
+  assert.notEqual(
+    authorization.searchParams.get("state"),
+    deniedRequest.searchParams.get("state"),
+  );
+  const allowedNavigation = waitForCallback();
+  await button("Allow").click();
+  const callback = new URL((await allowedNavigation).url());
   assert.ok(callback.searchParams.get("code"));
   assert.equal(callback.searchParams.get("state"), authorization.searchParams.get("state"));
+  await page.waitForURL(`${origin}/`);
+  await page.waitForFunction(() => window.oauthDemo?.status === "signed-in");
 
-  await page.waitForFunction(() => Boolean(window.auth));
-  const original = await page.evaluate(() => window.auth.signIn());
+  const original = await page.evaluate(() => window.oauthDemo.tokens);
   assert.ok(original.access_token);
   assert.ok(original.refresh_token);
-  assert.equal(await page.evaluate(() => window.auth()), original.access_token);
-  const readOntologies = async (token) => {
-    const response = await page.request.get(`${origin}${ontologyPath}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    assert.equal(response.status(), 200);
-    assert.deepEqual((await response.json()).data.map(({ apiName }) => apiName), ["acme"]);
-  };
-  await readOntologies(original.access_token);
+  await page.waitForFunction(() =>
+    document.querySelector("#ontology-data")?.textContent?.includes("acme"),
+  );
+  const listed = await page.locator("#ontology-data").textContent();
+  assert.deepEqual(JSON.parse(listed), ["acme"]);
 
-  const rotated = await page.evaluate(() => window.auth.refresh());
+  const advanced = await page.request.post(
+    `${origin}/__test/advance-clock?seconds=301`,
+  );
+  assert.equal(advanced.status(), 200);
+  const expired = await page.request.get(`${origin}${ontologyPath}`, {
+    headers: { Authorization: `Bearer ${original.access_token}` },
+  });
+  assert.equal(expired.status(), 401);
+
+  const refreshResponse = page.waitForResponse(
+    (response) => response.url() === `${origin}${tokenPath}`,
+  );
+  await page.getByRole("button", { name: "Refresh session" }).click();
+  assert.equal((await refreshResponse).status(), 200);
+  await page.waitForFunction(
+    (accessToken) => window.oauthDemo?.tokens?.access_token !== accessToken,
+    original.access_token,
+  );
+  const rotated = await page.evaluate(() => window.oauthDemo.tokens);
   assert.ok(rotated.access_token);
   assert.ok(rotated.refresh_token);
   assert.notEqual(rotated.access_token, original.access_token);
   assert.notEqual(rotated.refresh_token, original.refresh_token);
-  await readOntologies(rotated.access_token);
+  const ontology = await page.request.get(`${origin}${ontologyPath}`, {
+    headers: { Authorization: `Bearer ${rotated.access_token}` },
+  });
+  assert.equal(ontology.status(), 200);
+  assert.deepEqual((await ontology.json()).data.map(({ apiName }) => apiName), ["acme"]);
 
-  const revocation = page.waitForResponse((response) => response.url() === `${origin}${revokePath}`);
-  await page.evaluate(() => window.auth.signOut());
+  const restoration = page.waitForResponse(
+    (response) => response.url() === `${origin}${tokenPath}`,
+  );
+  await page.reload();
+  assert.equal((await restoration).status(), 200);
+  await page.waitForFunction(() => window.oauthDemo?.status === "signed-in");
+  const restored = await page.evaluate(() => window.oauthDemo.tokens);
+  assert.ok(restored.access_token);
+  assert.ok(restored.refresh_token);
+  assert.notEqual(restored.refresh_token, rotated.refresh_token);
+
+  const revocation = page.waitForResponse(
+    (response) => response.url() === `${origin}${revokePath}`,
+  );
+  await page.getByRole("button", { name: "Sign out" }).click();
   assert.equal((await revocation).status(), 200);
-  assert.equal(await page.evaluate(() => window.auth.getTokenOrUndefined()), undefined);
-  assert.equal(await page.evaluate(() => window.localStorage.length), 0);
+  await page.waitForFunction(() => window.oauthDemo?.status === "signed-out");
+  const signedOut = await page.evaluate(() => ({
+    status: window.oauthDemo?.status,
+    hasToken: Boolean(window.auth.getTokenOrUndefined()),
+    storageLength: window.localStorage.length,
+  }));
+  assert.equal(signedOut.hasToken, false, JSON.stringify(signedOut));
+  assert.equal(signedOut.storageLength, 0, JSON.stringify(signedOut));
 
-  for (const token of [original, rotated]) {
+  for (const token of [original, rotated, restored]) {
     const access = await page.request.get(`${origin}${ontologyPath}`, {
       headers: { Authorization: `Bearer ${token.access_token}` },
     });
     assert.equal(access.status(), 401);
     const refresh = await page.request.post(`${origin}${tokenPath}`, {
-      form: { client_id: clientId, grant_type: "refresh_token", refresh_token: token.refresh_token },
+      form: {
+        client_id: "local-osdk-browser",
+        grant_type: "refresh_token",
+        refresh_token: token.refresh_token,
+      },
     });
     assert.equal(refresh.status(), 400);
     assert.equal((await refresh.json()).error, "invalid_grant");
   }
-} finally {
-  await browser.close();
+  assert.deepEqual(errors, []);
 }

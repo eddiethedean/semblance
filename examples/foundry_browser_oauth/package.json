@@ -1,0 +1,14 @@
+{
+  "name": "semblance-foundry-browser-oauth-example",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "build": "esbuild client.ts --bundle --platform=browser --outfile=dist/client.js"
+  },
+  "dependencies": {
+    "@osdk/oauth": "1.16.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

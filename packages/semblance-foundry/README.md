@@ -118,9 +118,13 @@ app = (
 ```
 
 Point the OAuth client at the mock's base URL and use its registered HTTP(S)
-callback. The authorize route simulates consent by redirecting back with a code
-and the request's `state`. Use `oauth_auto_approve=False` to simulate denial.
-Codes require S256 PKCE, expire after 10 minutes, and can be exchanged once.
+callback. By default, the authorize route simulates consent by redirecting back
+with a code and the request's `state`. Set `oauth_consent_mode="interactive"`
+to show a local Allow/Deny page with the registered application and requested
+scopes. Consent submissions are bound to the initiating browser and expire
+after five minutes. Use `oauth_auto_approve=False` to preserve the
+simulated-denial behavior in either mode. Codes require S256 PKCE, expire after
+10 minutes, and can be exchanged once.
 Confidential clients can also use PKCE by configuring `redirect_uris` on
 `OAuthClientCredentials`. They authenticate on token and revocation requests
 with form credentials or HTTP Basic.
@@ -145,6 +149,10 @@ a user access or refresh token invalidates the associated grant. An expired
 access token can still revoke its grant while the refresh token remains valid.
 For a client credentials token, revocation invalidates that token. Repeated
 revocations return HTTP 200.
+
+See the [runnable same-origin browser example](../../examples/foundry_browser_oauth/README.md)
+for a pinned `@osdk/oauth` client that signs in, reads fixture data, refreshes,
+and signs out.
 
 ## Fixtures
 

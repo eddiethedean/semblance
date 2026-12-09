@@ -381,11 +381,15 @@ Three modes:
 - `disabled`: ignore authorization for the shortest local setup
 - `optional` (default): accept any syntactically valid bearer token and expose
   hooks for per-operation denial
-- `strict`: require tokens declared in test configuration with scopes and resource
-  grants
+- `strict`: require a configured static bearer token or an active OAuth access
+  token issued by this mock
 
-This is a behavioral test double, not an OAuth server. Authentication errors must
-never echo token contents.
+Opt-in local OAuth supports client credentials, authorization code with S256
+PKCE, refresh token rotation for `offline_access`, and revocation through
+Foundry's Multipass routes. Authorization is approved automatically by
+default; an opt-in interactive mode shows the registered application and
+requested scopes with Allow and Deny actions. Authentication errors must never
+echo token contents. See the [Foundry guide](guides/foundry.md#auth-modes).
 
 ### IDs and headers
 
@@ -585,6 +589,33 @@ publish/consume stream cycle without wall-clock waits.
 - finalize versioning and upstream SDK support policy
 - complete security, packaging, performance, and documentation review
 - publish `1.0.0` only when support levels and breaking-change policy are reliable
+
+### OAuth PR 3: Interactive browser consent and example ✓
+
+This is the Foundry follow-up in the OAuth plan, after the two proposed
+Databricks PRs for service principals and browser authentication. Foundry
+already supports PKCE login, refresh rotation, and sign-out. This PR adds
+an interactive consent step and makes the whole flow easy to try locally.
+
+1. Add an opt-in consent mode to the existing Multipass authorize route. Show
+   the registered app and requested scopes on a local page with **Allow** and
+   **Deny**. Keep automatic approval as the default and preserve the existing
+   simulated denial setting.
+2. Validate the client, registered redirect URI, scopes, and S256 challenge
+   before rendering the page. Bind the prepared request and OAuth `state` to
+   a short-lived, single-use transaction tied to the initiating browser.
+   Allow issues a code through the shared engine. Deny returns `access_denied`.
+   Both return the original `state` to the validated callback. Reject expired
+   or replayed submissions and keep the existing token and revocation routes.
+3. Document a runnable same-origin example using the pinned `@osdk/oauth`
+   client. The example signs in, reads the bundled ontology, refreshes after
+   access token expiry, and signs out. Fixture user selection and per-user
+   permissions are separate follow-ups.
+
+**Acceptance:** Extend the Chromium SDK test to exercise both consent choices,
+verify token rotation after expiry, and confirm sign-out invalidates the session.
+Add contract coverage for expired and replayed consent submissions and an
+unregistered callback. Rerun the existing Python SDK tests against the mock.
 
 ### Phase 9 implementation sequence
 
