@@ -14,10 +14,8 @@ const auth = createPublicOauthClient(
     postLoginPage: home,
     scopes: [readScope, "offline_access"],
     tokenStorage: "localStorage",
-    fetchFn: refreshLifecycle.fetch,
   },
 );
-refreshLifecycle.attach(auth);
 
 type SessionToken = Awaited<ReturnType<typeof auth.signIn>>;
 
@@ -25,6 +23,7 @@ declare global {
   interface Window {
     auth: typeof auth;
     oauthDemo: { status: string; tokens?: SessionToken };
+    oauthSession: { refresh: () => Promise<SessionToken | undefined> };
   }
 }
 
@@ -51,7 +50,7 @@ async function readOntology(accessToken: string): Promise<void> {
     throw new Error(`Ontology request returned HTTP ${response.status}`);
   }
   const body = await response.json();
-  if (data) {
+  if (data && demo.tokens?.access_token === accessToken) {
     data.textContent = JSON.stringify(
       body.data.map((ontology: { apiName: string }) => ontology.apiName),
       null,
@@ -64,18 +63,26 @@ function showSession(tokens: SessionToken): void {
   demo.tokens = tokens;
   setStatus("signed-in");
   void readOntology(tokens.access_token).catch((error: unknown) => {
-    setStatus(error instanceof Error ? error.message : "Ontology request failed");
+    if (demo.tokens?.access_token === tokens.access_token) {
+      setStatus(error instanceof Error ? error.message : "Ontology request failed");
+    }
   });
 }
 
 class OAuthSessionController {
   private signingOut = false;
+  private refreshTimer?: number;
+  private activeRefresh?: Promise<SessionToken | undefined>;
 
   constructor() {
     auth.addEventListener("signIn", (event) => {
+      refreshLifecycle.cancelScheduledRefresh(auth);
+      this.scheduleRefresh(event.detail.expires_in);
       if (!this.signingOut) showSession(event.detail);
     });
     auth.addEventListener("refresh", (event) => {
+      refreshLifecycle.cancelScheduledRefresh(auth);
+      this.scheduleRefresh(event.detail.expires_in);
       if (!this.signingOut) showSession(event.detail);
     });
   }
@@ -85,7 +92,20 @@ class OAuthSessionController {
   }
 
   refresh(): Promise<SessionToken | undefined> {
-    return auth.refresh();
+    if (!this.activeRefresh) {
+      this.activeRefresh = auth.refresh().finally(() => {
+        this.activeRefresh = undefined;
+      });
+    }
+    return this.activeRefresh;
+  }
+
+  private scheduleRefresh(expiresIn: number): void {
+    window.clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(
+      () => void this.refresh().catch(() => setStatus("Refresh failed")),
+      Math.max(30, expiresIn - 30) * 1000,
+    );
   }
 
   async restore(): Promise<SessionToken | undefined> {
@@ -98,9 +118,10 @@ class OAuthSessionController {
     this.signingOut = true;
     setStatus("signing-out");
     try {
-      refreshLifecycle.cancelScheduledRefresh();
-      await refreshLifecycle.waitForRefreshes();
-      refreshLifecycle.cancelScheduledRefresh();
+      window.clearTimeout(this.refreshTimer);
+      refreshLifecycle.cancelScheduledRefresh(auth);
+      await this.activeRefresh?.catch(() => undefined);
+      refreshLifecycle.cancelScheduledRefresh(auth);
       await auth.signOut();
       demo.tokens = undefined;
       if (data) data.textContent = "[]";
@@ -112,6 +133,7 @@ class OAuthSessionController {
 }
 
 const session = new OAuthSessionController();
+window.oauthSession = session;
 
 function updateControls(busy: boolean): void {
   signIn.disabled = busy || Boolean(demo.tokens);
