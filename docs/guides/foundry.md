@@ -64,6 +64,19 @@ exercise refresh token rotation. The mock accepts retries for 60 seconds,
 rejects later reuse, and invalidates the grant. SDK sign-out calls
 `POST /multipass/api/oauth2/revoke_token`.
 
+The shared engine uses one-hour access tokens, ten-minute authorization codes,
+30-day refresh-token idle lifetime, `offline_access` for refresh, a 60-second
+retry grace period for rotated tokens, rotation enabled, and no absolute
+session cap. Confidential clients accept HTTP Basic and form credentials;
+public clients use `none`. Basic credentials use form-url-encoding rules. The
+adapter does not expose OAuth discovery metadata. Automatic approval is the
+default. Interactive consent is opt-in and each pending browser transaction
+expires after five minutes. Keep `oauth_auto_approve=True` (the default) to
+present the consent page when `oauth_consent_mode="interactive"` is set.
+
+See the [core OAuth configuration reference](oauth.md#configuration-reference)
+for the shared policy, client, discovery, consent, and response-format options.
+
 See the [same-origin OSDK browser example](https://github.com/eddiethedean/semblance/tree/main/examples/foundry_browser_oauth)
 for a runnable app that signs in, reads fixture data, refreshes, and signs out.
 

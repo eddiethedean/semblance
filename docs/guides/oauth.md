@@ -37,15 +37,16 @@ scope-dependent resource permissions.
 The router is opt-in through `app.include_router(create_oauth_router(issuer))`.
 Supply `OAuthPaths(authorize=..., token=..., revoke=...)` to use custom paths.
 
-The router approves authorization requests by default. Set `auto_approve=False`
-to return an `access_denied` response automatically, or provide `consent_page`
-to show an interactive browser prompt. The callback receives an
+With the default `auto_approve=True`, the router approves authorization
+requests automatically when no `consent_page` is provided. Supply a
+`consent_page` to show an interactive browser prompt. Its callback receives an
 `OAuthConsentRequest` with the validated client ID and scopes, a one-time
 transaction ID, and the form `action_url`. The router owns the short-lived,
 browser-bound transaction and consumes it once when the form posts `transaction`
 and `decision` (`allow` or `deny`). Set `consent_path` when the adapter needs a
 provider-specific path. Consent forms use same-origin POSTs; callbacks on another
-origin complete through a local continuation page.
+origin complete through a local continuation page. Set `auto_approve=False` to
+deny otherwise valid authorization requests automatically.
 
 Use `OAuthPolicy.grant_types` to limit the grants an issuer accepts. Disabled
 grants are rejected at the engine and token endpoint; the token OpenAPI schema
@@ -129,7 +130,7 @@ issuer = OAuthEngine((browser,), policy)
 For browser clients, register a `ClientRegistration` with a callback URI and
 omit the secret. The authorize route supports the authorization code flow
 with S256 PKCE and simulates consent. Use `auto_approve=False` on the router
-to simulate denial. If the policy sets `refresh_scope="offline_access"`,
+to simulate automatic denial. If the policy sets `refresh_scope="offline_access"`,
 requesting that scope during authorization enables refresh tokens. Refresh
 tokens rotate by default; set `rotate_refresh_tokens=False` to keep the same
 token on refresh. Set `refresh_absolute_ttl` with rotation enabled to cap the
@@ -146,3 +147,83 @@ authorization query parameters and the token and revocation forms.
 
 Use the [Foundry adapter](foundry.md) when a client expects Palantir's
 Multipass paths and defaults.
+
+## Configuration reference
+
+`OAuthEngine` holds the client registrations and in-memory grants. `OAuthPolicy`
+sets issuer-wide lifetimes and capabilities; each client can narrow the grants,
+authentication methods, and scopes it may use.
+
+### Issuer policy
+
+| `OAuthPolicy` option | Default | Effect |
+|---|---:|---|
+| `access_token_ttl` | required | Lifetime in seconds for access tokens. |
+| `code_ttl` | required | Lifetime in seconds for authorization codes. |
+| `refresh_idle_ttl` | required | Refresh-token idle lifetime in seconds. |
+| `refresh_grace` | required | Seconds a used rotating refresh token remains valid for retry; reuse after this window revokes the grant. |
+| `refresh_scope` | `None` | Scope that enables refresh tokens when requested during authorization, commonly `offline_access`. |
+| `rotate_refresh_tokens` | `True` | Replace a refresh token after use. Set `False` to reuse it until its original deadline. |
+| `refresh_absolute_ttl` | `None` | Maximum refresh-session age in seconds; requires rotation and must be at least `refresh_idle_ttl`. |
+| `allow_refresh_scope_in_client_credentials` | `True` | Accept the refresh scope in client-credentials requests (it is removed from the access token). Set `False` to reject it. |
+| `grant_types` | all three supported grants | Issuer grants: `client_credentials`, `authorization_code`, and `refresh_token`. Refresh requires authorization code. |
+| `client_authentication_methods` | Basic, form, and `none` | Issuer methods: `client_secret_basic`, `client_secret_post`, and `none`. |
+
+The four lifetime arguments are required. The default grant and authentication
+method sets above are intersected with each client's capabilities.
+
+### Client registration
+
+| `ClientRegistration` option | Default | Effect |
+|---|---:|---|
+| `client_id` | required | Identifier sent to the OAuth endpoints. |
+| `client_secret` | `None` | A secret makes the client confidential; `None` creates a public client. |
+| `redirect_uris` | `()` | Exact HTTP(S) callback URIs for authorization-code clients. |
+| `scopes` | `None` | Allowed scope list. If set, requests outside the list are rejected; if omitted, requested scopes are not restricted by the registration. |
+| `allow_client_credentials` | `True` | Enables client credentials for a confidential client when `grant_types` is inferred. |
+| `grant_types` | inferred | Optional per-client grant allow-list. Otherwise, a secret enables client credentials when allowed, and a registered callback enables authorization code and refresh. |
+| `client_authentication_methods` | inferred | Optional per-client method allow-list. Defaults to Basic and form for confidential clients, and `none` for public clients. |
+
+Public clients must use `none`; confidential clients must use a secret
+authentication method. Clients cannot use grants or authentication methods
+that the issuer has disabled.
+
+### HTTP router
+
+| `create_oauth_router` option | Default | Effect |
+|---|---:|---|
+| `paths` | `/oauth/authorize`, `/oauth/token`, `/oauth/revoke` | Set provider-specific authorization, token, and revocation paths with `OAuthPaths`. |
+| `auto_approve` | `True` | Approve immediately if no consent page is supplied; set `False` to return `access_denied` for valid authorization requests. |
+| `consent_page` | `None` | Render interactive consent using an `OAuthConsentRequest`. The transaction is browser-bound, one-use, and expires after five minutes. |
+| `consent_path` | `/oauth/consent` | Path receiving the consent form. |
+| `include_authorize` | `True` | Add the authorization endpoint when the issuer enables authorization code. |
+| `include_revoke` | `True` | Add the token revocation endpoint. |
+| `realm` | `semblance` | Realm used in HTTP Basic authentication challenges. |
+| `basic_auth_form_encoded` | `True` | Decode HTTP Basic client credentials using form-url-encoding rules; set `False` for raw Latin-1 credentials. |
+| `authorization_error` | `None` | Optional provider-specific response callback for authorize and consent errors. |
+| `consent_store` | new store per router | Share an `OAuthConsentStore` when multiple routers serve the same issuer. |
+| `discovery` | `None` | Add OAuth authorization-server metadata routes. |
+| `token_response_formatter` | standard OAuth JSON | Customize the token JSON response and its OpenAPI schema. |
+| `error_response_formatter` | standard OAuth JSON | Customize OAuth error JSON and its OpenAPI schema. |
+
+`OAuthPaths` accepts literal, distinct paths. `create_client_credentials_router`
+is available when an adapter only needs client credentials; it supports a
+custom token path, discovery, and response formatters.
+
+### Discovery and response formats
+
+`OAuthDiscoveryConfig` requires one or more distinct metadata `paths`. Its
+`issuer_path` defaults to `/`; set `issuer_url` for a fixed public issuer URL,
+`endpoint_base_url` for a public host or path prefix, and
+`authorization_endpoint_url` when an adapter owns the browser authorization
+route. Add provider fields through `additional_metadata`; generated OAuth
+fields cannot be replaced.
+
+An `OAuthResponseFormatter` pairs a serializer for a `TokenSet` or `OAuthError`
+with a JSON Schema mapping. The schema is used in OpenAPI, while the router
+continues to control protocol status codes, cache headers, and authentication
+challenges.
+
+For a complete fictional provider that combines custom paths, discovery,
+interactive consent, a protected route, and a custom error body, see the
+[custom provider example](../examples/custom_oauth_provider.md).

@@ -58,6 +58,19 @@ supplies its `/oidc` issuer path and workspace scopes. The mock supports the
 `all-apis` scope with an access token lifetime of one hour by default. The SDK
 uses client credentials to obtain a new token after expiry.
 
+Databricks uses the shared engine with one-hour access tokens, ten-minute
+authorization codes, seven-day refresh-token idle lifetime, and
+`offline_access` as the refresh scope. Refresh-token rotation is disabled by
+default, so a refresh token remains reusable until its original deadline;
+`oauth_refresh_token_rotation=True` enables rotation. The default absolute
+session cap is unset, and client-credentials requests cannot use
+`offline_access`. Browser requests are automatically approved, Basic client
+credentials use raw Latin-1 decoding by default, and no revocation route is
+mounted. The workspace scopes are `all-apis` and `offline_access`.
+
+See the [core OAuth configuration reference](oauth.md#configuration-reference)
+for the shared policy, client, discovery, consent, and response-format options.
+
 ### Browser OAuth and refresh
 
 Register a browser app with its exact callback URI. Public clients omit the
