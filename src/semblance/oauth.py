@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import re
 import secrets
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from math import ceil
@@ -144,6 +145,10 @@ class _RefreshGrant:
     refresh_token: str = ""
     access_token: str = ""
     revoked: bool = False
+    cleanup_at: float = 0
+    refresh_history_expired: bool = False
+    refresh_token_ids: set[str] = field(default_factory=set)
+    access_token_ids: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -158,6 +163,77 @@ class _AccessToken:
     expires_at: float
     grant: _RefreshGrant | None
     scopes: tuple[str, ...]
+
+
+class _GrantExpiryQueue:
+    """An indexed min-heap with one mutable deadline per refresh grant."""
+
+    def __init__(self) -> None:
+        self._grants: list[_RefreshGrant] = []
+        self._positions: dict[int, int] = {}
+
+    def schedule(self, grant: _RefreshGrant) -> None:
+        key = id(grant)
+        position = self._positions.get(key)
+        if position is None:
+            position = len(self._grants)
+            self._grants.append(grant)
+            self._positions[key] = position
+        self._move_up(position)
+        self._move_down(self._positions[key])
+
+    def remove(self, grant: _RefreshGrant) -> None:
+        position = self._positions.pop(id(grant), None)
+        if position is None:
+            return
+        last = self._grants.pop()
+        if position == len(self._grants):
+            return
+        self._grants[position] = last
+        self._positions[id(last)] = position
+        self._move_up(position)
+        self._move_down(self._positions[id(last)])
+
+    def pop_expired(self, now: float) -> list[_RefreshGrant]:
+        expired = []
+        while self._grants and self._grants[0].cleanup_at <= now:
+            grant = self._grants[0]
+            self.remove(grant)
+            expired.append(grant)
+        return expired
+
+    def _move_up(self, position: int) -> None:
+        while position:
+            parent = (position - 1) // 2
+            if self._key(self._grants[parent]) <= self._key(self._grants[position]):
+                break
+            self._swap(parent, position)
+            position = parent
+
+    def _move_down(self, position: int) -> None:
+        length = len(self._grants)
+        while (child := position * 2 + 1) < length:
+            right = child + 1
+            if right < length and self._key(self._grants[right]) < self._key(
+                self._grants[child]
+            ):
+                child = right
+            if self._key(self._grants[position]) <= self._key(self._grants[child]):
+                break
+            self._swap(position, child)
+            position = child
+
+    def _swap(self, first: int, second: int) -> None:
+        self._grants[first], self._grants[second] = (
+            self._grants[second],
+            self._grants[first],
+        )
+        self._positions[id(self._grants[first])] = first
+        self._positions[id(self._grants[second])] = second
+
+    @staticmethod
+    def _key(grant: _RefreshGrant) -> tuple[float, int]:
+        return grant.cleanup_at, id(grant)
 
 
 class OAuthError(Exception):
@@ -194,10 +270,11 @@ class OAuthEngine:
         # Denied requests can be discarded by the caller without retaining state.
         self._prepared: WeakSet[AuthorizationRequest] = WeakSet()
         self._codes: dict[str, _AuthorizationCode] = {}
-        self._tokens: dict[str, _AccessToken] = {}
+        self._tokens: OrderedDict[str, _AccessToken] = OrderedDict()
         # Keep access token handles for revocation after bearer validation expires.
         self._access_grants: dict[str, _RefreshGrant] = {}
         self._refresh_tokens: dict[str, _RefreshToken] = {}
+        self._grant_expirations = _GrantExpiryQueue()
         self._lock = Lock()
 
     @property
@@ -329,6 +406,7 @@ class OAuthEngine:
             raise OAuthError("invalid_request", "code and code_verifier are required.")
         with self._lock:
             now = self._clock()
+            self._cleanup_expired_grants(now)
             pending = self._codes.get(code)
             if pending is None or pending.expires_at <= now:
                 raise _invalid_grant()
@@ -388,14 +466,17 @@ class OAuthEngine:
             )
         scopes = self._validate_scopes(client, requested_scopes)
         with self._lock:
-            token = self._issue(client.client_id, self._clock(), scopes)
+            now = self._clock()
+            self._cleanup_expired_grants(now)
+            token = self._issue(client.client_id, now, scopes)
             return TokenSet(token, self._policy.access_token_ttl, scopes)
 
     def accepts(self, token: str, required_scopes: tuple[str, ...] = ()) -> bool:
         """Return whether this engine accepts the token for the required scopes."""
         with self._lock:
+            now = self._clock()
             access = self._tokens.get(token)
-            if access is not None and not self._access_active(access, self._clock()):
+            if access is not None and not self._access_active(access, now):
                 del self._tokens[token]
                 return False
             return access is not None and set(required_scopes).issubset(access.scopes)
@@ -425,23 +506,49 @@ class OAuthEngine:
         )
         if grant is not None:
             self._access_grants[token] = grant
+            grant.access_token_ids.add(token)
         return token
 
     def _rotate(self, grant: _RefreshGrant, now: float) -> None:
-        self._refresh_tokens = {
-            value: record
-            for value, record in self._refresh_tokens.items()
-            if not record.grant.revoked and record.grant.expires_at > now
-        }
-        self._access_grants = {
-            value: linked
-            for value, linked in self._access_grants.items()
-            if not linked.revoked and linked.expires_at > now
-        }
         grant.refresh_token = secrets.token_urlsafe(32)
         grant.access_token = ""
         grant.expires_at = self._refresh_expiry(now, grant)
         self._refresh_tokens[grant.refresh_token] = _RefreshToken(grant)
+        grant.refresh_token_ids.add(grant.refresh_token)
+        self._schedule_grant_cleanup(grant)
+
+    def _schedule_grant_cleanup(self, grant: _RefreshGrant) -> None:
+        grant.cleanup_at = grant.expires_at
+        self._grant_expirations.schedule(grant)
+
+    def _cleanup_expired_grants(self, now: float) -> None:
+        for grant in self._grant_expirations.pop_expired(now):
+            if not grant.refresh_history_expired:
+                for token in grant.refresh_token_ids:
+                    self._refresh_tokens.pop(token, None)
+                grant.refresh_token_ids.clear()
+                grant.refresh_history_expired = True
+            for token in tuple(grant.access_token_ids):
+                self._access_grants.pop(token, None)
+                access = self._tokens.get(token)
+                if access is None or access.expires_at <= now:
+                    self._tokens.pop(token, None)
+                    grant.access_token_ids.discard(token)
+            if grant.access_token_ids:
+                grant.cleanup_at = max(
+                    self._tokens[token].expires_at for token in grant.access_token_ids
+                )
+                self._grant_expirations.schedule(grant)
+
+    def _discard_grant(self, grant: _RefreshGrant) -> None:
+        self._grant_expirations.remove(grant)
+        for token in grant.refresh_token_ids:
+            self._refresh_tokens.pop(token, None)
+        for token in grant.access_token_ids:
+            self._access_grants.pop(token, None)
+            self._tokens.pop(token, None)
+        grant.refresh_token_ids.clear()
+        grant.access_token_ids.clear()
 
     def _refresh_expiry(self, now: float, grant: _RefreshGrant) -> float:
         expiry = now + self._policy.refresh_idle_ttl
@@ -461,6 +568,7 @@ class OAuthEngine:
             raise OAuthError("invalid_request", "refresh_token is required.")
         with self._lock:
             now = self._clock()
+            self._cleanup_expired_grants(now)
             record = self._refresh_tokens.get(token)
             if record is None:
                 raise _invalid_grant()
@@ -476,6 +584,7 @@ class OAuthEngine:
                 and now - record.used_at >= self._policy.refresh_grace
             ):
                 grant.revoked = True
+                self._discard_grant(grant)
                 raise _invalid_grant()
             requested = set(requested_scopes)
             if not requested.issubset(grant.scopes):
@@ -519,6 +628,7 @@ class OAuthEngine:
             raise OAuthError("invalid_request", "token is required.")
         with self._lock:
             now = self._clock()
+            self._cleanup_expired_grants(now)
             access = self._tokens.get(token)
             if access is not None:
                 grant = access.grant
@@ -537,3 +647,4 @@ class OAuthEngine:
                 )
             ):
                 grant.revoked = True
+                self._discard_grant(grant)

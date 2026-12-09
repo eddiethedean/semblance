@@ -294,18 +294,22 @@ def test_reuse_at_grace_boundary_revokes_all_tokens(
     narrowed = engine.refresh(browser, original.refresh_token, (_SCOPES[0],))
     assert narrowed.scopes == (_SCOPES[0],)
     assert narrowed.refresh_token is not None
+    clock.now = 1
+    successor = engine.refresh(browser, narrowed.refresh_token, (_SCOPES[0],))
+    assert successor.refresh_token is not None
     clock.now = 4
     retry = engine.refresh(browser, original.refresh_token, (_SCOPES[0],))
-    assert retry.refresh_token == narrowed.refresh_token
-    assert retry.access_token == narrowed.access_token
+    assert retry.refresh_token == successor.refresh_token
+    assert retry.access_token == successor.access_token
 
     clock.now = 5
     with pytest.raises(OAuthError, match="invalid_grant"):
         engine.refresh(browser, original.refresh_token)
     assert not engine.accepts(original.access_token)
     assert not engine.accepts(narrowed.access_token)
+    assert not engine.accepts(successor.access_token)
     with pytest.raises(OAuthError, match="invalid_grant"):
-        engine.refresh(browser, narrowed.refresh_token)
+        engine.refresh(browser, successor.refresh_token)
 
 
 def test_concurrent_refresh_creates_one_successor(
@@ -327,6 +331,121 @@ def test_concurrent_refresh_creates_one_successor(
         assert second.result(timeout=5) == rotated
     assert rotated.refresh_token != refresh_token
     assert rotated.access_token != original.access_token
+
+
+def test_expiry_cleanup_only_removes_expired_grants(clock: _Clock) -> None:
+    engine = OAuthEngine((_PUBLIC,), _POLICY, clock=clock)
+    browser = engine.authenticate(_PUBLIC.client_id, None)
+    sessions = [_exchange(engine, _code(engine)) for _ in range(4)]
+    assert all(session.refresh_token is not None for session in sessions)
+
+    clock.now = 50
+    active = engine.refresh(browser, sessions[0].refresh_token or "")
+    assert active.refresh_token is not None
+    assert len(engine._grant_expirations._grants) == 4
+
+    clock.now = 100
+    assert not engine.accepts(sessions[1].access_token)
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        engine.refresh(browser, sessions[1].refresh_token or "")
+    assert len(engine._grant_expirations._grants) == 1
+    assert len(engine._grant_expirations._positions) == 1
+
+    for _ in range(25):
+        clock.now += 1
+        active = engine.refresh(browser, active.refresh_token)
+        assert len(engine._grant_expirations._grants) == 1
+        assert len(engine._grant_expirations._positions) == 1
+
+
+def test_revoking_one_grant_discards_only_its_token_history(
+    engine: OAuthEngine, browser: AuthenticatedClient
+) -> None:
+    revoked = _exchange(engine, _code(engine))
+    survivor = _exchange(engine, _code(engine))
+    assert revoked.refresh_token and survivor.refresh_token
+
+    engine.revoke(browser, revoked.access_token)
+
+    assert len(engine._grant_expirations._grants) == 1
+    assert revoked.refresh_token not in engine._refresh_tokens
+    assert revoked.access_token not in engine._access_grants
+    assert engine.accepts(survivor.access_token)
+    next_tokens = engine.refresh(browser, survivor.refresh_token)
+    assert next_tokens.refresh_token != survivor.refresh_token
+
+
+def test_expired_refresh_history_keeps_live_access_revocable(clock: _Clock) -> None:
+    policy = replace(_POLICY, access_token_ttl=200)
+    engine = OAuthEngine((_PUBLIC,), policy, clock=clock)
+    browser = engine.authenticate(_PUBLIC.client_id, None)
+    tokens = _exchange(engine, _code(engine))
+    assert tokens.refresh_token is not None
+
+    clock.now = 100
+    assert engine.accepts(tokens.access_token)
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        engine.refresh(browser, tokens.refresh_token)
+    assert tokens.refresh_token not in engine._refresh_tokens
+    assert tokens.access_token not in engine._access_grants
+    assert len(engine._grant_expirations._grants) == 1
+
+    engine.revoke(browser, tokens.access_token)
+
+    assert not engine.accepts(tokens.access_token)
+    assert not engine._grant_expirations._grants
+
+
+def test_expired_grant_cleanup_finishes_after_last_access_expires(
+    clock: _Clock,
+) -> None:
+    policy = replace(_POLICY, access_token_ttl=200)
+    engine = OAuthEngine((_PUBLIC, _SERVICE), policy, clock=clock)
+    service = engine.authenticate(_SERVICE.client_id, _SERVICE.client_secret)
+    tokens = _exchange(engine, _code(engine))
+    assert tokens.refresh_token is not None
+
+    clock.now = 100
+    assert engine.accepts(tokens.access_token)
+    assert len(engine._grant_expirations._grants) == 1
+    assert tokens.refresh_token in engine._refresh_tokens
+
+    engine.issue_client_credentials(service, _SCOPES)
+    assert tokens.refresh_token not in engine._refresh_tokens
+    assert len(engine._grant_expirations._grants) == 1
+
+    clock.now = 200
+    engine.issue_client_credentials(service, _SCOPES)
+
+    assert tokens.access_token not in engine._tokens
+    assert tokens.access_token not in engine._access_grants
+    assert not engine._grant_expirations._grants
+
+
+def test_rotation_does_not_scan_other_grants_token_indexes(
+    engine: OAuthEngine, browser: AuthenticatedClient
+) -> None:
+    rotating = _exchange(engine, _code(engine))
+    unrelated = _exchange(engine, _code(engine))
+    assert rotating.refresh_token and unrelated.refresh_token
+
+    class NoScanDict(dict):
+        def __iter__(self):
+            raise AssertionError("rotation traversed a global token index")
+
+        def items(self):
+            raise AssertionError("rotation traversed a global token index")
+
+        def values(self):
+            raise AssertionError("rotation traversed a global token index")
+
+    engine._refresh_tokens = NoScanDict(engine._refresh_tokens)
+    engine._access_grants = NoScanDict(engine._access_grants)
+
+    successor = engine.refresh(browser, rotating.refresh_token)
+
+    assert successor.refresh_token != rotating.refresh_token
+    assert engine._refresh_tokens[unrelated.refresh_token].grant is not None
 
 
 def test_refresh_idle_timeout_is_configurable(
