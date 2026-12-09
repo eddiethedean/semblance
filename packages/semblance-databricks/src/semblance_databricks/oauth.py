@@ -33,7 +33,10 @@ class DatabricksOAuth:
         refresh_token_ttl: int,
         refresh_token_rotation: bool,
         absolute_session_ttl: int | None,
+        *,
+        basic_auth_form_encoded: bool = False,
     ) -> None:
+        self._basic_auth_form_encoded = basic_auth_form_encoded
         registrations = tuple(
             ClientRegistration(
                 client_id=client.client_id,
@@ -110,6 +113,7 @@ class DatabricksOAuth:
                 paths=OAuthPaths(AUTHORIZE_PATH, TOKEN_PATH, REVOKE_PATH),
                 realm="semblance-databricks",
                 include_revoke=False,
+                basic_auth_form_encoded=self._basic_auth_form_encoded,
             )
         )
         return router

@@ -1,5 +1,7 @@
 """Contract coverage for Databricks workspace OAuth endpoints."""
 
+from urllib.parse import quote_plus
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,14 +17,20 @@ _TOKEN_PATH = "/oidc/v1/token"
 _CLUSTERS_PATH = "/api/2.1/clusters/list"
 
 
-def _client(*, root_path: str = "", ttl: int = 3600) -> TestClient:
+def _client(
+    *,
+    root_path: str = "",
+    ttl: int = 3600,
+    client_id: str = "service-principal",
+    client_secret: str = "service-secret",
+    basic_auth_form_encoded: bool = False,
+) -> TestClient:
     mock = DatabricksMock(
         DatabricksMockConfig(
             auth="strict",
-            oauth_clients=(
-                OAuthClientCredentials("service-principal", "service-secret"),
-            ),
+            oauth_clients=(OAuthClientCredentials(client_id, client_secret),),
             oauth_access_token_ttl=ttl,
+            oauth_basic_auth_form_encoded=basic_auth_form_encoded,
         )
     ).load_bundled_fixture()
     return TestClient(mock.as_fastapi(), root_path=root_path)
@@ -209,6 +217,39 @@ def test_client_credentials_basic_issues_strict_workspace_token() -> None:
         ).status_code
         == 200
     )
+
+
+@pytest.mark.parametrize("form_encoded", [False, True], ids=["raw", "form-encoded"])
+def test_basic_auth_preserves_client_credentials(form_encoded: bool) -> None:
+    client_id = "service+principal"
+    client_secret = "service+secret%2B"
+    client = _client(
+        client_id=client_id,
+        client_secret=client_secret,
+        basic_auth_form_encoded=form_encoded,
+    )
+    auth = (client_id, client_secret)
+    if form_encoded:
+        auth = (quote_plus(client_id), quote_plus(client_secret))
+
+    basic = client.post(
+        _TOKEN_PATH,
+        auth=auth,
+        data={"grant_type": "client_credentials"},
+    )
+    form = client.post(
+        _TOKEN_PATH,
+        data={
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+        },
+    )
+
+    assert basic.status_code == 200
+    assert basic.json()["scope"] == "all-apis"
+    assert form.status_code == 200
+    assert form.json()["scope"] == "all-apis"
 
 
 def test_client_credentials_form_auth_defaults_to_all_apis() -> None:
