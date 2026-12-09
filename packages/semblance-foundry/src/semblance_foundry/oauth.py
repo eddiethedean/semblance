@@ -71,6 +71,17 @@ def _callback_url(uri: str, state: str | None, **parameters: str) -> str:
     return urlunsplit(parts._replace(query=query))
 
 
+def _same_origin(first: str, second: str) -> bool:
+    def origin(value: str) -> tuple[str, str, int | None]:
+        parts = urlsplit(value)
+        port = parts.port
+        if port is None:
+            port = 443 if parts.scheme.lower() == "https" else 80
+        return parts.scheme.lower(), (parts.hostname or "").lower(), port
+
+    return origin(first) == origin(second)
+
+
 def _consent_completion(callback_url: str) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
     safe_callback = escape(callback_url, quote=True)
@@ -266,8 +277,14 @@ class OAuthTokenIssuer:
                 response_class=HTMLResponse,
                 openapi_extra=_consent_form_openapi(),
                 responses={
+                    302: {
+                        "description": "Same-origin callback redirect.",
+                        "headers": {
+                            "Location": {"schema": {"type": "string", "format": "uri"}}
+                        },
+                    },
                     200: {
-                        "description": "Same-origin completion page navigates to the callback.",
+                        "description": "Cross-origin completion page navigates to the callback.",
                         "content": {"text/html": {}},
                     },
                     400: {
@@ -424,7 +441,15 @@ class OAuthTokenIssuer:
                     transaction.state,
                     error="access_denied",
                 )
-            response = _consent_completion(callback_url)
+            response: Response
+            if _same_origin(str(request.url), authorization.redirect_uri):
+                response = RedirectResponse(
+                    callback_url,
+                    status_code=302,
+                    headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+                )
+            else:
+                response = _consent_completion(callback_url)
             self._clear_consent_cookie(response, request, transaction_id)
             return response
         except OAuthError as exc:

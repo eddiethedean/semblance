@@ -368,7 +368,7 @@ def test_interactive_consent_page_shows_registered_client_and_scopes(
         "schema"
     ]
     assert "200" in consent["responses"]
-    assert "302" not in consent["responses"]
+    assert "302" in consent["responses"]
     assert form["required"] == ["transaction", "decision"]
     assert form["properties"]["decision"]["enum"] == ["allow", "deny"]
 
@@ -439,6 +439,27 @@ def test_interactive_consent_deny_returns_access_denied_and_state(
         "error": ["access_denied"],
         "state": [AUTHORIZE["state"]],
     }
+
+
+def test_interactive_consent_preserves_same_origin_redirect(
+    interactive_client: TestClient,
+) -> None:
+    origin = "http://localhost:8000"
+    page = interactive_client.get(
+        f"{origin}{AUTHORIZE_PATH}", params=AUTHORIZE, follow_redirects=False
+    )
+    transaction, _, _ = _consent_form(page)
+
+    response = interactive_client.post(
+        f"{origin}{CONSENT_PATH}",
+        data={"transaction": transaction, "decision": "allow"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    callback = parse_qs(urlsplit(response.headers["location"]).query)
+    assert callback["state"] == [AUTHORIZE["state"]]
+    assert callback["code"]
 
 
 def test_interactive_consent_is_bound_to_the_initiating_browser(

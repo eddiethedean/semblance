@@ -56,6 +56,7 @@ async function signOutWaitsForScheduledRefresh(browser, origin) {
     refreshStarted = resolve;
   });
   let revocationStarted = false;
+  let refreshRequests = 0;
   page.on("request", (request) => {
     if (request.url() === `${origin}${revokePath}`) revocationStarted = true;
   });
@@ -73,6 +74,7 @@ async function signOutWaitsForScheduledRefresh(browser, origin) {
   await page.route(`${origin}${tokenPath}`, async (route) => {
     const parameters = new URLSearchParams(route.request().postData() ?? "");
     if (parameters.get("grant_type") === "refresh_token") {
+      refreshRequests += 1;
       refreshStarted();
       await heldRefresh;
     }
@@ -98,19 +100,23 @@ async function signOutWaitsForScheduledRefresh(browser, origin) {
       (response) => response.url() === `${origin}${tokenPath}`,
     );
     await started;
+    await page.evaluate(() => void window.oauthSession.refresh());
+    await page.waitForTimeout(100);
+    assert.equal(refreshRequests, 1);
     await button("Sign out").click();
     await page.waitForFunction(() => window.oauthDemo?.status === "signing-out");
     await page.waitForTimeout(100);
     assert.equal(revocationStarted, false);
 
+    const revocationResponsePromise = page.waitForResponse(
+      (response) => response.url() === `${origin}${revokePath}`,
+    );
     releaseRefresh();
     const refreshResponse = await autoRefreshResponse;
     assert.equal(refreshResponse.status(), 200);
     const rotated = await refreshResponse.json();
     assert.notEqual(rotated.refresh_token, original.refresh_token);
-    const revocationResponse = await page.waitForResponse(
-      (response) => response.url() === `${origin}${revokePath}`,
-    );
+    const revocationResponse = await revocationResponsePromise;
     assert.equal(revocationResponse.status(), 200);
     await page.waitForFunction(() => window.oauthDemo?.status === "signed-out");
 
