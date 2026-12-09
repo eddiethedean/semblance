@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import re
 import secrets
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from math import ceil
@@ -269,7 +270,7 @@ class OAuthEngine:
         # Denied requests can be discarded by the caller without retaining state.
         self._prepared: WeakSet[AuthorizationRequest] = WeakSet()
         self._codes: dict[str, _AuthorizationCode] = {}
-        self._tokens: dict[str, _AccessToken] = {}
+        self._tokens: OrderedDict[str, _AccessToken] = OrderedDict()
         # Keep access token handles for revocation after bearer validation expires.
         self._access_grants: dict[str, _RefreshGrant] = {}
         self._refresh_tokens: dict[str, _RefreshToken] = {}
@@ -474,7 +475,6 @@ class OAuthEngine:
         """Return whether this engine accepts the token for the required scopes."""
         with self._lock:
             now = self._clock()
-            self._cleanup_expired_grants(now)
             access = self._tokens.get(token)
             if access is not None and not self._access_active(access, now):
                 del self._tokens[token]

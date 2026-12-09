@@ -346,10 +346,10 @@ def test_expiry_cleanup_only_removes_expired_grants(clock: _Clock) -> None:
 
     clock.now = 100
     assert not engine.accepts(sessions[1].access_token)
-    assert len(engine._grant_expirations._grants) == 1
-    assert len(engine._grant_expirations._positions) == 1
     with pytest.raises(OAuthError, match="invalid_grant"):
         engine.refresh(browser, sessions[1].refresh_token or "")
+    assert len(engine._grant_expirations._grants) == 1
+    assert len(engine._grant_expirations._positions) == 1
 
     for _ in range(25):
         clock.now += 1
@@ -384,6 +384,8 @@ def test_expired_refresh_history_keeps_live_access_revocable(clock: _Clock) -> N
 
     clock.now = 100
     assert engine.accepts(tokens.access_token)
+    with pytest.raises(OAuthError, match="invalid_grant"):
+        engine.refresh(browser, tokens.refresh_token)
     assert tokens.refresh_token not in engine._refresh_tokens
     assert tokens.access_token not in engine._access_grants
     assert len(engine._grant_expirations._grants) == 1
@@ -391,6 +393,32 @@ def test_expired_refresh_history_keeps_live_access_revocable(clock: _Clock) -> N
     engine.revoke(browser, tokens.access_token)
 
     assert not engine.accepts(tokens.access_token)
+    assert not engine._grant_expirations._grants
+
+
+def test_expired_grant_cleanup_finishes_after_last_access_expires(
+    clock: _Clock,
+) -> None:
+    policy = replace(_POLICY, access_token_ttl=200)
+    engine = OAuthEngine((_PUBLIC, _SERVICE), policy, clock=clock)
+    service = engine.authenticate(_SERVICE.client_id, _SERVICE.client_secret)
+    tokens = _exchange(engine, _code(engine))
+    assert tokens.refresh_token is not None
+
+    clock.now = 100
+    assert engine.accepts(tokens.access_token)
+    assert len(engine._grant_expirations._grants) == 1
+    assert tokens.refresh_token in engine._refresh_tokens
+
+    engine.issue_client_credentials(service, _SCOPES)
+    assert tokens.refresh_token not in engine._refresh_tokens
+    assert len(engine._grant_expirations._grants) == 1
+
+    clock.now = 200
+    engine.issue_client_credentials(service, _SCOPES)
+
+    assert tokens.access_token not in engine._tokens
+    assert tokens.access_token not in engine._access_grants
     assert not engine._grant_expirations._grants
 
 
