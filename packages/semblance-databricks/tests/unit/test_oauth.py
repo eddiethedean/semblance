@@ -535,7 +535,7 @@ def test_rotating_refresh_tokens_expire_at_the_absolute_session_cutoff(
     assert expired.json()["error"] == "invalid_grant"
 
 
-def test_late_refresh_token_replay_revokes_the_active_session(
+def test_refresh_token_replay_revokes_the_active_session_immediately(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     elapsed = 0.0
@@ -560,7 +560,6 @@ def test_late_refresh_token_replay_revokes_the_active_session(
         headers={"Authorization": f"Bearer {active['access_token']}"},
     )
 
-    elapsed = 300
     replay = client.post(
         _TOKEN_PATH,
         data={

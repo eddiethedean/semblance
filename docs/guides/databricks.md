@@ -45,8 +45,9 @@ Omitting `--fixture` serves the bundled `acme` example.
 
 - `disabled` — ignore `Authorization`
 - `optional` (default) — missing token is OK; malformed `Bearer` values return 401
-- `strict` — token must be in `DatabricksMockConfig.tokens` or issued by the
-  mock's configured OAuth service-principal clients
+- `strict` — token must be in `DatabricksMockConfig.tokens`, or be an active
+  workspace OAuth access token with the `all-apis` scope. This includes tokens
+  from service-principal and browser authorization flows.
 
 Authentication errors never echo credentials. Set `DatabricksMockConfig.oauth_clients`
 to enable workspace-level client credentials at the Databricks-compatible
@@ -89,12 +90,13 @@ Access tokens last one hour and refresh tokens last seven days by default. With
 the default `oauth_refresh_token_rotation=False`, a refresh token is reusable
 until its original seven-day deadline; using it does not move that deadline.
 Set `oauth_refresh_token_rotation=True` to issue a replacement refresh token
-on refresh and invalidate the previous token after the retry grace period. Each
-replacement gets a new idle lifetime. An optional
-`oauth_absolute_session_ttl` caps the full refresh-token chain from the
-original authorization time, even as rotation renews the idle lifetime. It is
-specified in seconds, must be at least the configured refresh-token lifetime,
-and is available only with rotation enabled.
+on refresh. The previous token is invalid immediately. Replaying it revokes the
+active grant, including its access tokens. Each replacement gets a new idle
+lifetime. An optional `oauth_absolute_session_ttl` starts when the authorization
+code is exchanged and prevents further refreshes after that duration, even as
+rotation renews the idle lifetime. Access tokens already issued keep their own
+expiry. The cap is specified in seconds, must be at least the configured
+refresh-token lifetime, and is available only with rotation enabled.
 
 See Databricks' [OAuth U2M guide](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-u2m)
 and [custom OAuth app integration policy](https://docs.databricks.com/api/o-auth/v1/create-custom-o-auth-app-integration)
