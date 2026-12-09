@@ -93,6 +93,56 @@ def test_chromium_consent_redirects_to_registered_cross_origin_callback(
     _run(chromium_node, "--cross-origin", mock_origin, callback)
 
 
+@pytest.mark.sdk
+def test_chromium_consent_redirects_to_registered_ipv6_callback(
+    serve_foundry: Callable[[Callable[[str], FastAPI]], str],
+    serve_foundry_ipv6: Callable[[Callable[[str], FastAPI]], str],
+    chromium_node: str,
+) -> None:
+    def create_callback_app(_origin: str) -> FastAPI:
+        app = FastAPI()
+
+        @app.get("/callback")
+        def receive_callback() -> dict[str, bool]:
+            return {"received": True}
+
+        return app
+
+    callback = f"http://{serve_foundry_ipv6(create_callback_app)}/callback"
+
+    def create_mock(_origin: str) -> FastAPI:
+        return FoundryMock(
+            FoundryMockConfig(
+                auth="strict",
+                oauth_clients=(OAuthPublicClient("cross-origin-browser", (callback,)),),
+                oauth_consent_mode="interactive",
+            )
+        ).as_fastapi()
+
+    mock_origin = f"http://{serve_foundry(create_mock)}"
+    _run(chromium_node, "--cross-origin", mock_origin, callback)
+
+
+@pytest.mark.sdk
+def test_chromium_sign_out_waits_for_scheduled_refresh(
+    serve_foundry: Callable[[Callable[[str], FastAPI]], str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    chromium_node: str,
+) -> None:
+    elapsed = [0.0]
+    monkeypatch.setattr(oauth, "monotonic", lambda: elapsed[0])
+    bundle = tmp_path / "oauth-example.js"
+    _run(chromium_node, "--bundle", str(bundle))
+    example = _load_example_module()
+
+    def create_app(origin: str) -> FastAPI:
+        return example.create_app(origin, bundle_path=bundle, test_clock=elapsed)
+
+    host = serve_foundry(create_app)
+    _run(chromium_node, "--refresh-race", f"http://{host}")
+
+
 def _run(node: str, *args: str) -> None:
     result = subprocess.run(
         [node, "oauth-flow.mjs", *args],
