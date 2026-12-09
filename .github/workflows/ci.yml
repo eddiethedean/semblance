@@ -165,6 +165,60 @@ jobs:
         if: matrix.package == 'databricks' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: pytest packages/semblance-databricks/tests/compat -v -m sdk
 
+  foundry-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            packages/semblance-foundry/tests/compat/typescript/package-lock.json
+            examples/foundry_browser_oauth/package-lock.json
+
+      - name: Install Foundry test and SDK dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools
+          pip install -e ".[dev]"
+          pip install -e "packages/semblance-foundry[dev,sdk]"
+
+      - name: Install TypeScript SDK harness dependencies
+        working-directory: packages/semblance-foundry/tests/compat/typescript
+        run: npm ci
+
+      - name: Install Chromium and system dependencies
+        working-directory: packages/semblance-foundry/tests/compat/typescript
+        run: npx playwright install --with-deps chromium
+
+      - name: Install browser example dependencies
+        working-directory: examples/foundry_browser_oauth
+        run: npm ci
+
+      - name: Build and type-check browser example
+        working-directory: examples/foundry_browser_oauth
+        run: |
+          npm run build
+          npm run typecheck
+
+      - name: Verify SDK test prerequisites
+        working-directory: packages/semblance-foundry/tests/compat/typescript
+        run: |
+          python -c "import foundry_sdk, httpx"
+          node --version
+          test -d node_modules/@osdk/oauth
+          node -e "const fs = require('node:fs'); const { chromium } = require('playwright'); if (!fs.existsSync(chromium.executablePath())) throw new Error('Playwright Chromium was not installed')"
+
+      - name: Run pinned Foundry SDK compatibility tests
+        run: pytest packages/semblance-foundry/tests/compat -v -m sdk
+
   security:
     runs-on: ubuntu-latest
     steps:
