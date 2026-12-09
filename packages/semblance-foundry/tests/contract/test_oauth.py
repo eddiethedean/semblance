@@ -307,21 +307,20 @@ def test_interactive_consent_page_shows_registered_client_and_scopes(
     assert 'name="decision" value="deny">Deny</button>' in response.text
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["content-security-policy"] == (
-        "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; form-action 'self' http://localhost:8000; "
+        "base-uri 'none'; frame-ancestors 'none'"
     )
     _, _, cookie_secret = _consent_form(response)
     assert cookie_secret
     assert "httponly" in response.headers["set-cookie"].lower()
     assert "samesite=lax" in response.headers["set-cookie"].lower()
     bearer = interactive_client.post(TOKEN_PATH, data=FORM).json()["access_token"]
-    routes = interactive_client.get(
-        "/openapi.json", headers=_bearer(bearer)
-    ).json()["paths"]
+    routes = interactive_client.get("/openapi.json", headers=_bearer(bearer)).json()[
+        "paths"
+    ]
     authorize = routes[AUTHORIZE_PATH]["get"]
     consent = routes[CONSENT_PATH]["post"]
-    assert {
-        parameter["name"] for parameter in authorize["parameters"]
-    } == {
+    assert {parameter["name"] for parameter in authorize["parameters"]} == {
         "response_type",
         "client_id",
         "redirect_uri",
@@ -469,9 +468,7 @@ def test_interactive_mode_preserves_simulated_denial(
     oauth_config.oauth_consent_mode = "interactive"
     oauth_config.oauth_auto_approve = False
     with foundry_test_client(config=oauth_config) as client:
-        response = client.get(
-            AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False
-        )
+        response = client.get(AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False)
 
     assert response.status_code == 302
     assert parse_qs(urlsplit(response.headers["location"]).query) == {

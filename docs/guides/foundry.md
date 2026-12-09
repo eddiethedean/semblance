@@ -64,7 +64,7 @@ exercise refresh token rotation. The mock accepts retries for 60 seconds,
 rejects later reuse, and invalidates the grant. SDK sign-out calls
 `POST /multipass/api/oauth2/revoke_token`.
 
-See the [same-origin OSDK browser example](../../examples/foundry_browser_oauth/README.md)
+See the [same-origin OSDK browser example](https://github.com/eddiethedean/semblance/tree/main/examples/foundry_browser_oauth)
 for a runnable app that signs in, reads fixture data, refreshes, and signs out.
 
 ### Browser origins

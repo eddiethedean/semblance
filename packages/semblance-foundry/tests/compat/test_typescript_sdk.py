@@ -10,10 +10,12 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
-from semblance_foundry import oauth
+from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthPublicClient, oauth
 
 _HARNESS = Path(__file__).with_name("typescript")
-_EXAMPLE_DIR = Path(__file__).resolve().parents[4] / "examples" / "foundry_browser_oauth"
+_EXAMPLE_DIR = (
+    Path(__file__).resolve().parents[4] / "examples" / "foundry_browser_oauth"
+)
 _EXAMPLE_MODULE_PATH = _EXAMPLE_DIR / "app.py"
 
 
@@ -28,22 +30,27 @@ def _load_example_module():
     return module
 
 
-@pytest.mark.sdk
-def test_typescript_osdk_interactive_consent_refresh_and_sign_out(
-    serve_foundry: Callable[[Callable[[str], FastAPI]], str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+@pytest.fixture
+def chromium_node() -> str:
     node = shutil.which("node")
     if node is None or not (_HARNESS / "node_modules" / "@osdk" / "oauth").is_dir():
         pytest.skip(
             "Install Node and run npm ci in the TypeScript compatibility directory"
         )
+    return node
 
+
+@pytest.mark.sdk
+def test_typescript_osdk_interactive_consent_refresh_and_sign_out(
+    serve_foundry: Callable[[Callable[[str], FastAPI]], str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    chromium_node: str,
+) -> None:
     elapsed = [0.0]
     monkeypatch.setattr(oauth, "monotonic", lambda: elapsed[0])
     bundle = tmp_path / "oauth-example.js"
-    _run(node, "--bundle", str(bundle))
+    _run(chromium_node, "--bundle", str(bundle))
     example = _load_example_module()
 
     def create_app(origin: str) -> FastAPI:
@@ -54,7 +61,36 @@ def test_typescript_osdk_interactive_consent_refresh_and_sign_out(
         )
 
     host = serve_foundry(create_app)
-    _run(node, f"http://{host}")
+    _run(chromium_node, f"http://{host}")
+
+
+@pytest.mark.sdk
+def test_chromium_consent_redirects_to_registered_cross_origin_callback(
+    serve_foundry: Callable[[Callable[[str], FastAPI]], str],
+    chromium_node: str,
+) -> None:
+    def create_callback_app(_origin: str) -> FastAPI:
+        app = FastAPI()
+
+        @app.get("/callback")
+        def receive_callback() -> dict[str, bool]:
+            return {"received": True}
+
+        return app
+
+    callback = f"http://{serve_foundry(create_callback_app)}/callback"
+
+    def create_mock(_origin: str) -> FastAPI:
+        return FoundryMock(
+            FoundryMockConfig(
+                auth="strict",
+                oauth_clients=(OAuthPublicClient("cross-origin-browser", (callback,)),),
+                oauth_consent_mode="interactive",
+            )
+        ).as_fastapi()
+
+    mock_origin = f"http://{serve_foundry(create_mock)}"
+    _run(chromium_node, "--cross-origin", mock_origin, callback)
 
 
 def _run(node: str, *args: str) -> None:

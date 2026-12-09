@@ -141,12 +141,12 @@ Unofficial `semblance-databricks` adapter covering workspace compute, jobs, arti
 - **Phase D — permissions and SQL** ✓ — `GET`/`PATCH /api/2.0/permissions/{object_type}/{object_id}`; `POST`/`GET /api/2.0/sql/statements` (fixture or allow-listed callback chunks; no Spark SQL).
 - **Auth, errors, pagination** ✓ — auth modes `disabled`, `optional` (default), and `strict`; Databricks `{error_code, message}` (not Foundry envelopes); opaque checksummed page tokens owned by the adapter (`PageTokenCodec` copy); request-id header. Do not add Databricks-shaped helpers to core in Phase 10.
 - **Testing surface** ✓ — `DatabricksMock.as_fastapi()`, pytest context/fixtures, golden HTTP contracts. The pinned `databricks-sdk==0.57.0` client-credentials flow is exercised against a loopback server in CI. No live Databricks; no network in unit/contract tests.
-- **OAuth service principal M2M** ✓ — Workspace discovery and `/oidc/v1/token` support client credentials and scope allow-lists. Strict auth accepts the issued bearer tokens. Browser login, refresh, and device flows remain follow-ups in the [Databricks plan](semblance_databricks_plan.md).
+- **Workspace OAuth** ✓ — Workspace discovery and `/oidc/v1/token` support service principal client credentials. Registered browser apps can sign in with S256 PKCE and use refresh tokens, with optional rotation. Strict auth accepts issued bearer tokens. Device flows remain a follow-up in the [Databricks plan](semblance_databricks_plan.md).
 - **Exit criterion** ✓ — HTTP client (and SDK if CI-feasible) lists fixture clusters across two pages, gets a cluster and job, gets a run, drives one virtual-clock write (create/restart cluster or submit/cancel run), lists secret keys without values, and hits get-status plus one SQL statement or permissions get — all locally.
 
 ### Later (see Databricks plan)
 
-Not Phase 10: Unity Catalog (including UC secrets), Model Serving, Spark Declarative Pipelines / DLT, Jobs 2.0 as primary, OAuth browser and device flows, Databricks adapter 1.0. Those are post–Phase 10 in the [Databricks plan](semblance_databricks_plan.md).
+Not Phase 10: Unity Catalog (including UC secrets), Model Serving, Spark Declarative Pipelines / DLT, Jobs 2.0 as primary, OAuth device flows, Databricks adapter 1.0. Those are post–Phase 10 in the [Databricks plan](semblance_databricks_plan.md).
 
 ## Phase 11 — Core Infrastructure for Multi-Package Development ✓
 

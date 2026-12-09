@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from dataclasses import dataclass, field
 from html import escape
@@ -96,6 +97,22 @@ def _cookie_name(transaction_id: str) -> str:
     return f"{_CONSENT_COOKIE_PREFIX}{transaction_id}"
 
 
+def _consent_form_sources(redirect_uri: str) -> str:
+    # Chromium applies form-action to the callback reached by the POST redirect.
+    callback = urlsplit(redirect_uri)
+    try:
+        host = (callback.hostname or "").encode("idna").decode("ascii")
+        port = callback.port
+    except ValueError:
+        return "'self'"
+    if ":" in host:  # IPv6 literals use brackets in URLs.
+        host = f"[{host}]"
+    if not re.fullmatch(r"[a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\]", host):
+        return "'self'"
+    authority = host if port is None else f"{host}:{port}"
+    return f"'self' {callback.scheme}://{authority}"
+
+
 def _authorize_openapi() -> dict[str, object]:
     return {
         "parameters": [
@@ -106,11 +123,7 @@ def _authorize_openapi() -> dict[str, object]:
                 "schema": {
                     "type": "string",
                     **({"enum": ["code"]} if name == "response_type" else {}),
-                    **(
-                        {"enum": ["S256"]}
-                        if name == "code_challenge_method"
-                        else {}
-                    ),
+                    **({"enum": ["S256"]} if name == "code_challenge_method" else {}),
                 },
             }
             for name, required in (
@@ -218,9 +231,7 @@ class OAuthTokenIssuer:
                     302: {
                         "description": "Redirect to the registered callback.",
                         "headers": {
-                            "Location": {
-                                "schema": {"type": "string", "format": "uri"}
-                            }
+                            "Location": {"schema": {"type": "string", "format": "uri"}}
                         },
                     },
                     400: {
@@ -240,9 +251,7 @@ class OAuthTokenIssuer:
                     302: {
                         "description": "Consent result sent to the callback.",
                         "headers": {
-                            "Location": {
-                                "schema": {"type": "string", "format": "uri"}
-                            }
+                            "Location": {"schema": {"type": "string", "format": "uri"}}
                         },
                     },
                     400: {
@@ -311,20 +320,21 @@ class OAuthTokenIssuer:
 
             root = request.scope.get("root_path", "").rstrip("/")
             action = escape(root + CONSENT_PATH, quote=True)
-            scope_list = "".join(
-                f"<li>{escape(scope)}</li>" for scope in authorization.scopes
-            ) or "<li>No scopes requested</li>"
+            scope_list = (
+                "".join(f"<li>{escape(scope)}</li>" for scope in authorization.scopes)
+                or "<li>No scopes requested</li>"
+            )
             html = (
-                "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
-                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                '<!doctype html><html lang="en"><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
                 "<title>OAuth consent</title><main>"
                 "<h1>Authorize this application?</h1>"
                 f"<p>Application: <code>{escape(authorization.client_id)}</code></p>"
                 f"<p>Requested permissions:</p><ul>{scope_list}</ul>"
-                f"<form method=\"post\" action=\"{action}\">"
-                f"<input type=\"hidden\" name=\"transaction\" value=\"{transaction_id}\">"
-                "<button type=\"submit\" name=\"decision\" value=\"allow\">Allow</button> "
-                "<button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button>"
+                f'<form method="post" action="{action}">'
+                f'<input type="hidden" name="transaction" value="{transaction_id}">'
+                '<button type="submit" name="decision" value="allow">Allow</button> '
+                '<button type="submit" name="decision" value="deny">Deny</button>'
                 "</form></main></html>"
             )
             response = HTMLResponse(
@@ -333,8 +343,9 @@ class OAuthTokenIssuer:
                     "Cache-Control": "no-store",
                     "Pragma": "no-cache",
                     "Content-Security-Policy": (
-                        "default-src 'none'; form-action 'self'; base-uri 'none'; "
-                        "frame-ancestors 'none'"
+                        "default-src 'none'; "
+                        f"form-action {_consent_form_sources(authorization.redirect_uri)}; "
+                        "base-uri 'none'; frame-ancestors 'none'"
                     ),
                     "X-Content-Type-Options": "nosniff",
                     "X-Frame-Options": "DENY",

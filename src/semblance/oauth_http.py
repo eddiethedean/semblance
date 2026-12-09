@@ -322,9 +322,7 @@ def create_oauth_router(
                 302: {
                     "description": "Redirect to the registered callback with a code or OAuth error.",
                     "headers": {
-                        "Location": {
-                            "schema": {"type": "string", "format": "uri"}
-                        }
+                        "Location": {"schema": {"type": "string", "format": "uri"}}
                     },
                 },
                 400: authorization_bad_request,
