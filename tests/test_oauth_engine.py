@@ -68,11 +68,149 @@ def test_rejects_invalid_oauth_policies(setting: dict[str, int | str]) -> None:
         replace(_POLICY, **setting)
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"grant_types": ()},
+        {"grant_types": ("client_credentials", "client_credentials")},
+        {"grant_types": ("password",)},
+        {"grant_types": ("refresh_token",)},
+        {"client_authentication_methods": ()},
+        {
+            "client_authentication_methods": (
+                "client_secret_basic",
+                "client_secret_basic",
+            )
+        },
+        {"client_authentication_methods": ("client_secret_jwt",)},
+    ],
+)
+def test_rejects_invalid_oauth_capability_configuration(
+    setting: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        replace(_POLICY, **setting)
+
+
 def test_rejects_duplicate_clients_and_invalid_redirects() -> None:
     with pytest.raises(ValueError, match="unique"):
         OAuthEngine((_PUBLIC, _PUBLIC), _POLICY)
     with pytest.raises(ValueError, match="absolute HTTP"):
         ClientRegistration("browser", redirect_uris=("/callback",))
+
+
+def test_client_grant_configuration_is_validated() -> None:
+    with pytest.raises(ValueError, match="redirect URI"):
+        ClientRegistration("browser", grant_types=("authorization_code",))
+    with pytest.raises(ValueError, match="confidential client"):
+        ClientRegistration("public", grant_types=("client_credentials",))
+    with pytest.raises(ValueError, match="confidential client"):
+        ClientRegistration(
+            "disabled-service",
+            "secret",
+            allow_client_credentials=False,
+            grant_types=("client_credentials",),
+        )
+    with pytest.raises(ValueError, match="require authorization-code grants"):
+        ClientRegistration(
+            "browser",
+            redirect_uris=(_REDIRECT,),
+            grant_types=("refresh_token",),
+        )
+
+
+def test_client_auth_methods_distinguish_public_and_confidential_clients() -> None:
+    engine = OAuthEngine((_PUBLIC, _SERVICE), _POLICY)
+
+    assert engine.client_authentication_methods_for(_PUBLIC.client_id) == ("none",)
+    assert engine.client_authentication_methods_for(_SERVICE.client_id) == (
+        "client_secret_basic",
+        "client_secret_post",
+    )
+    assert engine.authenticate(_PUBLIC.client_id, None, method="none")
+    assert engine.authenticate(
+        _SERVICE.client_id, "local-secret", method="client_secret_post"
+    )
+    basic_only = replace(
+        _SERVICE, client_authentication_methods=("client_secret_basic",)
+    )
+    restricted = OAuthEngine((basic_only,), _POLICY)
+    assert restricted.client_authentication_methods_for(basic_only.client_id) == (
+        "client_secret_basic",
+    )
+    with pytest.raises(OAuthError, match="invalid_client"):
+        restricted.authenticate(
+            basic_only.client_id,
+            "local-secret",
+            method="client_secret_post",
+        )
+    for client_id, secret, method in (
+        (_PUBLIC.client_id, None, "client_secret_basic"),
+        (_SERVICE.client_id, "local-secret", "none"),
+    ):
+        with pytest.raises(OAuthError, match="invalid_client"):
+            engine.authenticate(client_id, secret, method=method)
+
+
+def test_engine_enforces_issuer_and_client_grant_allow_lists() -> None:
+    policy = replace(_POLICY, grant_types=("client_credentials",))
+    service = replace(_SERVICE, grant_types=("client_credentials",))
+    engine = OAuthEngine((service, _PUBLIC), policy)
+
+    assert engine.grant_types == ("client_credentials",)
+    assert engine.grant_types_for_client(service.client_id) == ("client_credentials",)
+    assert engine.grant_types_for_client(_PUBLIC.client_id) == ()
+    with pytest.raises(OAuthError, match="unsupported_response_type"):
+        _prepare(engine)
+    service_handle = engine.authenticate(service.client_id, service.client_secret)
+    token = engine.issue_client_credentials(service_handle, _SCOPES)
+    assert engine.accepts(token.access_token)
+
+    disabled_service = replace(_SERVICE, grant_types=())
+    disabled_engine = OAuthEngine((disabled_service,), policy)
+    with pytest.raises(OAuthError, match="unauthorized_client"):
+        disabled_engine.issue_client_credentials(
+            disabled_engine.authenticate(
+                disabled_service.client_id, disabled_service.client_secret
+            ),
+            _SCOPES,
+        )
+
+
+def test_client_can_disable_refresh_without_disabling_authorization_code() -> None:
+    policy = replace(_POLICY, grant_types=("authorization_code",))
+    browser = replace(_PUBLIC, grant_types=("authorization_code",))
+    engine = OAuthEngine((browser,), policy)
+    request = _prepare(engine)
+
+    assert request.allow_refresh is False
+    tokens = _exchange(engine, engine.issue_code(request))
+    assert tokens.refresh_token is None
+
+
+def test_issuer_authentication_methods_are_enforced_by_engine() -> None:
+    policy = replace(_POLICY, client_authentication_methods=("client_secret_basic",))
+    engine = OAuthEngine((_SERVICE,), policy)
+
+    assert engine.client_authentication_methods == ("client_secret_basic",)
+    assert engine.authenticate(_SERVICE.client_id, "local-secret")
+    assert engine.authenticate(
+        _SERVICE.client_id, "local-secret", method="client_secret_basic"
+    )
+    with pytest.raises(OAuthError, match="invalid_client"):
+        engine.authenticate(
+            _SERVICE.client_id, "local-secret", method="client_secret_post"
+        )
+
+    form_only = replace(_SERVICE, client_authentication_methods=("client_secret_post",))
+    with pytest.raises(ValueError, match="supported by the issuer"):
+        OAuthEngine((form_only,), policy)
+
+    public_without_auth_method = replace(
+        _POLICY, client_authentication_methods=("client_secret_basic",)
+    )
+    with pytest.raises(ValueError, match="compatible authentication method"):
+        OAuthEngine((_PUBLIC,), public_without_auth_method)
 
 
 def test_callback_must_be_explicit_when_multiple_are_registered() -> None:

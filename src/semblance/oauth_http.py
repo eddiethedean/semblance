@@ -12,7 +12,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from semblance.oauth import OAuthEngine, OAuthError, TokenSet
+from semblance.oauth import (
+    OAuthClientAuthenticationMethod,
+    OAuthEngine,
+    OAuthError,
+    OAuthGrantType,
+    TokenSet,
+)
 
 __all__ = ["OAuthPaths", "create_client_credentials_router", "create_oauth_router"]
 
@@ -66,9 +72,15 @@ class OAuthPaths:
             raise ValueError("OAuth paths must be distinct literal HTTP paths")
 
 
-def _error_response(request: Request, exc: OAuthError, realm: str) -> JSONResponse:
+def _error_response(
+    request: Request,
+    exc: OAuthError,
+    realm: str,
+) -> JSONResponse:
     challenge_basic = (
-        exc.error == "invalid_client" and "authorization" in request.headers
+        exc.error == "invalid_client"
+        and request.headers.get("authorization", "").partition(" ")[0].lower()
+        == "basic"
     )
     headers = dict(_NO_CACHE)
     if challenge_basic:
@@ -107,10 +119,13 @@ def _client_credentials(
     form: dict[str, str],
     *,
     basic_auth_form_encoded: bool = True,
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, OAuthClientAuthenticationMethod]:
     headers = request.headers.getlist("authorization")
     if not headers:
-        return form.get("client_id", ""), form.get("client_secret")
+        method: OAuthClientAuthenticationMethod = (
+            "client_secret_post" if "client_secret" in form else "none"
+        )
+        return form.get("client_id", ""), form.get("client_secret"), method
     if len(headers) != 1 or "client_id" in form or "client_secret" in form:
         raise OAuthError("invalid_request", "Use one client authentication method.")
 
@@ -124,10 +139,11 @@ def _client_credentials(
         if not separator:
             raise ValueError("missing separator")
         if not basic_auth_form_encoded:
-            return client_id, client_secret
+            return client_id, client_secret, "client_secret_basic"
         return (
             unquote_plus(client_id, errors="strict"),
             unquote_plus(client_secret, errors="strict"),
+            "client_secret_basic",
         )
     except ValueError:
         raise OAuthError("invalid_client", "Invalid client credentials.") from None
@@ -196,23 +212,45 @@ def _form_openapi(schema: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _client_form_fields() -> dict[str, dict[str, str]]:
-    return {
-        "client_id": {
+def _client_form_fields(
+    methods: tuple[OAuthClientAuthenticationMethod, ...],
+) -> dict[str, dict[str, str]]:
+    fields: dict[str, dict[str, str]] = {}
+    if "none" in methods or "client_secret_post" in methods:
+        fields["client_id"] = {
             "type": "string",
-            "description": "Client ID when credentials are sent in the form.",
-        },
-        "client_secret": {
+            "description": "Client ID for form authentication or the none method.",
+        }
+    if "client_secret_post" in methods:
+        fields["client_secret"] = {
             "type": "string",
             "format": "password",
             "description": "Secret for confidential clients using form authentication.",
-        },
-    }
+        }
+    return fields
 
 
-def _token_openapi(grants: tuple[str, ...]) -> dict[str, object]:
+def _authentication_description(
+    methods: tuple[OAuthClientAuthenticationMethod, ...],
+) -> str:
+    labels = []
+    if "client_secret_basic" in methods:
+        labels.append("HTTP Basic")
+    if "client_secret_post" in methods:
+        labels.append("form credentials")
+    if "none" in methods:
+        labels.append("a client ID without a secret")
+    if len(labels) == 1:
+        return f"Authenticate using {labels[0]}."
+    return f"Authenticate using {', '.join(labels[:-1])}, or {labels[-1]}."
+
+
+def _token_openapi(
+    grants: tuple[OAuthGrantType, ...],
+    authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
+) -> dict[str, object]:
     properties = {
-        **_client_form_fields(),
+        **_client_form_fields(authentication_methods),
         "grant_type": {"type": "string"},
         "scope": {"type": "string"},
     }
@@ -319,7 +357,7 @@ def create_oauth_router(
                 return redirect
             return _error_response(request, exc, realm)
 
-    if include_authorize:
+    if include_authorize and "authorization_code" in engine.grant_types:
         router.add_api_route(
             paths.authorize,
             authorize,
@@ -343,7 +381,8 @@ def create_oauth_router(
         engine,
         paths.token,
         realm,
-        tuple(_GRANT_FIELDS),
+        engine.grant_types,
+        engine.client_authentication_methods,
         basic_auth_form_encoded=basic_auth_form_encoded,
     )
 
@@ -353,6 +392,7 @@ def create_oauth_router(
             engine,
             paths.revoke,
             realm,
+            engine.client_authentication_methods,
             basic_auth_form_encoded=basic_auth_form_encoded,
         )
 
@@ -364,8 +404,17 @@ def create_client_credentials_router(
 ) -> APIRouter:
     """Expose only the client credentials grant at a token endpoint."""
     _validate_realm(realm)
+    if "client_credentials" not in engine.grant_types:
+        raise ValueError("OAuth issuer does not support the client-credentials grant")
     router = APIRouter()
-    _add_token_route(router, engine, path, realm, ("client_credentials",))
+    _add_token_route(
+        router,
+        engine,
+        path,
+        realm,
+        ("client_credentials",),
+        engine.client_authentication_methods,
+    )
     return router
 
 
@@ -374,6 +423,7 @@ def _add_revoke_route(
     engine: OAuthEngine,
     path: str,
     realm: str,
+    authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
     *,
     basic_auth_form_encoded: bool = True,
 ) -> None:
@@ -385,23 +435,24 @@ def _add_revoke_route(
             {
                 "type": "object",
                 "properties": {
-                    **_client_form_fields(),
+                    **_client_form_fields(authentication_methods),
                     "token": {"type": "string"},
                     "token_type_hint": {"type": "string"},
                 },
                 "required": ["token"],
             }
         ),
-        description="Revoke a token. Authenticate using the form or HTTP Basic.",
+        description=(
+            "Revoke a token. " + _authentication_description(authentication_methods)
+        ),
     )
     async def revoke(request: Request) -> Response:
         try:
             form = await _read_form(request)
-            client = engine.authenticate(
-                *_client_credentials(
-                    request, form, basic_auth_form_encoded=basic_auth_form_encoded
-                )
+            client_id, client_secret, method = _client_credentials(
+                request, form, basic_auth_form_encoded=basic_auth_form_encoded
             )
+            client = engine.authenticate(client_id, client_secret, method=method)
             engine.revoke(client, form.get("token", ""))
         except OAuthError as exc:
             return _error_response(request, exc, realm)
@@ -413,7 +464,8 @@ def _add_token_route(
     engine: OAuthEngine,
     path: str,
     realm: str,
-    grants: tuple[str, ...],
+    grants: tuple[OAuthGrantType, ...],
+    authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
     *,
     basic_auth_form_encoded: bool = True,
 ) -> None:
@@ -421,8 +473,8 @@ def _add_token_route(
         path,
         response_model=_OAuthTokenResponse,
         responses=_GRANT_ERRORS,
-        openapi_extra=_token_openapi(grants),
-        description="Authenticate using the form or HTTP Basic.",
+        openapi_extra=_token_openapi(grants, authentication_methods),
+        description=_authentication_description(authentication_methods),
     )
     async def issue_token(request: Request) -> JSONResponse:
         try:
@@ -435,11 +487,10 @@ def _add_token_route(
                     "unsupported_grant_type", "The requested grant is unsupported."
                 )
 
-            client = engine.authenticate(
-                *_client_credentials(
-                    request, form, basic_auth_form_encoded=basic_auth_form_encoded
-                )
+            client_id, client_secret, method = _client_credentials(
+                request, form, basic_auth_form_encoded=basic_auth_form_encoded
             )
+            client = engine.authenticate(client_id, client_secret, method=method)
             scope = form.get("scope", "")
             requested = tuple(scope.split())
             if grant_type == "authorization_code":
