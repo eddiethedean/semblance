@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthError, OAuthPolicy
 from semblance.oauth_http import (
     OAuthConsentRequest,
+    OAuthConsentStore,
     OAuthPaths,
     create_oauth_router,
 )
@@ -91,6 +92,7 @@ class OAuthTokenIssuer:
         self._engine = OAuthEngine(registrations, policy, clock=lambda: monotonic())
         self._auto_approve = auto_approve
         self._consent_mode = consent_mode
+        self._consent_store = OAuthConsentStore()
 
     def handles(self, request: Request) -> bool:
         """Whether an enabled Multipass route handles its own authentication."""
@@ -98,9 +100,10 @@ class OAuthTokenIssuer:
         path = request.scope["path"]
         if request.method == "GET":
             return path in (_PATHS.authorize, root + _PATHS.authorize)
-        consent_route = (
-            self._auto_approve and self._consent_mode == "interactive"
-        ) and path in (CONSENT_PATH, root + CONSENT_PATH)
+        consent_route = self._consent_mode == "interactive" and path in (
+            CONSENT_PATH,
+            root + CONSENT_PATH,
+        )
         return request.method == "POST" and (
             path
             in (
@@ -121,6 +124,7 @@ class OAuthTokenIssuer:
             self._engine,
             paths=_PATHS,
             consent_path=CONSENT_PATH,
+            consent_store=self._consent_store,
             auto_approve=self._auto_approve,
             realm="semblance-foundry",
             authorization_error=_authorization_error,

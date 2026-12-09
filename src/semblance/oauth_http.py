@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Any, Generic, Literal, TypeVar
 from urllib.parse import (
     parse_qsl,
+    quote,
     unquote_plus,
     urlencode,
     urlsplit,
@@ -38,6 +39,7 @@ from semblance.oauth import (
 __all__ = [
     "OAuthDiscoveryConfig",
     "OAuthConsentRequest",
+    "OAuthConsentStore",
     "OAuthPaths",
     "OAuthResponseFormatter",
     "create_client_credentials_router",
@@ -108,6 +110,14 @@ class _ConsentTransaction:
     state: str | None
     expires_at: float
     cookie_digest: str = field(repr=False)
+
+
+@dataclass
+class OAuthConsentStore:
+    """Pending browser consent shared by routers for one OAuth issuer."""
+
+    _transactions: dict[str, _ConsentTransaction] = field(default_factory=dict)
+    _lock: Lock = field(default_factory=Lock)
 
 
 @dataclass(frozen=True)
@@ -751,6 +761,7 @@ def create_oauth_router(
     include_authorize: bool = True,
     consent_page: Callable[[OAuthConsentRequest], Response] | None = None,
     consent_path: str = "/oauth/consent",
+    consent_store: OAuthConsentStore | None = None,
     basic_auth_form_encoded: bool = True,
     discovery: OAuthDiscoveryConfig | None = None,
     token_response_formatter: OAuthResponseFormatter[TokenSet] | None = None,
@@ -774,8 +785,7 @@ def create_oauth_router(
     token_formatter = token_response_formatter or _DEFAULT_TOKEN_FORMATTER
     error_formatter = error_response_formatter or _DEFAULT_ERROR_FORMATTER
     interactive_consent = (
-        auto_approve
-        and consent_page is not None
+        consent_page is not None
         and include_authorize
         and "authorization_code" in engine.grant_types
     )
@@ -800,9 +810,10 @@ def create_oauth_router(
                     error_formatter.schema,
                 )
             )
+    else:
+        authorization_bad_request["content"] = {"text/html": {}}
 
-    consents: dict[str, _ConsentTransaction] = {}
-    consent_lock = Lock()
+    store = consent_store or OAuthConsentStore()
 
     async def authorize(request: Request) -> Response:
         try:
@@ -834,24 +845,27 @@ def create_oauth_router(
                     expires_at=now + _CONSENT_TTL,
                     cookie_digest=sha256(browser_secret.encode()).hexdigest(),
                 )
-                with consent_lock:
+                with store._lock:
                     expired = [
                         key
-                        for key, value in consents.items()
+                        for key, value in store._transactions.items()
                         if value.expires_at <= now
                     ]
                     for key in expired:
-                        del consents[key]
-                    if len(consents) >= _MAX_PENDING_CONSENTS:
+                        del store._transactions[key]
+                    if len(store._transactions) >= _MAX_PENDING_CONSENTS:
                         raise OAuthError(
                             "temporarily_unavailable",
                             "Too many consent requests are pending.",
                         )
-                    consents[transaction_id] = transaction
+                    store._transactions[transaction_id] = transaction
 
                 route_prefix = _route_prefix(request, paths.authorize)
                 root_path = request.scope.get("root_path", "").rstrip("/")
-                action_url = f"{root_path}{route_prefix}{consent_path}"
+                browser_path = quote(
+                    f"{root_path}{route_prefix}{consent_path}", safe="/"
+                )
+                action_url = browser_path
                 try:
                     response = consent_page(
                         OAuthConsentRequest(
@@ -862,8 +876,8 @@ def create_oauth_router(
                         )
                     )
                 except Exception:
-                    with consent_lock:
-                        consents.pop(transaction_id, None)
+                    with store._lock:
+                        store._transactions.pop(transaction_id, None)
                     raise
                 response.headers.setdefault("Cache-Control", "no-store")
                 response.headers.setdefault("Pragma", "no-cache")
@@ -874,12 +888,11 @@ def create_oauth_router(
                 )
                 response.headers.setdefault("X-Content-Type-Options", "nosniff")
                 response.headers.setdefault("X-Frame-Options", "DENY")
-                cookie_path = f"{root_path}{route_prefix}{consent_path}"
                 response.set_cookie(
                     key=_consent_cookie_name(transaction_id),
                     value=browser_secret,
                     max_age=_CONSENT_TTL,
-                    path=cookie_path,
+                    path=browser_path,
                     secure=request.url.scheme == "https",
                     httponly=True,
                     samesite="lax",
@@ -959,15 +972,15 @@ def create_oauth_router(
                 browser_secret = request.cookies.get(
                     _consent_cookie_name(transaction_id)
                 )
-                with consent_lock:
-                    transaction = consents.get(transaction_id)
+                with store._lock:
+                    transaction = store._transactions.get(transaction_id)
                     if transaction is None:
                         raise OAuthError(
                             "invalid_request",
                             "Consent request is expired or has already been used.",
                         )
                     if transaction.expires_at <= now:
-                        del consents[transaction_id]
+                        del store._transactions[transaction_id]
                         raise OAuthError(
                             "invalid_request", "Consent request has expired."
                         )
@@ -979,7 +992,7 @@ def create_oauth_router(
                             "invalid_request",
                             "Consent must be submitted by the initiating browser.",
                         )
-                    del consents[transaction_id]
+                    del store._transactions[transaction_id]
 
                 if decision == "allow":
                     code = engine.issue_code(transaction.authorization)
@@ -1005,9 +1018,12 @@ def create_oauth_router(
                     response = _consent_completion(callback_url)
                 root_path = request.scope.get("root_path", "").rstrip("/")
                 route_prefix = _route_prefix(request, consent_path)
+                browser_path = quote(
+                    f"{root_path}{route_prefix}{consent_path}", safe="/"
+                )
                 response.delete_cookie(
                     key=_consent_cookie_name(transaction_id),
-                    path=f"{root_path}{route_prefix}{consent_path}",
+                    path=browser_path,
                     secure=request.url.scheme == "https",
                     httponly=True,
                     samesite="lax",
@@ -1029,7 +1045,10 @@ def create_oauth_router(
                     "Location": {"schema": {"type": "string", "format": "uri"}}
                 },
             },
-            400: {"description": "Consent request is invalid or expired."},
+            400: {
+                **authorization_bad_request,
+                "description": "Consent request is invalid or expired.",
+            },
         }
         router.add_api_route(
             consent_path,

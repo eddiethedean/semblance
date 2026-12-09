@@ -274,6 +274,50 @@ def test_interactive_consent_path_must_be_distinct_literal(
         )
 
 
+def test_interactive_consent_encodes_browser_path_for_form_and_cookie() -> None:
+    callback = "http://testserver/callback"
+    browser = ClientRegistration("browser", redirect_uris=(callback,))
+    prompt: list[OAuthConsentRequest] = []
+
+    def render_consent(value: OAuthConsentRequest) -> HTMLResponse:
+        prompt.append(value)
+        return HTMLResponse("consent")
+
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            OAuthEngine((browser,), _POLICY),
+            paths=_PATHS,
+            consent_path="/auth/consenté",
+            consent_page=render_consent,
+        )
+    )
+    with TestClient(app) as client:
+        page = client.get(
+            _PATHS.authorize,
+            params={**_AUTHORIZE, "redirect_uri": callback},
+        )
+        assert prompt[0].action_url == "/auth/consent%C3%A9"
+        assert "Path=/auth/consent%C3%A9" in page.headers["set-cookie"]
+        result = client.post(
+            "/auth/consent%C3%A9",
+            data={"transaction": prompt[0].transaction_id, "decision": "allow"},
+            follow_redirects=False,
+        )
+
+    assert result.status_code == 302
+    assert parse_qs(urlsplit(result.headers["location"]).query).get("code")
+
+
+@pytest.mark.parametrize(
+    "redirect_uri",
+    ["http://localhost:invalid/callback", "http://localhost:65536/callback"],
+)
+def test_oauth_client_rejects_invalid_redirect_uri_ports(redirect_uri: str) -> None:
+    with pytest.raises(ValueError, match="invalid port"):
+        ClientRegistration("browser", redirect_uris=(redirect_uri,))
+
+
 def test_oauth_routes_are_opt_in() -> None:
     app = SemblanceAPI().as_fastapi()
     with make_test_client(app) as client:
