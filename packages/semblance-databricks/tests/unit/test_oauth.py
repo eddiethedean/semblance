@@ -497,45 +497,52 @@ def test_nonrotating_refresh_keeps_its_original_expiry(
     assert still_active.status_code == 200
 
 
-def test_rotating_refresh_tokens_and_absolute_session_expiry(
+def test_rotating_refresh_tokens_expire_at_the_absolute_session_cutoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     elapsed = 0.0
     monkeypatch.setattr(oauth, "monotonic", lambda: elapsed)
     client = _user_client(rotate=True, absolute_ttl=600)
-    verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
-    import base64
-    import hashlib
+    issued = _issue_user_token(client, "all-apis offline_access")
+    refresh_token = str(issued["refresh_token"])
 
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-    challenge = challenge.rstrip(b"=").decode()
-    response = client.get(
-        "/oidc/v1/authorize",
-        params={
-            "response_type": "code",
-            "client_id": "user-app",
-            "redirect_uri": "http://localhost:8020/callback",
-            "scope": "all-apis offline_access",
-            "state": "state",
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-        },
-        follow_redirects=False,
-    )
-    from urllib.parse import parse_qs, urlsplit
+    # Keep rotating just before each idle deadline until the absolute cap is
+    # the deadline that expires the newest refresh token.
+    for elapsed in (250, 549, 599):
+        refreshed = client.post(
+            _TOKEN_PATH,
+            data={
+                "grant_type": "refresh_token",
+                "client_id": "user-app",
+                "refresh_token": refresh_token,
+            },
+        )
+        assert refreshed.status_code == 200
+        successor = refreshed.json()["refresh_token"]
+        assert successor != refresh_token
+        refresh_token = successor
 
-    code = parse_qs(urlsplit(response.headers["location"]).query)["code"][0]
-    issued = client.post(
+    elapsed = 600
+    expired = client.post(
         _TOKEN_PATH,
         data={
-            "grant_type": "authorization_code",
+            "grant_type": "refresh_token",
             "client_id": "user-app",
-            "code": code,
-            "code_verifier": verifier,
-            "redirect_uri": "http://localhost:8020/callback",
+            "refresh_token": refresh_token,
         },
-    ).json()
-    original_refresh = issued["refresh_token"]
+    )
+    assert expired.status_code == 400
+    assert expired.json()["error"] == "invalid_grant"
+
+
+def test_late_refresh_token_replay_revokes_the_active_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    elapsed = 0.0
+    monkeypatch.setattr(oauth, "monotonic", lambda: elapsed)
+    client = _user_client(rotate=True, absolute_ttl=600)
+    issued = _issue_user_token(client, "all-apis offline_access")
+    original_refresh = str(issued["refresh_token"])
 
     elapsed = 250
     first = client.post(
@@ -547,9 +554,13 @@ def test_rotating_refresh_tokens_and_absolute_session_expiry(
         },
     )
     assert first.status_code == 200
-    rotated_refresh = first.json()["refresh_token"]
-    assert rotated_refresh != original_refresh
+    active = first.json()
+    active_workspace_request = client.get(
+        _CLUSTERS_PATH,
+        headers={"Authorization": f"Bearer {active['access_token']}"},
+    )
 
+    elapsed = 300
     replay = client.post(
         _TOKEN_PATH,
         data={
@@ -558,20 +569,25 @@ def test_rotating_refresh_tokens_and_absolute_session_expiry(
             "refresh_token": original_refresh,
         },
     )
-    assert replay.status_code == 400
-    assert replay.json()["error"] == "invalid_grant"
-
-    elapsed = 600
-    expired = client.post(
+    revoked = client.post(
         _TOKEN_PATH,
         data={
             "grant_type": "refresh_token",
             "client_id": "user-app",
-            "refresh_token": rotated_refresh,
+            "refresh_token": active["refresh_token"],
         },
     )
-    assert expired.status_code == 400
-    assert expired.json()["error"] == "invalid_grant"
+    workspace_request = client.get(
+        _CLUSTERS_PATH,
+        headers={"Authorization": f"Bearer {active['access_token']}"},
+    )
+
+    assert replay.status_code == 400
+    assert replay.json()["error"] == "invalid_grant"
+    assert active_workspace_request.status_code == 200
+    assert revoked.status_code == 400
+    assert revoked.json()["error"] == "invalid_grant"
+    assert workspace_request.status_code == 401
 
 
 def test_authorization_rejects_unregistered_redirect_and_non_s256_pkce() -> None:

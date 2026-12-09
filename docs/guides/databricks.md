@@ -12,7 +12,7 @@ pip install "semblance-databricks[test]"
 
 For CLI-only use, install `semblance-databricks` without the `[test]` extra.
 
-Requires Python 3.11+ and `semblance` 0.10.x. Python 3.10 users can use Databricks 0.1.x with `semblance<0.10`. Verified against public workspace REST documentation dated **2026-08-19**.
+Requires Python 3.11+ and `semblance` 0.11.x. Python 3.10 users can use Databricks 0.1.x with `semblance<0.10`. Verified against public workspace REST documentation dated **2026-08-19**.
 
 ## Quick start
 
@@ -54,6 +54,51 @@ to enable workspace-level client credentials at the Databricks-compatible
 `/oidc/.well-known/oauth-authorization-server`. The mock supports the
 `all-apis` scope with an access token lifetime of one hour by default. The SDK
 uses client credentials to obtain a new token after expiry.
+
+### Browser OAuth and refresh
+
+Register a browser app with its exact callback URI. Public clients omit the
+secret; confidential browser clients may include one. Authorization uses the
+authorization-code grant with S256 PKCE. The simulator auto-approves valid
+requests and returns the code to the registered callback; it does not model a
+Databricks sign-in page, a user identity, or per-user permissions.
+
+```python
+from semblance_databricks import DatabricksMockConfig, OAuthClientCredentials
+
+config = DatabricksMockConfig(
+    auth="strict",
+    oauth_clients=(
+        OAuthClientCredentials(
+            client_id="local-browser-app",
+            redirect_uris=("http://localhost:8020/callback",),
+        ),
+    ),
+    oauth_refresh_token_rotation=True,
+    oauth_absolute_session_ttl=2_592_000,
+)
+```
+
+Request `all-apis offline_access` for workspace API access plus a refresh
+token. `offline_access` alone can issue refresh-capable credentials, but does
+not authorize workspace routes; `all-apis` is required by strict workspace
+authentication. The callback in the authorization request must exactly match
+the registered URI, and the client must use S256 PKCE.
+
+Access tokens last one hour and refresh tokens last seven days by default. With
+the default `oauth_refresh_token_rotation=False`, a refresh token is reusable
+until its original seven-day deadline; using it does not move that deadline.
+Set `oauth_refresh_token_rotation=True` to issue a replacement refresh token
+on refresh and invalidate the previous token after the retry grace period. Each
+replacement gets a new idle lifetime. An optional
+`oauth_absolute_session_ttl` caps the full refresh-token chain from the
+original authorization time, even as rotation renews the idle lifetime. It is
+specified in seconds, must be at least the configured refresh-token lifetime,
+and is available only with rotation enabled.
+
+See Databricks' [OAuth U2M guide](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-u2m)
+and [custom OAuth app integration policy](https://docs.databricks.com/api/o-auth/v1/create-custom-o-auth-app-integration)
+for the upstream client flow and token-policy fields represented here.
 
 ## What 0.1.0 covers
 
