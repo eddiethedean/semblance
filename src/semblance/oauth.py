@@ -249,7 +249,7 @@ class OAuthEngine:
         if client is None or not client.redirect_uris:
             raise OAuthError("unauthorized_client", "Unknown or unauthorized client.")
         if redirect_uri is None:
-            if len(client.redirect_uris) != 1:
+            if len(set(client.redirect_uris)) != 1:
                 raise OAuthError(
                     "invalid_request",
                     "The redirect URI is required when multiple callbacks are registered.",

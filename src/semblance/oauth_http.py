@@ -118,7 +118,8 @@ def _client_credentials(
     if len(parts) != 2 or parts[0].lower() != "basic":
         raise OAuthError("invalid_client", "Invalid client credentials.")
     try:
-        decoded = base64.b64decode(parts[1], validate=True).decode("utf-8")
+        encoding = "utf-8" if basic_auth_form_encoded else "latin-1"
+        decoded = base64.b64decode(parts[1], validate=True).decode(encoding)
         client_id, separator, client_secret = decoded.partition(":")
         if not separator:
             raise ValueError("missing separator")
@@ -277,6 +278,8 @@ def create_oauth_router(
 
     This router simulates consent. An application can override the presentation
     of authorization errors while using the normal OAuth JSON token endpoints.
+    Set ``basic_auth_form_encoded=False`` for clients that send raw Latin-1
+    credentials in HTTP Basic headers. This does not affect form authentication.
     """
     _validate_realm(realm)
     router = APIRouter()

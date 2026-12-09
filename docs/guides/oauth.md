@@ -47,6 +47,9 @@ token on refresh. Set `refresh_absolute_ttl` with rotation enabled to cap the
 session lifetime even when individual refreshes extend its idle lifetime.
 Serve the browser app and mock from the same origin or configure CORS.
 
+Pass `redirect_uri` on the authorize request when the client has more than one
+distinct registered callback. A client with one distinct callback can omit it.
+
 Authorization errors return `error`, `error_description`, and any supplied
 `state` to the verified callback. Unverified callbacks receive an error
 response at the authorize endpoint. The OpenAPI document describes the

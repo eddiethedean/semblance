@@ -62,6 +62,7 @@ class DatabricksMockConfig:
     oauth_refresh_token_ttl: int = field(default=604_800, kw_only=True)
     oauth_refresh_token_rotation: bool = field(default=False, kw_only=True)
     oauth_absolute_session_ttl: int | None = field(default=None, kw_only=True)
+    oauth_basic_auth_form_encoded: bool = field(default=False, kw_only=True)
     error_rate: float = 0.0
     error_codes: list[int] | None = None
     latency_ms: float = 0.0
@@ -104,6 +105,8 @@ class DatabricksMockConfig:
             )
         if type(self.oauth_refresh_token_rotation) is not bool:
             raise ValueError("oauth_refresh_token_rotation must be a boolean")
+        if type(self.oauth_basic_auth_form_encoded) is not bool:
+            raise ValueError("oauth_basic_auth_form_encoded must be a boolean")
         if self.oauth_absolute_session_ttl is not None and (
             type(self.oauth_absolute_session_ttl) is not int
             or self.oauth_absolute_session_ttl < self.oauth_refresh_token_ttl
