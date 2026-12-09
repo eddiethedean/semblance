@@ -74,6 +74,7 @@ def test_rejects_invalid_oauth_policies(setting: dict[str, int | str]) -> None:
         {"grant_types": ()},
         {"grant_types": ("client_credentials", "client_credentials")},
         {"grant_types": ("password",)},
+        {"grant_types": ("refresh_token",)},
         {"client_authentication_methods": ()},
         {
             "client_authentication_methods": (
@@ -109,6 +110,12 @@ def test_client_grant_configuration_is_validated() -> None:
             "secret",
             allow_client_credentials=False,
             grant_types=("client_credentials",),
+        )
+    with pytest.raises(ValueError, match="require authorization-code grants"):
+        ClientRegistration(
+            "browser",
+            redirect_uris=(_REDIRECT,),
+            grant_types=("refresh_token",),
         )
 
 

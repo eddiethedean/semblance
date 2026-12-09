@@ -76,13 +76,11 @@ def _error_response(
     request: Request,
     exc: OAuthError,
     realm: str,
-    *,
-    basic_auth_supported: bool = False,
 ) -> JSONResponse:
     challenge_basic = (
         exc.error == "invalid_client"
-        and "authorization" in request.headers
-        and basic_auth_supported
+        and request.headers.get("authorization", "").partition(" ")[0].lower()
+        == "basic"
     )
     headers = dict(_NO_CACHE)
     if challenge_basic:
@@ -457,12 +455,7 @@ def _add_revoke_route(
             client = engine.authenticate(client_id, client_secret, method=method)
             engine.revoke(client, form.get("token", ""))
         except OAuthError as exc:
-            return _error_response(
-                request,
-                exc,
-                realm,
-                basic_auth_supported=("client_secret_basic" in authentication_methods),
-            )
+            return _error_response(request, exc, realm)
         return Response(status_code=200, headers=_NO_CACHE)
 
 
@@ -518,9 +511,4 @@ def _add_token_route(
             tokens = engine.issue_client_credentials(client, requested)
             return _token_response(tokens, include_empty_scope=bool(requested))
         except OAuthError as exc:
-            return _error_response(
-                request,
-                exc,
-                realm,
-                basic_auth_supported=("client_secret_basic" in authentication_methods),
-            )
+            return _error_response(request, exc, realm)

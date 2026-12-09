@@ -424,9 +424,9 @@ def test_issuer_can_allow_form_authentication_without_basic() -> None:
         )
 
     assert form.status_code == 200
-    assert basic.status_code == 400
+    assert basic.status_code == 401
     assert basic.json()["error"] == "invalid_client"
-    assert "www-authenticate" not in basic.headers
+    assert basic.headers["www-authenticate"] == 'Basic realm="semblance"'
 
 
 def test_public_client_can_opt_into_the_none_authentication_method() -> None:

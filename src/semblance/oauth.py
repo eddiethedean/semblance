@@ -34,12 +34,12 @@ OAuthClientAuthenticationMethod = Literal[
     "none", "client_secret_basic", "client_secret_post"
 ]
 
-_OAUTH_GRANT_TYPES = (
+_OAUTH_GRANT_TYPES: tuple[OAuthGrantType, ...] = (
     "client_credentials",
     "authorization_code",
     "refresh_token",
 )
-_OAUTH_CLIENT_AUTHENTICATION_METHODS = (
+_OAUTH_CLIENT_AUTHENTICATION_METHODS: tuple[OAuthClientAuthenticationMethod, ...] = (
     "client_secret_basic",
     "client_secret_post",
     "none",
@@ -108,6 +108,13 @@ class OAuthPolicy:
             supported=_OAUTH_GRANT_TYPES,
             allow_empty=False,
         )
+        if (
+            "refresh_token" in self.grant_types
+            and "authorization_code" not in self.grant_types
+        ):
+            raise ValueError(
+                "OAuth refresh-token grants require authorization-code grants"
+            )
         _validate_options(
             self.client_authentication_methods,
             name="OAuth client authentication methods",
@@ -162,6 +169,13 @@ class ClientRegistration:
             ):
                 raise ValueError(
                     "OAuth client-credentials grant requires a confidential client enabled for the grant"
+                )
+            if (
+                "refresh_token" in self.grant_types
+                and "authorization_code" not in self.grant_types
+            ):
+                raise ValueError(
+                    "OAuth client refresh-token grants require authorization-code grants"
                 )
         if self.client_authentication_methods is not None:
             _validate_options(
