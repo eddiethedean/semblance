@@ -1,5 +1,7 @@
 """Contract coverage for Databricks workspace OAuth endpoints."""
 
+from urllib.parse import quote_plus
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -21,12 +23,14 @@ def _client(
     ttl: int = 3600,
     client_id: str = "service-principal",
     client_secret: str = "service-secret",
+    basic_auth_form_encoded: bool = False,
 ) -> TestClient:
     mock = DatabricksMock(
         DatabricksMockConfig(
             auth="strict",
             oauth_clients=(OAuthClientCredentials(client_id, client_secret),),
             oauth_access_token_ttl=ttl,
+            oauth_basic_auth_form_encoded=basic_auth_form_encoded,
         )
     ).load_bundled_fixture()
     return TestClient(mock.as_fastapi(), root_path=root_path)
@@ -215,14 +219,22 @@ def test_client_credentials_basic_issues_strict_workspace_token() -> None:
     )
 
 
-def test_basic_auth_preserves_literal_plus_in_client_credentials() -> None:
+@pytest.mark.parametrize("form_encoded", [False, True], ids=["raw", "form-encoded"])
+def test_basic_auth_preserves_client_credentials(form_encoded: bool) -> None:
     client_id = "service+principal"
-    client_secret = "service+secret"
-    client = _client(client_id=client_id, client_secret=client_secret)
+    client_secret = "service+secret%2B"
+    client = _client(
+        client_id=client_id,
+        client_secret=client_secret,
+        basic_auth_form_encoded=form_encoded,
+    )
+    auth = (client_id, client_secret)
+    if form_encoded:
+        auth = (quote_plus(client_id), quote_plus(client_secret))
 
     basic = client.post(
         _TOKEN_PATH,
-        auth=(client_id, client_secret),
+        auth=auth,
         data={"grant_type": "client_credentials"},
     )
     form = client.post(

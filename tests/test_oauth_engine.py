@@ -94,6 +94,19 @@ def test_callback_must_be_explicit_when_multiple_are_registered() -> None:
         engine.authorization_redirect(client_id="browser", redirect_uri=None)
 
 
+@pytest.mark.parametrize("redirect_uris", [(_REDIRECT,), (_REDIRECT, _REDIRECT)])
+def test_omitted_callback_uses_the_only_distinct_registered_uri(
+    redirect_uris: tuple[str, ...],
+) -> None:
+    client = replace(_PUBLIC, redirect_uris=redirect_uris)
+    engine = OAuthEngine((client,), _POLICY)
+
+    assert (
+        engine.authorization_redirect(client_id=client.client_id, redirect_uri=None)
+        == _REDIRECT
+    )
+
+
 def test_client_credentials_can_be_disabled_for_confidential_browser_client() -> None:
     browser = ClientRegistration(
         "confidential-browser",

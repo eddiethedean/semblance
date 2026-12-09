@@ -71,6 +71,12 @@ public or confidential clients with registered `redirect_uris` can use browser
 authorization with PKCE and `offline_access` refresh tokens. Strict auth accepts
 active access tokens until they expire.
 
+HTTP Basic uses raw Latin-1 credentials by default, matching the pinned Python
+SDK. If your OAuth client form-encodes credentials inside the Basic header, set
+`oauth_basic_auth_form_encoded=True` on `DatabricksMockConfig` to use that
+encoding for the mock. Clients can also send credentials in the token request's
+form body in either mode.
+
 ```python
 from semblance_databricks import (
     DatabricksMock,

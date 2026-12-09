@@ -56,6 +56,7 @@ class DatabricksMock:
                 self.config.oauth_refresh_token_ttl,
                 self.config.oauth_refresh_token_rotation,
                 self.config.oauth_absolute_session_ttl,
+                basic_auth_form_encoded=self.config.oauth_basic_auth_form_encoded,
             )
             if self.config.oauth_clients
             else None
