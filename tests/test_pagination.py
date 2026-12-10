@@ -206,3 +206,21 @@ def test_dynamic_list_count_over_budget_returns_422():
 
     assert response.status_code == 422
     assert "maximum is 3" in response.json()["detail"]
+
+
+def test_openapi_documents_generation_budget_422_response_shapes():
+    api = SemblanceAPI(max_generation_attempts=3)
+    api.get("/users", input=UserListQuery, output=PaginatedResponse[User])(lambda: None)
+
+    schema = api.as_fastapi().openapi()
+    response = schema["paths"]["/users"]["get"]["responses"]["422"]
+    response_schema = response["content"]["application/json"]["schema"]
+    if "$ref" in response_schema:
+        component_name = response_schema["$ref"].rsplit("/", 1)[-1]
+        response_schema = schema["components"]["schemas"][component_name]
+
+    detail_schema = response_schema["properties"]["detail"]
+    detail_variants = detail_schema.get("anyOf", [detail_schema])
+
+    assert response["description"] == "List generation limit exceeded"
+    assert {variant["type"] for variant in detail_variants} == {"array", "string"}

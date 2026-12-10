@@ -9,6 +9,7 @@ generates responses from schemas and link metadata.
 
 import asyncio
 import hmac
+import inspect
 import random
 import re
 from collections.abc import Callable, Sequence
@@ -27,7 +28,12 @@ from semblance.factory import (
     validate_response,
 )
 from semblance.oauth import OAuthEngine
-from semblance.pagination import PageTable, is_page_slice_output
+from semblance.pagination import (
+    DEFAULT_MAX_GENERATION_ATTEMPTS,
+    PageTable,
+    PaginatedResponse,
+    is_page_slice_output,
+)
 from semblance.rate_limit import RateLimiter
 from semblance.resolver import get_output_model_for_type
 from semblance.state import StatefulStore
@@ -63,6 +69,12 @@ def _validation_error_detail(exc: ValidationError) -> list[dict[str, Any]]:
         list[dict[str, Any]],
         jsonable_encoder(exc.errors(), custom_encoder={Exception: str}),
     )
+
+
+class _UnprocessableEntityResponse(BaseModel):
+    """List generation and request-validation error response shapes."""
+
+    detail: str | list[dict[str, Any]]
 
 
 class EndpointSpec:
@@ -212,7 +224,17 @@ class SemblanceAPI:
     ) -> Self:
         """Build a SemblanceAPI with defaults from config. Keyword args override config."""
         cfg = load_config(config_path)
-        return cls(
+        max_generation_attempts_was_overridden = "max_generation_attempts" in kwargs
+        max_generation_attempts = kwargs.pop(
+            "max_generation_attempts", cfg.max_generation_attempts
+        )
+        parameters = inspect.signature(cls).parameters.values()
+        accepts_max_generation_attempts = any(
+            parameter.name == "max_generation_attempts"
+            or parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters
+        )
+        constructor_kwargs: dict[str, Any] = dict(
             seed=kwargs.pop("seed", cfg.seed),
             stateful=kwargs.pop("stateful", cfg.stateful),
             validate_responses=kwargs.pop("validate_responses", cfg.validate_responses),
@@ -223,11 +245,14 @@ class SemblanceAPI:
                 "verbose_errors", getattr(cfg, "verbose_errors", False)
             ),
             list_count=kwargs.pop("list_count", cfg.list_count),
-            max_generation_attempts=kwargs.pop(
-                "max_generation_attempts", cfg.max_generation_attempts
-            ),
-            **kwargs,
         )
+        if (
+            accepts_max_generation_attempts
+            or max_generation_attempts_was_overridden
+            or max_generation_attempts != DEFAULT_MAX_GENERATION_ATTEMPTS
+        ):
+            constructor_kwargs["max_generation_attempts"] = max_generation_attempts
+        return cls(**constructor_kwargs, **kwargs)
 
     def get_endpoint_specs(self) -> list[EndpointSpec]:
         """Return a copy of the registered endpoint specs (for plugins/tooling)."""
@@ -585,7 +610,7 @@ class SemblanceAPI:
                 raise ValueError("Link validation failed:\n" + "\n".join(link_errors))
         app = FastAPI()
         for mw_class, mw_kwargs in reversed(self._middleware):
-            app.add_middleware(mw_class, **mw_kwargs)
+            app.add_middleware(cast(Any, mw_class), **mw_kwargs)
         seen: set[tuple[str, str]] = set()
         for spec in self._specs:
             if spec.page_table is None:
@@ -852,9 +877,9 @@ class SemblanceAPI:
         except ListGenerationLimitError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    def _openapi_responses(self, spec: EndpointSpec) -> dict[int, dict[str, str]]:
+    def _openapi_responses(self, spec: EndpointSpec) -> dict[int, dict[str, Any]]:
         """Build OpenAPI response descriptions for rate limit and simulated errors."""
-        responses: dict[int, dict[str, str]] = {}
+        responses: dict[int, dict[str, Any]] = {}
         if spec.rate_limit is not None and spec.rate_limit > 0:
             responses[429] = {"description": "Rate limit exceeded (simulated)"}
         if spec.error_rate and spec.error_rate > 0 and spec.error_codes:
@@ -871,6 +896,21 @@ class SemblanceAPI:
                     responses[step.status] = {"description": "Scenario step"}
         if spec.page_table is not None:
             responses[400] = {"description": "Invalid page token"}
+        if (
+            spec.page_table is None
+            and spec.output_annotation is not None
+            and (
+                get_origin(spec.output_annotation) is list
+                or (
+                    isinstance(spec.output_annotation, type)
+                    and issubclass(spec.output_annotation, PaginatedResponse)
+                )
+            )
+        ):
+            responses[422] = {
+                "description": "List generation limit exceeded",
+                "model": _UnprocessableEntityResponse,
+            }
         return responses
 
     def _route_kwargs(self, spec: EndpointSpec) -> dict[str, Any]:

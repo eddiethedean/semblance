@@ -232,7 +232,7 @@ jobs:
     environment:
       name: pypi-core
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
       - name: Download core distribution
@@ -243,6 +243,19 @@ jobs:
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  create-core-release:
+    if: startsWith(github.ref_name, 'v')
+    needs: [publish-core]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download core distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: core-dist
+          path: dist
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

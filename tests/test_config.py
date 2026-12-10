@@ -167,3 +167,31 @@ def test_semblance_api_from_config_keyword_overrides(tmp_path):
     r1 = client.get("/users?name=a")
     r2 = client.get("/users?name=b")
     assert [x["created_at"] for x in r1.json()] == [x["created_at"] for x in r2.json()]
+
+
+def test_from_config_supports_subclass_with_legacy_constructor():
+    class LegacyAPI(SemblanceAPI):
+        def __init__(
+            self,
+            seed=None,
+            stateful=None,
+            validate_responses=None,
+            validate_links=None,
+            verbose_errors=None,
+            config_path=None,
+            list_count=None,
+        ):
+            super().__init__(
+                seed=seed,
+                stateful=stateful,
+                validate_responses=validate_responses,
+                validate_links=validate_links,
+                verbose_errors=verbose_errors,
+                config_path=config_path,
+                list_count=list_count,
+            )
+
+    api = LegacyAPI.from_config()
+
+    assert isinstance(api, LegacyAPI)
+    assert api._max_generation_attempts == SemblanceAPI()._max_generation_attempts
