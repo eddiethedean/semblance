@@ -43,6 +43,7 @@ class FixtureJob(_Strict):
     job_id: str | None = None
     name: str
     creator_user_name: str = "user@acme.example"
+    in_workspace_folder: bool = Field(default=False, strict=True)
 
 
 class FixtureRun(_Strict):
@@ -135,6 +136,7 @@ def apply_fixture(doc: FixtureDocument, state: DatabricksState) -> None:
             job_id=jid,
             settings={"name": job.name},
             creator_user_name=job.creator_user_name,
+            in_workspace_folder=job.in_workspace_folder,
         )
         state.permissions[("jobs", jid)] = {
             "object_id": jid,

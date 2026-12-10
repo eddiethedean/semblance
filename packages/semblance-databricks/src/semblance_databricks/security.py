@@ -75,7 +75,16 @@ def _permits(request: Request, kind: str, key: str, access: Access) -> bool:
     principal = context.principal
     kind = _ALIASES.get(kind, kind)
     permitted = _LEVELS.get(kind, _GENERIC_LEVELS).get(access, set())
-    acl = mock_from(request).state.permissions.get((kind, key), {})
+    mock = mock_from(request)
+    if kind == "jobs" and "CAN_EDIT" in permitted:
+        job = mock.state.jobs.get(key)
+        if not (
+            mock.config.jobs_in_folders_preview
+            and job is not None
+            and job.in_workspace_folder
+        ):
+            permitted = permitted - {"CAN_EDIT"}
+    acl = mock.state.permissions.get((kind, key), {})
     entries = acl.get("access_control_list", ())
     if not isinstance(entries, (list, tuple)):
         return False
@@ -185,6 +194,11 @@ def require_workspace(
     authorize_resource(request, resource, fields=fields)
     if not _permits(request, kind, key, access):
         reject_resource(request, 403, "workspace_acl", key)
+
+
+def require_job_run_as_change(request: Request, job_id: str) -> None:
+    if not _permits(request, "jobs", job_id, "manage"):
+        reject_resource(request, 403, "job_run_as", job_id)
 
 
 def require_result_owner(request: Request, owner: str | None) -> None:

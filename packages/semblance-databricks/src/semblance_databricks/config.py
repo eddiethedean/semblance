@@ -95,6 +95,7 @@ class DatabricksMockConfig:
         default=None, repr=False, kw_only=True
     )
     enforce_workspace_acls: bool = field(default=False, kw_only=True)
+    jobs_in_folders_preview: bool = field(default=False, kw_only=True)
     oauth_device: OAuthDeviceConfig | None = field(default=None, kw_only=True)
     oauth_simulator_revocation: bool = field(default=False, kw_only=True)
 
@@ -107,6 +108,8 @@ class DatabricksMockConfig:
             raise ValueError("security_tenant requires a security profile")
         if self.enforce_workspace_acls and self.security is None:
             raise ValueError("workspace ACL enforcement requires a security profile")
+        if type(self.jobs_in_folders_preview) is not bool:
+            raise ValueError("jobs_in_folders_preview must be a boolean")
         if (
             self.oauth_login
             or self.oauth_oidc
