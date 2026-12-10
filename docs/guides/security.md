@@ -67,7 +67,9 @@ README for request sequences and credentials.
 
 ## Sign in and exercise credential failures
 
-Use `OAuthLoginConfig` with `OAuthTestUser` and the existing OAuth router. Set
+Pass `login=OAuthLoginConfig(...)` to `create_oauth_router`, or use the
+`oauth_login` option on either adapter. Register fixture users with
+`OAuthTestUser`. Set
 `mode="credentials"` for a test password or `mode="picker"` for a fixture user
 selection. The browser posts to the authorization server and the client
 exchanges the resulting code with PKCE. The grant keeps the same subject
@@ -98,18 +100,36 @@ credential, use an OAuth scheme without a custom verifier, register any static
 profile. The adapter supplies the verifier for its configured personal and
 OAuth tokens.
 
-Foundry query callbacks receive an ontology view constrained by the query policy
-and the object and link read policies. Use compatible credential requirements
-across those operations so the verified query identity can read permitted
-objects and relationships. Object read projections shape the callback's input.
-The query response projection shapes the result returned to the client.
-
 For Databricks device fixtures, set
 `OAuthDeviceConfig(authorization_path="/oidc/v1/device/auth", verification_path="/device/verification", confirmation_required=True)`.
 Configure the Databricks client registration and fixture login before starting
 the emulator. Device login is opt-in in the real platform too. For local revocation tests, set
 `oauth_simulator_revocation=True` to expose `/_semblance/oauth/revoke`.
 [Databricks device authorization](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-device-code)
+
+### Foundry query authorization
+
+Foundry applies the query's resource rules and the object list and detail
+policies to the ontology view passed to a query callback. The link policy
+checks the source and target of candidate relationships whose objects are
+visible in that view.
+
+Set compatible credential requirements on the query and its read operations.
+For example, the query can accept either a key or a token with
+`requirements=(("key",), ("token",))`, while object reads require both with
+`requirements=(("key", "token"),)`. Send both credentials when the callback
+needs those objects. Foundry combines compatible proofs already verified on
+the query request. The effective read scopes are limited by the intersection
+of the read credentials' scopes and the scopes of each query credential
+combination used to satisfy the read. A scope removed by a jointly required
+credential stays unavailable to that read.
+
+Object read projections shape the properties available to the callback. Set a
+projection on the query operation to control its result. For a Python callback
+returning a dictionary, Pydantic model, or dataclass, Foundry applies the query
+projection before serializing the response. A result object with a list field
+such as `data` is projected as one object. A top-level list is projected item
+by item. [Foundry query callbacks](foundry.md#query-callbacks)
 
 ## Add gateway and signature checks
 

@@ -19,7 +19,7 @@ adapter together from the repository root.
 python -m pip install -e . -e "packages/semblance-databricks[test]"
 ```
 
-Databricks adapter 0.4.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
+Databricks adapter 0.5.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
 
 ## Quick start
 
@@ -95,9 +95,9 @@ for the shared policy, client, discovery, consent, and response-format options.
 
 Register a browser app with its exact callback URI. Public clients omit the
 secret; confidential browser clients may include one. Authorization uses the
-authorization-code grant with S256 PKCE. The simulator auto-approves valid
-requests and returns the code to the registered callback; it does not model a
-Databricks sign-in page, a user identity, or per-user permissions.
+authorization-code grant with S256 PKCE. By default the simulator auto-approves
+valid requests and returns the code to the registered callback. Set
+`oauth_login` to require sign-in as a fixture user.
 
 ```python
 from semblance_databricks import DatabricksMockConfig, OAuthClientCredentials
@@ -136,6 +136,16 @@ refresh-token lifetime, and is available only with rotation enabled.
 See Databricks' [OAuth U2M guide](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-u2m)
 and [custom OAuth app integration policy](https://docs.databricks.com/api/o-auth/v1/create-custom-o-auth-app-integration)
 for the upstream client flow and token-policy fields represented here.
+
+### Security profiles
+
+Set `DatabricksMockConfig(security=profile)` to exercise operation and resource
+policies with fixture users and service principals. Leave `auth` at its default
+when supplying a profile. Set `security_tenant` to bind the mock workspace to a
+tenant, and enable `enforce_workspace_acls` to exercise representative cluster,
+job, run, and SQL warehouse permissions. Configure `oauth_device` alongside
+`oauth_login` to simulate device sign-in.
+[API security profiles](security.md)
 
 ## Workspace REST API coverage
 

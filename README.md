@@ -13,17 +13,15 @@ Semblance turns request and response schemas into a running FastAPI app. Use fie
 
 Build against a mock while the backend takes shape, exercise a client's retry behavior, or run integration tests with repeatable data. FastAPI handles request validation and OpenAPI; Polyfactory generates the response data.
 
-[Documentation](https://semblance.readthedocs.io/en/latest/) · [OAuth simulation](#simulate-oauth-locally) · [Capper example](#generate-realistic-data-with-capper) · [Inputs and outputs](#examples) · [Changelog](https://github.com/eddiethedean/semblance/blob/main/CHANGELOG.md) · [Contributing](https://github.com/eddiethedean/semblance/blob/main/CONTRIBUTING.md)
+[Documentation](https://semblance.readthedocs.io/en/latest/) · [OAuth simulation](#simulate-oauth-locally) · [API security profiles](#simulate-api-security) · [Capper example](#generate-realistic-data-with-capper) · [Inputs and outputs](#examples) · [Changelog](https://github.com/eddiethedean/semblance/blob/main/CHANGELOG.md) · [Contributing](https://github.com/eddiethedean/semblance/blob/main/CONTRIBUTING.md)
 
 ## Quick start
 
-Requires **Python 3.11+**. Installing Semblance also installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
+Semblance **0.12.0** requires **Python 3.11+**. Installing Semblance also installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
 
 ```bash
 pip install semblance
 ```
-
-This README follows `main`, which can be ahead of PyPI. To try the latest source, run `python -m pip install -e .` from a clone of the repository.
 
 Save this as **`app.py`**:
 
@@ -94,9 +92,15 @@ Generated lists have a default budget of 1,000 model generation attempts per res
 
 ## Simulate OAuth locally
 
-Semblance 0.11.0 adds an in-memory OAuth simulator for testing client credentials, browser authorization with S256 PKCE, token refresh, and revocation. Pass `oauth=issuer` on the routes you want to protect and call `app.include_router(create_oauth_router(issuer))` to serve the OAuth endpoints.
+Use the in-memory OAuth simulator to test client credentials, browser authorization with S256 PKCE, token refresh, and revocation. Pass `oauth=issuer` on the routes you want to protect and call `app.include_router(create_oauth_router(issuer))` to serve the OAuth endpoints.
 
 The [OAuth guide](https://semblance.readthedocs.io/en/latest/guides/oauth/) shows how to request a token and call a protected route. The [custom provider example](https://semblance.readthedocs.io/en/latest/examples/custom_oauth_provider/) adds provider-specific paths, discovery metadata, interactive consent, and custom error responses.
+
+## Simulate API security
+
+Semblance 0.12.0 adds opt-in security profiles for core routes and the Foundry and Databricks adapters. Use fixture users and service principals to test OAuth sign-in, credential combinations, scopes, roles, resource permissions, and field visibility. Profiles also record authorization decisions so tests can assert why a request was allowed or denied.
+
+Pass a profile as `SemblanceAPI(security_profile=profile)`, `FoundryMockConfig(security=profile)`, or `DatabricksMockConfig(security=profile)`. Use `OAuthLoginConfig` to simulate browser sign-in with a fixture password or a user picker. For signed JWTs and OIDC, install `semblance[oidc]`. For HTTP Message Signatures, install `semblance[signatures]`. [API security profiles guide](https://semblance.readthedocs.io/en/latest/guides/security/)
 
 ## Generate realistic data with Capper
 
@@ -274,7 +278,7 @@ For other failure modes, use `ErrorCase` to match validated input, `error_rate` 
 | Page through results | `PageParams` / `PaginatedResponse[T]` for offset pagination; `PageTable` / `PageSlice[T]` for token-keyed pages |
 | Keep state across requests | `SemblanceAPI(stateful=True)` stores POST results for list, lookup, PUT, PATCH, and DELETE routes |
 | Exercise failure handling | `ErrorCase`, `ScenarioStep`, random errors, latency, jitter, and rate limits |
-| Simulate protected routes | Static `bearer_tokens` or tokens issued by the local OAuth simulator |
+| Simulate protected routes | Static bearer tokens, local OAuth, or a security profile with fixture identities and access policies |
 | Validate contracts | Pydantic request validation, optional `validate_responses=True` and `validate_links=True`, and OpenAPI export |
 | Integrate with existing apps | `as_fastapi()`, `mount_into(...)`, and middleware support |
 | Extend generation and testing | Custom links via `register_link`, pytest fixtures, and Hypothesis helpers |
@@ -753,12 +757,12 @@ curl -sS 'http://127.0.0.1:8000/user?role=admin'
 
 Separate packages simulate selected operations of external APIs using bundled or custom fixtures:
 
-| Package | Source version | Coverage | Install |
+| Package | Version | Coverage | Install |
 | --- | --- | --- | --- |
-| [semblance-foundry](https://pypi.org/project/semblance-foundry/) | `0.3.0` | Selected Foundry API v2 ontology-read operations and Multipass OAuth | `pip install semblance-foundry` |
-| [semblance-databricks](https://pypi.org/project/semblance-databricks/) | `0.4.0` | Selected Databricks workspace REST operations and workspace OAuth | `pip install semblance-databricks` |
+| [semblance-foundry](https://pypi.org/project/semblance-foundry/) | `0.4.0` | Ontology reads, query policies, and Multipass OAuth | `pip install semblance-foundry` |
+| [semblance-databricks](https://pypi.org/project/semblance-databricks/) | `0.5.0` | Selected workspace REST operations, workspace ACLs, and OAuth | `pip install semblance-databricks` |
 
-Both adapters are unofficial, independently versioned test doubles. The source versions above require `semblance>=0.11.0,<1.0`. A standard install includes the adapter CLI. Add the `[test]` extra to use the in-process test client, for example `pip install "semblance-foundry[test]"`. See the [Foundry guide](https://semblance.readthedocs.io/en/latest/guides/foundry/) or [Databricks guide](https://semblance.readthedocs.io/en/latest/guides/databricks/) for supported operations and authentication modes.
+Both adapters are unofficial, independently versioned test doubles. The versions above require `semblance>=0.12.0,<1.0`. A standard install includes the adapter CLI. Add the `[test]` extra to use the in-process test client, for example `pip install "semblance-foundry[test]"`. See the [Foundry guide](https://semblance.readthedocs.io/en/latest/guides/foundry/) or [Databricks guide](https://semblance.readthedocs.io/en/latest/guides/databricks/) for supported operations and authentication modes.
 
 ## Documentation
 

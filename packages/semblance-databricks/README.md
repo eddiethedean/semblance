@@ -6,7 +6,7 @@ This package is **not affiliated with, endorsed by, or equivalent to Databricks*
 
 Verified against public workspace REST documentation dated **2026-08-19**. See `compatibility.yaml` (also served at `/.well-known/semblance-databricks-compat.json`).
 
-Version 0.4.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`.
+Version 0.5.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`.
 
 ## Install
 
@@ -130,6 +130,14 @@ by default. A browser client with redirect URIs is not; set
 `allow_client_credentials=True` explicitly if a confidential app should support
 both browser login and service-principal tokens.
 
+### Security profiles
+
+Set `DatabricksMockConfig(security=profile)` to exercise operation scopes,
+fixture identities, and resource access rules. Use `security_tenant` for
+workspace tenancy and `enforce_workspace_acls` for representative workspace
+permissions. Configure `oauth_login` for browser sign-in and `oauth_device` to
+exercise device sign-in. [API security profiles guide](https://semblance.readthedocs.io/en/latest/guides/security/#configure-the-adapter-profiles)
+
 ## Fixtures
 
 YAML/JSON version 1. Extra fields are rejected. Fixtures are **data only**. Secret **values** are never returned on REST (list and put only; there is no get-key).
@@ -140,7 +148,7 @@ YAML/JSON version 1. Extra fields are rejected. Fixtures are **data only**. Secr
 
 List endpoints use `page_size` or `limit` plus `page_token` / `next_page_token`. Tokens are opaque and checksummed. Tampering returns 400 `INVALID_PARAMETER_VALUE`.
 
-## Known unsupported (0.4.0)
+## Known unsupported
 
 - Unity Catalog, Model Serving, DLT / Spark Declarative Pipelines
 - Jobs API 2.0 as primary (optional 2.1 aliases are representative)
