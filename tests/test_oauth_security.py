@@ -21,7 +21,7 @@ from semblance.oauth import (
     OAuthGrantType,
     OAuthPolicy,
 )
-from semblance.oauth_device import DEVICE_GRANT
+from semblance.oauth_device import DEVICE_GRANT, DeviceStore
 from semblance.oauth_http import (
     OAuthDeviceConfig,
     OAuthDiscoveryConfig,
@@ -400,6 +400,46 @@ def test_device_exchange_returns_id_token_for_granted_openid_scope(scope: str) -
         assert claims["iat"] == issued_at
         assert claims["exp"] == issued_at + body["expires_in"]
         assert "nonce" not in claims
+
+
+@pytest.mark.parametrize("with_refresh", [False, True])
+def test_device_exchange_can_retry_after_id_token_signing_fails(
+    monkeypatch: pytest.MonkeyPatch, with_refresh: bool
+) -> None:
+    pytest.importorskip("jwt")
+    pytest.importorskip("cryptography")
+    provider = OIDCProvider("http://testserver", "fixture-api")
+    grants = (DEVICE_GRANT, "refresh_token")
+    registration = replace(_CLIENTS[0], redirect_uris=(), grant_types=grants)
+    policy = replace(_POLICY, grant_types=grants)
+    engine = OAuthEngine((registration,), policy, oidc=provider, clock=lambda: 0.0)
+    client = engine.authenticate(registration.client_id, None)
+    store = DeviceStore(OAuthDeviceConfig(confirmation_required=True), engine)
+    scopes = ("openid", "offline_access") if with_refresh else ("openid",)
+    device_code, user_code = store.start(client, scopes)
+    login = OAuthLoginConfig((OAuthTestUser("alice"),), mode="picker")
+    confirmation = store.approve(user_code, "allow", "alice", "", login)
+    assert confirmation is not None
+
+    def fail_signing(*args: object) -> str:
+        raise RuntimeError("fixture signing failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider, "issue_identity", fail_signing)
+        with pytest.raises(RuntimeError, match="fixture signing failed"):
+            store.poll(client, device_code, confirmation)
+
+    assert not engine._tokens
+    assert not engine._refresh_tokens
+
+    tokens = store.poll(client, device_code, confirmation)
+    assert tokens.id_token is not None
+    assert set(engine._tokens) == {tokens.access_token}
+    if with_refresh:
+        assert tokens.refresh_token is not None
+        assert set(engine._refresh_tokens) == {tokens.refresh_token}
+    else:
+        assert not engine._refresh_tokens
 
 
 @pytest.mark.parametrize("confirmation_required", [False, True])

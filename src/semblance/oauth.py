@@ -841,6 +841,13 @@ class OAuthEngine:
         user_authenticated: bool,
         nonce: str | None = None,
     ) -> TokenSet:
+        # Sign the ID token before recording credentials for this exchange.
+        id_token = None
+        if self.oidc is not None and "openid" in scopes:
+            id_token = self.oidc.issue_identity(
+                subject, client_id, self._policy.access_token_ttl, nonce
+            )
+
         if allow_refresh:
             absolute_ttl = self._policy.refresh_absolute_ttl
             grant = _RefreshGrant(
@@ -864,12 +871,7 @@ class OAuthEngine:
             )
             tokens = TokenSet(token, self._policy.access_token_ttl, scopes)
 
-        if self.oidc is not None and "openid" in scopes:
-            identity = self.oidc.issue_identity(
-                subject, client_id, self._policy.access_token_ttl, nonce
-            )
-            return replace(tokens, id_token=identity)
-        return tokens
+        return replace(tokens, id_token=id_token) if id_token is not None else tokens
 
     def issue_client_credentials(
         self, handle: AuthenticatedClient, requested_scopes: tuple[str, ...]
