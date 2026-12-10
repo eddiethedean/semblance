@@ -1,4 +1,4 @@
-# Semblance
+# <img src="https://raw.githubusercontent.com/eddiethedean/semblance/c13ef302963ebb13108de23c17ce28ec86fe0f8f/docs/assets/semblance-mark.svg" alt="" width="36" height="36">Semblance
 
 [![CI](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/semblance.svg)](https://pypi.org/project/semblance/)
