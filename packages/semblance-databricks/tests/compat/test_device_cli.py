@@ -29,15 +29,16 @@ def _run_cli(
     docker = shutil.which("docker")
     assert docker, "Docker is required when SEMBLANCE_DATABRICKS_CLI is configured"
     image = os.environ.get("SEMBLANCE_DATABRICKS_CLI_IMAGE")
+    platform_args = []
     if image is None:
         image = Path(__file__).with_name("device-cli-image.txt").read_text().strip()
+        platform_args = ["--platform", "linux/amd64"]
     result = subprocess.run(
         [
             docker,
             "run",
             "--rm",
-            "--platform",
-            "linux/amd64",
+            *platform_args,
             "--network",
             "host",
             "--mount",

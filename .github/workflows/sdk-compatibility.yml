@@ -36,7 +36,6 @@ jobs:
           tar -xzf cli.tar.gz databricks
           image=$(cat "$GITHUB_WORKSPACE/packages/semblance-databricks/tests/compat/device-cli-image.txt")
           docker pull --platform linux/amd64 "$image"
-          printf 'SEMBLANCE_DATABRICKS_CLI_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
           printf 'SEMBLANCE_DATABRICKS_CLI=%s\n' "$RUNNER_TEMP/databricks-cli/databricks" >> "$GITHUB_ENV"
 
       - name: Run Databricks SDK compatibility tests
