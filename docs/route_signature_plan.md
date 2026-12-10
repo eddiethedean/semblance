@@ -11,16 +11,29 @@ signatures here are proposed for 0.13.
 ```python
 from typing import Annotated
 
-from fastapi import Query, Security
+from fastapi import Path, Query, Security
+from pydantic import BaseModel
+from semblance import FromInput
 from semblance.security import Principal, require_oauth
+
+
+class OrderQuery(BaseModel):
+    include_history: bool = False
+
+
+class OrderStatus(BaseModel):
+    order_id: Annotated[int, FromInput("order_id")]
+    status: str
+
 
 order_access = require_oauth(issuer)
 OrderReader = Annotated[
     Principal, Security(order_access, scopes=["orders:read"])
 ]
 
-@api.get("/order-status")
+@api.get("/orders/{order_id}/status")
 def order_status(
+    order_id: Annotated[int, Path(gt=0)],
     query: Annotated[OrderQuery, Query()],
     principal: OrderReader,
 ) -> OrderStatus:
@@ -39,8 +52,8 @@ OrderReader = Annotated[
 ```
 
 Semblance registers the dependency on its generated route and enforces the
-declared protection before returning the simulated response. `FromInput` still
-binds the order ID from the validated query. The function body is a placeholder
+declared protection before returning the simulated response. `FromInput` binds
+the order ID from the validated path. The function body is a placeholder
 for a Semblance route. A native FastAPI route can use the same dependency to
 receive a verified `Principal` and run its own handler. See FastAPI's
 [current user pattern](https://fastapi.tiangolo.com/tutorial/security/get-current-user/)
@@ -48,35 +61,100 @@ and [OAuth scopes](https://fastapi.tiangolo.com/advanced/security/oauth2-scopes/
 
 ## Public contract
 
-| Registration | Input | Output |
+| Registration | Request | Response |
 |---|---|---|
-| GET, POST, PUT, PATCH | Use explicit `input=` when supplied. Otherwise infer from the parameter annotation. | Use explicit `output=` when supplied. Otherwise infer from the return annotation. |
-| DELETE with explicit `input=` | Use the supplied model. | Use explicit `output=` when supplied. Omitting it keeps the existing no-body behavior, regardless of the placeholder's return annotation. |
-| DELETE with inferred input | Infer from the parameter annotation. | Use explicit `output=` when supplied. Otherwise require a supported return annotation, with `-> None` selecting the no-body behavior. |
+| GET, POST, PUT, PATCH | Use explicit `input=` when supplied. Otherwise infer request parameters from the signature. | Use explicit `output=` or `response_model=` when supplied. Otherwise infer from the return annotation. |
+| DELETE with explicit `input=` | Use the supplied model. | Use explicit `output=` or `response_model=` when supplied. Omission keeps the existing no-body behavior, regardless of the placeholder's return annotation. |
+| DELETE with inferred input | Infer request parameters from the signature. | Use an explicit response model when supplied. Otherwise require a supported return annotation, with `-> None` selecting a `204` response. |
 
-- Infer input from one named parameter annotated with a concrete Pydantic
-  `BaseModel` subclass. A supported security dependency is a separate parameter.
-  Accept positional-or-keyword and keyword-only parameters without defaults.
-  Use an explicit empty input model for routes with no request fields. The
-  parameter name is a local name and does not wrap request data.
-- GET accepts `query: OrderQuery` and `Annotated[OrderQuery, Query()]`. POST,
-  PUT, and PATCH accept a bare model and `Annotated[Model, Body()]`. Accept
-  these markers when they match the method and use default settings. Reject
-  conflicting sources or unsupported marker options. DELETE retains its optional
-  body and path-field merge rules. All methods preserve path-field precedence.
+### Request parameters and models
+
+- Infer typed path parameters by name from the route template. Respect
+  `Annotated[int, Path(gt=0)]` and other FastAPI path constraints. For scalar
+  query parameters, support FastAPI's name-based inference, `Query()` metadata,
+  optional annotations such as `str | None`, and ordinary defaults.
+- Support a Pydantic query model with `Annotated[OrderQuery, Query()]` and keep
+  the bare-model shorthand on GET. Support one Pydantic JSON body, with a bare
+  annotation or `Body()` on POST, PUT, and PATCH. Honor `Body(embed=True)` so
+  both the runtime and OpenAPI use the named JSON envelope. DELETE retains its
+  optional-body behavior. A route with no request fields needs no empty model
+  in the declaration or artificial request body in OpenAPI.
+- Support a single query model or individual scalar query parameters on a
+  route. Keep native binding for request parameters declared by dependencies and
+  test their interaction with query models across supported FastAPI versions.
+- Let FastAPI and Pydantic apply aliases, bounds, lengths, and validation
+  defaults. Preserve the wire aliases in OpenAPI. Use validated Python field
+  and parameter names for `FromInput`, resource authorization, and simulation
+  options. An embedded body supplies the same model fields after validation.
+  Preserve path-field precedence for existing explicit models. Reject duplicate
+  fields across inferred sources when they would make a link or policy reference
+  ambiguous, and reject conflicting request markers with an explicit `input=`.
+- Support runtime annotations and module-level names that resolve at
+  registration, including `Annotated` aliases, postponed annotations, and
+  quoted references. Reject unsupported signatures and binding options with a
+  registration error. Keep multiple JSON body models and grouped header and
+  cookie models for a later phase.
+
+### Response models and status codes
+
+- `response_model=` is a FastAPI-style spelling for an explicit simulation
+  response model. Either explicit spelling takes precedence over the return
+  annotation. Passing both is a registration error.
 - Support the output shapes already available to the method, including a model,
   `list[Model]`, `PaginatedResponse[Model]`, and `PageSlice[Model]` where applicable.
-  Keep existing validation for options such as `page_table`. Explicit `output=None`
-  and inferred `-> None` select the same DELETE behavior. Stateful deletion keeps
-  its existing `204` response when it removes a stored resource.
-- Support runtime annotations and module-level names that can be resolved at
-  registration, including reusable `Annotated` aliases,
-  `from __future__ import annotations`, and quoted model references.
-- For an inferred input, reject untyped or extra request parameters,
-  positional-only parameters, variadics, defaults, raw scalar types, and unions.
-  Reject missing or unsupported inferred return annotations, including unions
-  and `None` outside DELETE. Pydantic field metadata such as
-  `Annotated[str, FromInput("order_id")]` continues to work inside a model.
+  Preserve public response-model filtering and options such as `page_table`.
+  Pydantic field metadata such as `Annotated[int, FromInput("order_id")]`
+  continues to work inside the model.
+- `status_code=` selects a `2xx` success status, with `201` and bodyless `204`
+  supported in runtime responses and OpenAPI. A declared `204` requires a
+  bodyless output declaration such as `-> None`. Reject a response model with a
+  bodyless status. Allow explicit `output=None` or `response_model=None` for
+  bodyless routes. Outside DELETE, require `status_code=204` to use `None`.
+  Preserve `204` for successful stateful deletion and reject incompatible status
+  overrides for that route behavior.
+
+## FastAPI dependencies
+
+A route can reuse an application guard without adding a parameter to the
+declaration. The guard's header is part of the route's OpenAPI contract.
+
+```python
+from fastapi import Depends, Header, HTTPException
+
+
+def require_sandbox(tenant: Annotated[str, Header(alias="X-Tenant")]) -> None:
+    if tenant != "sandbox":
+        raise HTTPException(status_code=403, detail="Sandbox tenant required")
+
+
+@api.get("/sandbox/status", dependencies=[Depends(require_sandbox)])
+def sandbox_status() -> ServiceStatus:
+    raise NotImplementedError
+```
+
+- Support `Annotated[T, Depends(fn)]`, `value: T = Depends(fn)`, and
+  `dependencies=[Depends(fn)]` on generated routes with either inferred or
+  explicit models. Parameter dependencies provide values to the generated
+  handler. Decorator dependencies run as guards without a handler argument.
+  Accept composable sync and async callables and reusable `Annotated` aliases.
+- Let FastAPI resolve sub-dependencies, request parameters declared by a
+  dependency, per-request caching and `use_cache=False`, `HTTPException`,
+  and `app.dependency_overrides` for testing. Include the dependency's public
+  request requirements in OpenAPI. The declaration's function body stays a
+  placeholder. Dependency results are separate from request fields and may
+  supply policy context without being serialized or becoming `FromInput` fields.
+- A dependency may run before a sibling parameter has been validated. A guard
+  that needs a validated resource identifier declares that input through
+  FastAPI's dependency graph, or uses the validated resource context provided
+  by Semblance's policy pipeline. Generated handlers enforce policy before any
+  protected read, write, or response generation. Ordinary dependency overrides
+  use FastAPI's behavior and leave the configured Semblance policy in force.
+- Test the minimum supported FastAPI version as well as the version used in
+  CI. Keep `as_router()`, class shorthand `Depends()`, and parity for advanced
+  dependency lifecycles as follow-up work. See FastAPI's
+  [dependencies guide](https://fastapi.tiangolo.com/tutorial/dependencies/),
+  [decorator guards](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-in-path-operation-decorators/),
+  and [test overrides](https://fastapi.tiangolo.com/advanced/testing-dependencies/).
 
 ## Security annotations
 
@@ -106,20 +184,19 @@ and [OAuth scopes](https://fastapi.tiangolo.com/advanced/security/oauth2-scopes/
   unavailable. A native route with restricted response fields must use the
   projection hook before serialization. Document this wiring with a complete
   native route example.
-  Document the standard `dependencies=[Depends(...)]` form for native routes
-  that need a guard without receiving the principal. Existing adapter routes may
-  keep their current registration and wire contracts.
+  Use `dependencies=[Depends(...)]` on a native or simulated route that only
+  needs a guard. Existing adapter routes may keep their registration and wire
+  contracts.
 - **Compatibility.** Routes may use a security annotation with inferred or
   explicit request and response models. Existing `oauth=`, `bearer_tokens=`,
   and profile configuration retain their behavior without a security
-  annotation. Allow one Semblance security dependency per simulated route.
-  It may refer to the configured app profile. Reject a second security
-  dependency, an operation-policy mismatch, or a competing route-level
-  credential declaration. Reject unsupported `Depends` and `Security` metadata
-  on simulated routes during registration. Also reject `Depends` or `Security`
-  used as a parameter default on simulated routes, with a message showing the
-  supported `Annotated` form. Native FastAPI routes retain general dependency
-  injection and their normal default syntax.
+  annotation. Allow one Semblance policy selection per simulated route, in
+  addition to ordinary FastAPI dependencies. A Semblance `Security()` declaration
+  accepts the same parameter and decorator forms as `Depends()`. Reject a
+  second policy selection, an operation-policy mismatch, or a competing
+  route-level credential declaration. When a custom guard and a Semblance policy
+  are both required, enforce both. Preserve combined and alternative security
+  requirements in OpenAPI. Reject unsupported or ambiguous declarations.
 - **Registration errors.** Inspect parameter annotations even when both models
   are explicit. An unresolved annotation could contain a security dependency,
   so stop registration and identify the parameter. Move annotated models or
@@ -129,36 +206,38 @@ and [OAuth scopes](https://fastapi.tiangolo.com/advanced/security/oauth2-scopes/
 
 ## Implementation order
 
-1. **Resolve signatures at registration.** Use a private sentinel for omitted
-   models so explicit `output=None` remains distinct from omission. Resolve
-   parameter annotations with their `Annotated` metadata in the declaring
-   function's namespace. Classify a Semblance security dependency separately from
-   the request model. Validate conflicts before appending the `EndpointSpec`.
-   Raise a `TypeError` that names the HTTP method, path, offending annotation or
-   option, and how to fix it. Preserve the original callable's type and name.
-2. **Reuse the generated handlers and policy evaluator.** Register the supported
-   dependency on the generated FastAPI route and carry the verified security
-   context through request validation, generation, and response projection.
-   Preserve the 0.12 enforcement order, including gateway checks before credential
-   work and resource checks on validated input before protected reads or writes.
-   Authenticate once and apply each configured quota and audit decision once
-   per request.
-   Use the same resolved policy for enforcement and OpenAPI. Preserve the
-   distinction between combined requirements and alternatives when exporting
-   OpenAPI, and check that operation scopes match what the evaluator enforces.
-3. **Update guides and examples.** Add the inferred OAuth route to the API
-   reference and OAuth guide. Include a runnable `httpx2` client that obtains an
-   access token and calls the protected GET. Add a 0.12 profile example with a
-   resource-level denial and a native FastAPI route using the same dependency.
-   Document mixed forms, DELETE behavior, and registration errors.
+1. **Resolve signatures at registration.** Resolve `Annotated` metadata in the
+   declaring function's namespace. Track HTTP inputs, dependencies, and
+   response settings separately. Distinguish an omitted model from explicit
+   `None`. Validate conflicts before appending the `EndpointSpec`. Raise a
+   `TypeError` that names the method, path, offending option, and how to fix it.
+   Preserve the declared callable's type and name.
+2. **Register a generated FastAPI handler.** Pass the resolved signature and
+   decorator dependencies through FastAPI's route registration. Feed the
+   validated request into the existing simulation and expose its path, query,
+   and body sources to `semblance validate`, the pytest plugin, and fixture
+   export. Drive runtime and OpenAPI status and response models from the same
+   registration. Keep the explicit-model route behavior available.
+3. **Reuse the security evaluator.** Carry verified context from dependencies
+   into the existing policy pipeline. Keep gateway checks ahead of credential
+   work and authorize validated resource inputs before any protected read or
+   write. Apply each configured quota and audit decision once per request. Use
+   the same resolved policy for OpenAPI and enforcement, including operation
+   scopes and combinations of credential requirements.
+4. **Update guides and examples.** Include a runnable protected GET with typed
+   path and query inputs and an `httpx2` client that obtains its token. Add a
+   policy and an ordinary dependency example, plus a no-input route and a write
+   route using `Body(embed=True)` and `status_code=201`. Document model
+   overrides, bodyless responses, and registration errors.
 
 ## Release acceptance
 
 | Check | Expected result |
 |---|---|
-| Equivalent registrations | Inferred and explicit routes yield equivalent endpoint specs, successful responses, Pydantic validation errors, and OpenAPI request and response schemas. Compare GET query and path input, POST/PUT/PATCH JSON, DELETE with and without a generated body, list and pagination outputs, and stateful CRUD. |
+| Request and response parity | Compare native FastAPI and simulated contracts for scalar paths and queries, query models, aliases, constraints, defaults, embedded JSON, and routes without request fields. Verify `response_model=` precedence, response filtering, `201`, and bodyless `204` in both HTTP and OpenAPI. Retest existing explicit models, DELETE behavior, pagination, and stateful CRUD. |
+| General dependencies | Test both parameter forms and decorator guards, sync and async sub-dependencies, default caching and `use_cache=False`, test overrides, and dependency inputs in OpenAPI. Assert that guard rejection skips generation and state changes, and that the declaration's body is never called. Test on the minimum supported FastAPI version and the CI version. |
 | OAuth and OpenAPI | Exercise client credentials and authorization code with PKCE. Verify `401` for missing, invalid, expired, or revoked tokens, `403` for an otherwise valid token missing a required scope, and `200` for a permitted request. Check the challenge, the documented flows and scopes, and that the generated response carries the order ID through `FromInput`. |
 | Policy parity | Run the 0.12 protocol and scenario fixtures through equivalent annotated and configured routes. Cover combined and alternative credentials, resource and tenant denial, response filtering before serialization, quotas and audit events, and signed requests. Check that denied operations leave protected state untouched and that OpenAPI describes the enforced requirements. |
-| Registration failures | Missing, unresolved, ambiguous, and unsupported annotations fail during registration without a partial endpoint spec. Test reusable aliases, postponed annotations, mixed explicit and inferred models, legacy DELETE, unsupported dependencies, competing auth declarations, and scope requirements that an accepted credential path cannot enforce. |
-| Tools and types | `get_spec()`, `semblance validate`, and the pytest plugin see the resolved models. Verify `as_fastapi()`, `mount_into()`, and a native `APIRouter` using the same dependency. Use installed-wheel type checks to verify the decorated callable and injected principal type. |
+| Registration failures | Missing, unresolved, ambiguous, and unsupported declarations fail without a partial endpoint spec. Cover conflicting model options and field sources, mismatched statuses and bodies, competing auth declarations, and scopes an accepted credential path cannot enforce. |
+| Tools and types | `get_spec()`, `semblance validate`, fixture export, and the pytest plugin use the same resolved HTTP inputs and response contract. Verify `as_fastapi()`, `mount_into()`, and a native `APIRouter` using the same dependency. Use installed-wheel type checks for reusable aliases, the decorated callable, and injected values. |
 | Documentation and packaging | Run the executable docs example, strict MkDocs build, Ruff, mypy, the core and adapter CI suites, and wheel/sdist validation. Record the additive syntax in the core changelog and publish the core release. |

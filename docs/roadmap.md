@@ -6,7 +6,12 @@
 **Status:** Planned.
 
 - Let `SemblanceAPI` infer request and response models from a typed function
-  signature. Keep `input=` and `output=` available for explicit registration.
+  signature. Support typed paths, scalar query fields and defaults, routes
+  without request fields, and native request aliases and constraints.
+- Resolve ordinary FastAPI `Depends()` on generated routes, including
+  annotated parameters, parameter defaults, and decorator guards.
+- Support `response_model=` and `status_code=` alongside return annotations
+  and the existing `input=` and `output=` options.
 - Declare OAuth protection and 0.12 operation policies with FastAPI's
   `Annotated`, `Depends`, and `Security`. Reuse those dependencies on native
   FastAPI routes and share the same policy enforcement and OpenAPI contract.
