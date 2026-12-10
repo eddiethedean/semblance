@@ -1,5 +1,18 @@
 # Roadmap
 
+## Phase 0.13 — Route models from function signatures
+
+**Target release:** Semblance 0.13.0.
+**Status:** Planned.
+
+- Let `SemblanceAPI` infer request and response models from a typed function
+  signature. Keep `input=` and `output=` available for explicit registration.
+- Use the same request validation, response simulation, OAuth protection,
+  and OpenAPI generation for both declaration styles.
+
+See the [route signature plan](route_signature_plan.md) for inference rules,
+compatibility cases, and release checks.
+
 ## Phase 0.12 — API security simulation
 
 **Target releases:** Semblance 0.12.0, Databricks 0.5.0, and Foundry 0.4.0.
