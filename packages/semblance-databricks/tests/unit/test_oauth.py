@@ -6,6 +6,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from semblance.oauth import DEVICE_GRANT
+from semblance.oauth_http import OAuthDeviceConfig, OAuthLoginConfig, OAuthTestUser
 from semblance_databricks import (
     DatabricksMock,
     DatabricksMockConfig,
@@ -60,6 +62,39 @@ def _user_client(
         )
     ).load_bundled_fixture()
     return TestClient(mock.as_fastapi())
+
+
+def test_workspace_device_flow_requires_explicit_client_opt_in() -> None:
+    device = OAuthDeviceConfig(authorization_path="/oidc/v1/device/auth")
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            auth="strict",
+            oauth_clients=(
+                OAuthClientCredentials("device-app", grant_types=(DEVICE_GRANT,)),
+                OAuthClientCredentials("service-principal", "service-secret"),
+            ),
+            oauth_device=device,
+            oauth_login=OAuthLoginConfig((OAuthTestUser("alice"),), mode="picker"),
+        )
+    )
+    with TestClient(mock.as_fastapi()) as client:
+        metadata = client.get(_DISCOVERY_PATH).json()
+        assert DEVICE_GRANT in metadata["grant_types_supported"]
+        assert metadata["device_authorization_endpoint"].endswith(
+            device.authorization_path
+        )
+        started = client.post(
+            device.authorization_path, data={"client_id": "device-app"}
+        )
+        assert started.status_code == 200
+        service = {"client_id": "service-principal", "client_secret": "service-secret"}
+        denied = client.post(device.authorization_path, data=service)
+        assert denied.json()["error"] == "unauthorized_client"
+        service_token = client.post(
+            _TOKEN_PATH,
+            data={**service, "grant_type": "client_credentials", "scope": "all-apis"},
+        )
+        assert service_token.status_code == 200
 
 
 def _issue_user_token(client: TestClient, scope: str) -> dict[str, object]:

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
+from semblance.oauth import OAuthGrantType
 from semblance.oauth_http import OAuthDeviceConfig, OAuthLoginConfig
 from semblance.oidc import OIDCProvider
 from semblance.security import SecurityProfile
@@ -33,6 +34,7 @@ class OAuthClientCredentials:
     redirect_uris: tuple[str, ...] = ()
     allow_client_credentials: bool | None = None
     subject: str | None = None
+    grant_types: tuple[OAuthGrantType, ...] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not self.client_id or self.client_secret == "":

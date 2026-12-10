@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from semblance.oauth import DEVICE_GRANT
 from semblance.oauth_http import OAuthDeviceConfig, OAuthLoginConfig, OAuthTestUser
 from semblance_databricks import DatabricksMockConfig, OAuthClientCredentials
 
@@ -73,7 +74,7 @@ def test_cli_device_sign_in_reaches_protected_workspace(
             auth="strict",
             oauth_clients=(
                 OAuthClientCredentials(
-                    "databricks-cli", redirect_uris=("http://127.0.0.1/callback",)
+                    "databricks-cli", grant_types=(DEVICE_GRANT, "refresh_token")
                 ),
             ),
             oauth_login=OAuthLoginConfig((OAuthTestUser("alice"),), mode="picker"),

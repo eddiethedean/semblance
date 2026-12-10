@@ -7,12 +7,12 @@ import secrets
 from dataclasses import dataclass, field
 from threading import Lock
 
+from semblance.oauth import DEVICE_GRANT as DEVICE_GRANT
 from semblance.oauth import AuthenticatedClient, OAuthEngine, OAuthError, TokenSet
 from semblance.oauth_login import OAuthLoginConfig
 
 __all__ = ["OAuthDeviceConfig"]
 
-DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 _CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789"
 
 
@@ -92,10 +92,14 @@ class DeviceStore:
         if self._by_user_code.get(grant.user_code) is grant:
             del self._by_user_code[grant.user_code]
 
+    def _check_client(self, client: AuthenticatedClient) -> None:
+        registration = self.engine._require_device_client(client)
+        self.config._check_client(registration.client_id)
+
     def start(
-        self, client_id: str, client: AuthenticatedClient, requested: tuple[str, ...]
+        self, client: AuthenticatedClient, requested: tuple[str, ...]
     ) -> tuple[str, str]:
-        self.config._check_client(client_id)
+        self._check_client(client)
         scopes = self.engine.device_scopes(client, requested)
         with self._lock:
             now = self.engine.now()
@@ -163,6 +167,7 @@ class DeviceStore:
     def poll(
         self, client: AuthenticatedClient, code: str, confirmation_code: str
     ) -> TokenSet:
+        self._check_client(client)
         with self._lock:
             now = self.engine.now()
             grant = self._by_device.get(code)
