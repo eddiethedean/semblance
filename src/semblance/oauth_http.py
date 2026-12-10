@@ -96,7 +96,12 @@ PayloadT = TypeVar("PayloadT")
 
 @dataclass(frozen=True)
 class OAuthConsentRequest:
-    """Safe, validated details for rendering an interactive consent page."""
+    """Details for rendering an interactive consent page.
+
+    ``client_id`` and ``redirect_uri`` match a registered client. ``scopes`` are
+    request-supplied text when the client does not restrict scopes, so
+    HTML-escape every field before interpolating it into markup.
+    """
 
     client_id: str
     scopes: tuple[str, ...]

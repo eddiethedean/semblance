@@ -42,3 +42,17 @@ def test_page_token_short_sig_rejected() -> None:
     with pytest.raises(FoundryError) as exc:
         codec.decode(short, "objects:acme:Employee")
     assert exc.value.error_name == "InvalidPageToken"
+
+
+def test_page_token_non_finite_offset_rejected() -> None:
+    codec = PageTokenCodec(rid_secret(42))
+    token = codec.encode("objects:acme:Employee", float("inf"), 1)  # type: ignore[arg-type]
+    with pytest.raises(FoundryError) as exc:
+        codec.decode(token, "objects:acme:Employee")
+    assert exc.value.error_name == "InvalidPageToken"
+
+
+def test_token_grant_repr_hides_token() -> None:
+    from semblance_foundry.config import TokenGrant
+
+    assert "s3cret-token" not in repr(TokenGrant("s3cret-token"))

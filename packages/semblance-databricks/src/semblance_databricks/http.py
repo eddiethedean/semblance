@@ -28,7 +28,7 @@ def require_int(value: Any, default: int, name: str) -> int:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise DatabricksError(
             400, "INVALID_PARAMETER_VALUE", f"{name} must be an integer"
         ) from exc

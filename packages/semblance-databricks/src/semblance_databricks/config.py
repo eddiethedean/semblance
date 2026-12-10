@@ -14,7 +14,7 @@ FailStage = Literal["before_validate", "before_write", "after_write"] | None
 class TokenGrant:
     """A token accepted in strict auth mode. Never log or echo ``token``."""
 
-    token: str
+    token: str = field(repr=False)
     scopes: tuple[str, ...] = ()
 
 
