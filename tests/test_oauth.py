@@ -808,12 +808,16 @@ def test_discovery_snapshots_provider_metadata_at_configuration_time() -> None:
     assert metadata["feature"] == {"enabled": True}
 
 
-def test_discovery_rejects_reserved_fields_and_endpoint_collisions() -> None:
-    with pytest.raises(ValueError, match="cannot replace generated fields"):
+@pytest.mark.parametrize("field", ["token_endpoint", "device_authorization_endpoint"])
+def test_discovery_rejects_reserved_fields(field: str) -> None:
+    with pytest.raises(ValueError, match=f"cannot replace generated fields: {field}"):
         OAuthDiscoveryConfig(
             paths=("/.well-known/oauth",),
-            additional_metadata={"token_endpoint": "https://wrong.example"},
+            additional_metadata={field: "https://wrong.example"},
         )
+
+
+def test_discovery_rejects_invalid_endpoint_configuration() -> None:
     with pytest.raises(ValueError, match="distinct literal paths"):
         OAuthDiscoveryConfig(paths=([],))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=r"absolute HTTP\(S\) URL"):

@@ -172,6 +172,7 @@ _DISCOVERY_FIELDS = frozenset(
     {
         "issuer",
         "authorization_endpoint",
+        "device_authorization_endpoint",
         "token_endpoint",
         "revocation_endpoint",
         "revocation_endpoint_auth_methods_supported",
