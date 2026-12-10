@@ -60,11 +60,14 @@ def _client(
     issuer: OAuthEngine,
     login: OAuthLoginConfig = _LOGIN,
     device: OAuthDeviceConfig | None = None,
+    *,
+    auto_approve: bool = True,
 ) -> TestClient:
     app = FastAPI()
     app.include_router(
         create_oauth_router(
             issuer,
+            auto_approve=auto_approve,
             login=login,
             device=device,
             introspection_path="/oauth/introspect",
@@ -285,6 +288,65 @@ def test_oidc_discovery_token_type_nonce_and_key_rotation() -> None:
         assert refreshed.status_code == 200
         replacement = refreshed.json()["access_token"]
         assert engine.resolve_access_token(replacement) is not None
+
+
+@pytest.mark.parametrize(
+    ("prompt", "redirect_uri", "auto_approve", "error"),
+    [
+        ("none", _CALLBACK, True, "login_required"),
+        ("none login", _CALLBACK, True, "invalid_request"),
+        ("login none", _CALLBACK, True, "invalid_request"),
+        ("none", "http://testserver/unregistered", True, "invalid_request"),
+        ("login", _CALLBACK, True, None),
+        ("none", _CALLBACK, False, "access_denied"),
+        ("none login", _CALLBACK, False, "invalid_request"),
+    ],
+)
+def test_oidc_browser_prompt_contract(
+    prompt: str, redirect_uri: str, auto_approve: bool, error: str | None
+) -> None:
+    pytest.importorskip("jwt")
+    pytest.importorskip("cryptography")
+    provider = OIDCProvider("http://testserver", "fixture-api")
+    engine = OAuthEngine(_CLIENTS, _POLICY, oidc=provider)
+    state = "client-state" if error is None else "fixture+state & continuation"
+
+    with _client(engine, auto_approve=auto_approve) as browser:
+        response = browser.get(
+            "/oauth/authorize",
+            params={
+                "response_type": "code",
+                "redirect_uri": redirect_uri,
+                "client_id": "browser",
+                "scope": "openid read",
+                "state": state,
+                "code_challenge": _CHALLENGE,
+                "code_challenge_method": "S256",
+                "prompt": prompt,
+            },
+        )
+        if error is None:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/html")
+            assert "<form" in response.text
+            tokens = _exchange(browser, _approve(browser, _transaction(response.text)))
+            assert provider.verify_identity(tokens["id_token"], "browser") is not None
+            return
+
+    assert "set-cookie" not in response.headers
+    assert "<form" not in response.text
+    if redirect_uri == _CALLBACK:
+        assert response.status_code == 302
+        location = urlsplit(response.headers["location"])
+        assert location._replace(query="").geturl() == _CALLBACK
+        assert parse_qs(location.query) == {
+            "error": [error],
+            "state": [state],
+        }
+    else:
+        assert response.status_code == 400
+        assert "location" not in response.headers
+        assert response.json()["error"] == error
 
 
 def test_oauth_and_oidc_clocks_share_expiry_boundary() -> None:
