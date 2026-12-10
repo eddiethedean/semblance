@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import ssl
 import threading
@@ -207,6 +208,45 @@ def test_ip_policy_normalizes_mapped_ipv4_peers(allow: str, deny: str) -> None:
     ):
         with TestClient(app, client=(peer, 30)) as client:
             assert client.get("/").status_code == expected, peer
+
+
+@pytest.mark.parametrize("before_authentication", [True, False], ids=["early", "late"])
+@pytest.mark.parametrize("burst", [None, 1], ids=["sliding-window", "token-bucket"])
+def test_ip_quota_shares_missing_peer_bucket(
+    before_authentication: bool, burst: int | None
+) -> None:
+    quota = Quota(
+        1, window=10, key="ip", burst=burst, before_authentication=before_authentication
+    )
+    controls = ControlsRuntime(Controls(quotas=(quota,)), clock=Clock())
+
+    def charge(peer: tuple[str, int] | None) -> None:
+        request = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/",
+                "headers": [],
+                "query_string": b"",
+                "client": peer,
+            }
+        )
+        if before_authentication:
+            asyncio.run(controls.guard(request, "GET /"))
+        else:
+            controls.throttle(request, "GET /")
+
+    charge(None)
+    with pytest.raises(ControlDenied) as limited:
+        charge(None)
+    assert limited.value.status == 429
+    assert limited.value.headers["Retry-After"] == "10"
+
+    charge(("192.0.2.6", 31))
+    with pytest.raises(ControlDenied) as limited:
+        charge(("192.0.2.6", 32))
+    assert limited.value.status == 429
+    charge(("192.0.2.7", 33))
 
 
 @pytest.mark.parametrize(
