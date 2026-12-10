@@ -77,8 +77,10 @@ For a declared token → page map (not adapter page-token codecs), pass `page_ta
 Without a table, Semblance generates a single `PageSlice` as a response model.
 If a security policy limits row visibility, Semblance filters the generated
 items before projecting or serializing them. It returns a null `next_page_token`
-when the page is empty or any row was filtered out. Use `PageTable` to test
-navigation through declared pages under a row visibility policy.
+when the page is empty or any row was filtered out. The filtered page must
+satisfy the declared response model. If a constraint such as a minimum item
+count makes that impossible, the simulator returns HTTP 500. Use `PageTable`
+to test navigation through declared pages under a row visibility policy.
 
 ```python
 from semblance import PageSlice, PageTable
