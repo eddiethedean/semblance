@@ -4,7 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 from sys import maxsize
-from typing import Annotated
+from typing import Annotated, Literal
 
 import pytest
 from fastapi import Request
@@ -32,6 +32,7 @@ from semblance.security import (
     SecurityRequirement,
     SecurityRuntime,
 )
+from semblance.security_controls import Controls, Quota
 from semblance.testing import test_client as make_client
 
 
@@ -58,6 +59,70 @@ class Invoice(BaseModel):
 class PublicInvoice(BaseModel):
     id: str
     amount: int
+
+
+@pytest.mark.parametrize(
+    ("key", "missing_subjects"),
+    [
+        ("subject", (None, None)),
+        ("tenant", ("alice", "bob")),
+        ("credential", (None, None)),
+    ],
+)
+def test_missing_identity_quota_keys_share_only_their_own_bucket(
+    key: Literal["subject", "tenant", "credential"],
+    missing_subjects: tuple[str | None, str | None],
+) -> None:
+    def verify(request: Request, runtime: SecurityRuntime) -> CredentialEvidence | None:
+        subject = request.headers.get("X-Fixture-Subject")
+        if subject is None:
+            return None
+        return CredentialEvidence(subject, "" if subject == "empty" else subject)
+
+    profile = SecurityProfile(
+        principals={
+            "alice": Principal("alice"),
+            "bob": Principal("bob"),
+            "empty": Principal("empty", tenant=""),
+            "named": Principal("named", tenant="north"),
+        },
+        schemes={"fixture": CredentialScheme("custom", verifier=verify)},
+        default=SecurityPolicy(requirements=(("fixture",), ())),
+        controls=Controls(
+            quotas=(
+                Quota(1, window=10, key=key, operations=("GET /records",)),
+                Quota(1, window=10, key=key, operations=("GET /other",)),
+            )
+        ),
+        clock=lambda: 0.0,
+    )
+    api = SemblanceAPI(security_profile=profile)
+    for path in ("/records", "/other"):
+        api.get(path, input=Query, output=PublicInvoice)(lambda: None)
+
+    first_missing, second_missing = (
+        {"X-Fixture-Subject": subject} if subject is not None else {}
+        for subject in missing_subjects
+    )
+    populated = {"X-Fixture-Subject": "empty"}
+
+    with (
+        make_client(api.as_fastapi()) as client,
+        make_client(api.as_fastapi()) as other,
+    ):
+        assert client.get("/records", headers=first_missing).status_code == 200
+        limited = client.get("/records", headers=second_missing)
+        assert limited.status_code == 429
+        assert limited.headers["Retry-After"] == "10"
+
+        assert client.get("/records", headers=populated).status_code == 200
+        assert client.get("/records", headers=populated).status_code == 429
+        assert (
+            client.get("/records", headers={"X-Fixture-Subject": "named"}).status_code
+            == 200
+        )
+        assert client.get("/other", headers=second_missing).status_code == 200
+        assert other.get("/records", headers=second_missing).status_code == 200
 
 
 @pytest.mark.parametrize(
