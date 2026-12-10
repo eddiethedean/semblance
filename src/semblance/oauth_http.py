@@ -293,15 +293,12 @@ def _absolute_url(
     root_path = request.scope.get("root_path", "").rstrip("/")
     # The ASGI root already includes the outer app prefix and any mounts.
     base_path = base.path.rstrip("/") if endpoint_base_url is not None else ""
-    app_root_path = request.scope.get("app_root_path", "").rstrip("/")
-    if root_path and base_path.endswith(root_path):
-        root_path = ""
-    elif (
-        app_root_path
-        and root_path.startswith(app_root_path + "/")
-        and base_path.endswith(app_root_path)
-    ):
-        root_path = root_path[len(app_root_path) :]
+    if base_path:
+        # Find the longest whole-segment root prefix already in the public base.
+        root_prefix = root_path
+        while root_prefix and not base_path.endswith(root_prefix):
+            root_prefix = root_prefix.rpartition("/")[0]
+        root_path = root_path[len(root_prefix) :]
     endpoint_path = base_path + root_path + route_prefix + path
     return str(urlunsplit((base.scheme, base.netloc, endpoint_path, "", "")))
 

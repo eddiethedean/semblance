@@ -709,6 +709,35 @@ def test_discovery_urls_include_router_prefix_root_path_and_public_base(
     assert metadata["revocation_endpoint"] == f"{public_base}/auth/revoke"
 
 
+def test_discovery_public_base_can_include_an_intermediate_mount() -> None:
+    app = FastAPI()
+    region = FastAPI()
+    workspace = FastAPI()
+    workspace.include_router(
+        create_client_credentials_router(
+            OAuthEngine((_SERVICE,), _POLICY),
+            discovery=OAuthDiscoveryConfig(
+                paths=("/metadata",),
+                endpoint_base_url="http://testserver/gateway/region",
+            ),
+        )
+    )
+    app.mount("/region", region)
+    region.mount("/workspace", workspace)
+
+    with TestClient(app, root_path="/gateway") as client:
+        response = client.get("/gateway/region/workspace/metadata")
+        assert response.status_code == 200
+        endpoint = response.json()["token_endpoint"]
+        assert endpoint == "http://testserver/gateway/region/workspace/oauth/token"
+        issued = client.post(
+            endpoint,
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+        assert issued.status_code == 200
+
+
 @pytest.mark.parametrize(
     "router_factory", [create_oauth_router, create_client_credentials_router]
 )
