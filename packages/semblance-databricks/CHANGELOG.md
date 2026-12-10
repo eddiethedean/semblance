@@ -17,6 +17,10 @@ All notable changes to `semblance-databricks` are documented in this file.
   an optional absolute session lifetime.
 - Verify the pinned SDK consent callback and rotated refresh flow over loopback HTTP.
 
+### Changed
+
+- Use core Semblance's OAuth engine and router. Requires `semblance>=0.11.0,<1.0`.
+
 ## [0.2.0] - 2026-10-27
 
 ### Changed
@@ -73,8 +77,7 @@ Workspace compute / jobs / artifacts / permissions / SQL-statement MVP (Phase 10
 - DBFS put stores base64 contents and refuses path traversal in the temp-dir backend
 
 [Unreleased]: https://github.com/eddiethedean/semblance/compare/databricks-v0.4.0...HEAD
-[0.4.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.3.0...databricks-v0.4.0
-[0.3.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.2.0...databricks-v0.3.0
+[0.4.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.2.0...databricks-v0.4.0
 [0.2.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.2...databricks-v0.2.0
 [0.1.2]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.1...databricks-v0.1.2
 [0.1.1]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.0...databricks-v0.1.1

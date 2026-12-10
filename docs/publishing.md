@@ -9,8 +9,8 @@ This repository publishes independently versioned packages:
 | `semblance-databricks` | 0.4.0 | `databricks-v0.4.0` | https://pypi.org/project/semblance-databricks/ |
 
 Publish core Semblance 0.11.0 first. Confirm its wheel is available from PyPI
-before tagging Foundry 0.3.0, which depends on that core release. Python
-support details are in the [Python 3.11 migration plan](python_311_migration_plan.md).
+before tagging either adapter. Both require `semblance>=0.11.0,<1.0`.
+Python support details are in the [Python 3.11 migration plan](python_311_migration_plan.md).
 
 Tagging is the release. Pushing a matching tag runs [.github/workflows/release.yml](https://github.com/eddiethedean/semblance/blob/main/.github/workflows/release.yml): lint, typecheck, tests, security, then build and upload **only** the package that matches the tag. The workflow refuses to publish if the tag version does not equal the version in that package's `pyproject.toml`.
 
@@ -31,7 +31,7 @@ Each adapter publisher must match this exactly:
 | Workflow filename | `release.yml` |
 | Environment | *empty* (do not set a GitHub Environment on the job or on PyPI) |
 
-For a project that does not exist yet, add a **pending** publisher with that project's name (`semblance-databricks`). The first successful `databricks-v*` tag creates the PyPI project.
+Both adapter projects already exist on PyPI. Manage each publisher in its project's PyPI settings.
 
 ## Release checklist
 
@@ -40,7 +40,7 @@ For a project that does not exist yet, add a **pending** publisher with that pro
 3. Changelog section dated (not `Unreleased`) with compare/tag links.
 4. Foundry README / docs still say unofficial / not affiliated with Palantir.
 5. Databricks README / docs still say unofficial / not affiliated with Databricks.
-6. Commit the version bump, push `main`, then tag:
+6. Tag the release commit on `main` after its CI run passes.
 
 ```bash
 # Core Semblance
@@ -51,7 +51,7 @@ git push origin v0.11.0
 git tag foundry-v0.3.0
 git push origin foundry-v0.3.0
 
-# Databricks adapter (separate tag, separate PyPI project)
+# Databricks adapter, after Semblance 0.11.0 is available on PyPI
 git tag databricks-v0.4.0
 git push origin databricks-v0.4.0
 ```
@@ -64,19 +64,22 @@ From the project root, for Test PyPI or a local check:
 
 ```bash
 pip install build twine
-python -m build                          # semblance
-python -m build packages/semblance-foundry
-python -m build packages/semblance-databricks
-twine check dist/* packages/semblance-foundry/dist/* packages/semblance-databricks/dist/*
+artifacts=$(mktemp -d)
+python -m build --outdir "$artifacts/core" .
+python -m build --outdir "$artifacts/foundry" packages/semblance-foundry
+python -m build --outdir "$artifacts/databricks" packages/semblance-databricks
+python scripts/check_package_artifacts.py "$artifacts"
+twine check --strict "$artifacts"/{core,foundry,databricks}/*
 ```
 
-Upload only if you are **not** using the GitHub release workflow for that version:
+Use one publishing method for each version. For a manual release, upload just
+the files for the target package. This example uploads core:
 
 ```bash
-TWINE_USERNAME=__token__ TWINE_PASSWORD=pypi-YOUR_TOKEN twine upload dist/*
+TWINE_USERNAME=__token__ TWINE_PASSWORD=pypi-YOUR_TOKEN twine upload "$artifacts/core/"*
 ```
 
-Test PyPI: `twine upload --repository testpypi dist/*`
+To upload core to Test PyPI, run `twine upload --repository testpypi "$artifacts/core/"*`.
 
 ## After publishing
 

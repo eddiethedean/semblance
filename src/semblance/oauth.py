@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from math import ceil
 from threading import Lock
 from time import monotonic
+from typing import Literal
 from urllib.parse import urlsplit
 from weakref import WeakSet
 
@@ -22,17 +23,53 @@ __all__ = [
     "ClientRegistration",
     "OAuthEngine",
     "OAuthError",
+    "OAuthGrantType",
     "OAuthPolicy",
+    "OAuthClientAuthenticationMethod",
     "TokenSet",
 ]
 
+OAuthGrantType = Literal["authorization_code", "client_credentials", "refresh_token"]
+OAuthClientAuthenticationMethod = Literal[
+    "none", "client_secret_basic", "client_secret_post"
+]
+
+_OAUTH_GRANT_TYPES: tuple[OAuthGrantType, ...] = (
+    "client_credentials",
+    "authorization_code",
+    "refresh_token",
+)
+_OAUTH_CLIENT_AUTHENTICATION_METHODS: tuple[OAuthClientAuthenticationMethod, ...] = (
+    "client_secret_basic",
+    "client_secret_post",
+    "none",
+)
 _CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 
 
+def _validate_options(
+    value: tuple[str, ...],
+    *,
+    name: str,
+    supported: tuple[str, ...],
+    allow_empty: bool,
+) -> None:
+    if not isinstance(value, tuple) or (not allow_empty and not value):
+        valid = False
+    else:
+        valid = not any(
+            not isinstance(item, str) or item not in supported for item in value
+        ) and len(set(value)) == len(value)
+    if not valid:
+        choices = ", ".join(supported)
+        qualifier = "tuple" if allow_empty else "nonempty tuple"
+        raise ValueError(f"{name} must be a {qualifier} of: {choices}")
+
+
 @dataclass(frozen=True)
 class OAuthPolicy:
-    """Token lifetimes and retry grace in seconds for a local OAuth simulation."""
+    """Token lifetimes and capabilities for a local OAuth simulation."""
 
     access_token_ttl: int
     code_ttl: int
@@ -42,6 +79,12 @@ class OAuthPolicy:
     rotate_refresh_tokens: bool = field(default=True, kw_only=True)
     refresh_absolute_ttl: int | None = field(default=None, kw_only=True)
     allow_refresh_scope_in_client_credentials: bool = field(default=True, kw_only=True)
+    grant_types: tuple[OAuthGrantType, ...] = field(
+        default=_OAUTH_GRANT_TYPES, kw_only=True
+    )
+    client_authentication_methods: tuple[OAuthClientAuthenticationMethod, ...] = field(
+        default=_OAUTH_CLIENT_AUTHENTICATION_METHODS, kw_only=True
+    )
 
     def __post_init__(self) -> None:
         lifetimes = (self.access_token_ttl, self.code_ttl, self.refresh_idle_ttl)
@@ -59,6 +102,25 @@ class OAuthPolicy:
             raise ValueError(
                 "OAuth client-credentials refresh-scope policy must be a boolean"
             )
+        _validate_options(
+            self.grant_types,
+            name="OAuth grant types",
+            supported=_OAUTH_GRANT_TYPES,
+            allow_empty=False,
+        )
+        if (
+            "refresh_token" in self.grant_types
+            and "authorization_code" not in self.grant_types
+        ):
+            raise ValueError(
+                "OAuth refresh-token grants require authorization-code grants"
+            )
+        _validate_options(
+            self.client_authentication_methods,
+            name="OAuth client authentication methods",
+            supported=_OAUTH_CLIENT_AUTHENTICATION_METHODS,
+            allow_empty=False,
+        )
         if self.refresh_absolute_ttl is not None and (
             type(self.refresh_absolute_ttl) is not int
             or self.refresh_absolute_ttl < self.refresh_idle_ttl
@@ -79,6 +141,10 @@ class ClientRegistration:
     redirect_uris: tuple[str, ...] = ()
     scopes: tuple[str, ...] | None = None
     allow_client_credentials: bool = True
+    grant_types: tuple[OAuthGrantType, ...] | None = field(default=None, kw_only=True)
+    client_authentication_methods: (
+        tuple[OAuthClientAuthenticationMethod, ...] | None
+    ) = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not self.client_id or self.client_secret == "":
@@ -87,6 +153,46 @@ class ClientRegistration:
             )
         if type(self.allow_client_credentials) is not bool:
             raise ValueError("OAuth client-credentials capability must be a boolean")
+        if self.grant_types is not None:
+            _validate_options(
+                self.grant_types,
+                name="OAuth client grant types",
+                supported=_OAUTH_GRANT_TYPES,
+                allow_empty=True,
+            )
+            if "authorization_code" in self.grant_types and not self.redirect_uris:
+                raise ValueError(
+                    "OAuth authorization-code clients require a registered redirect URI"
+                )
+            if "client_credentials" in self.grant_types and (
+                self.client_secret is None or not self.allow_client_credentials
+            ):
+                raise ValueError(
+                    "OAuth client-credentials grant requires a confidential client enabled for the grant"
+                )
+            if (
+                "refresh_token" in self.grant_types
+                and "authorization_code" not in self.grant_types
+            ):
+                raise ValueError(
+                    "OAuth client refresh-token grants require authorization-code grants"
+                )
+        if self.client_authentication_methods is not None:
+            _validate_options(
+                self.client_authentication_methods,
+                name="OAuth client authentication methods",
+                supported=_OAUTH_CLIENT_AUTHENTICATION_METHODS,
+                allow_empty=True,
+            )
+            methods = set(self.client_authentication_methods)
+            if self.client_secret is None and methods - {"none"}:
+                raise ValueError(
+                    "Public OAuth clients can only use the none authentication method"
+                )
+            if self.client_secret is not None and "none" in methods:
+                raise ValueError(
+                    "Confidential OAuth clients cannot use the none authentication method"
+                )
         for uri in self.redirect_uris:
             url = urlsplit(uri)
             if (
@@ -99,6 +205,12 @@ class ClientRegistration:
                 raise ValueError(
                     "OAuth redirect URIs must be absolute HTTP(S) URLs without fragments or credentials"
                 )
+            try:
+                url.port
+            except ValueError:
+                raise ValueError(
+                    "OAuth redirect URI contains an invalid port"
+                ) from None
 
 
 @dataclass(frozen=True, eq=False)
@@ -267,6 +379,20 @@ class OAuthEngine:
         }
         self._policy = policy
         self._clock = clock
+        for client in clients:
+            methods = client.client_authentication_methods
+            if methods is not None and not set(methods).issubset(
+                policy.client_authentication_methods
+            ):
+                raise ValueError(
+                    "OAuth client authentication methods must be supported by the issuer"
+                )
+            if self.grant_types_for_client(client.client_id) and not (
+                self.client_authentication_methods_for(client.client_id)
+            ):
+                raise ValueError(
+                    "OAuth clients with enabled grants require a compatible authentication method"
+                )
         # Denied requests can be discarded by the caller without retaining state.
         self._prepared: WeakSet[AuthorizationRequest] = WeakSet()
         self._codes: dict[str, _AuthorizationCode] = {}
@@ -282,19 +408,126 @@ class OAuthEngine:
         """Return the policy scope used by the HTTP layer to request refresh tokens."""
         return self._policy.refresh_scope
 
-    def authenticate(self, client_id: str, secret: str | None) -> AuthenticatedClient:
+    @property
+    def grant_types(self) -> tuple[OAuthGrantType, ...]:
+        """Return the grant types enabled by this issuer."""
+        return self._policy.grant_types
+
+    @property
+    def client_authentication_methods(
+        self,
+    ) -> tuple[OAuthClientAuthenticationMethod, ...]:
+        """Return the client authentication methods enabled by this issuer."""
+        return self._policy.client_authentication_methods
+
+    @property
+    def scopes_supported(self) -> tuple[str, ...]:
+        """Return the ordered set of scopes configured for this issuer."""
+        scopes = dict.fromkeys(
+            scope
+            for client in self._clients.values()
+            for scope in (client.scopes or ())
+        )
+        if self._policy.refresh_scope is not None:
+            scopes.setdefault(self._policy.refresh_scope, None)
+        return tuple(scopes)
+
+    def grant_types_for_client(self, client_id: str) -> tuple[OAuthGrantType, ...]:
+        """Return the enabled grant types usable by one registered client."""
+        client = self._clients.get(client_id)
+        if client is None:
+            raise OAuthError("unauthorized_client", "Unknown OAuth client.")
+        return tuple(
+            grant
+            for grant in self._policy.grant_types
+            if self._client_supports_grant(client, grant)
+        )
+
+    def client_authentication_methods_for(
+        self, client_id: str
+    ) -> tuple[OAuthClientAuthenticationMethod, ...]:
+        """Return issuer methods compatible with one registered client's type."""
+        client = self._clients.get(client_id)
+        if client is None:
+            raise OAuthError("unauthorized_client", "Unknown OAuth client.")
+        methods = client.client_authentication_methods
+        if methods is None:
+            compatible = (
+                {"none"}
+                if client.client_secret is None
+                else {"client_secret_basic", "client_secret_post"}
+            )
+            return tuple(
+                method
+                for method in self._policy.client_authentication_methods
+                if method in compatible
+            )
+        return methods
+
+    def authenticate(
+        self,
+        client_id: str,
+        secret: str | None,
+        *,
+        method: OAuthClientAuthenticationMethod | None = None,
+    ) -> AuthenticatedClient:
         """Return this engine's client handle after verifying its credentials."""
         client = self._clients.get(client_id)
-        if client is not None:
+        if method is None and client is not None:
+            available = self.client_authentication_methods_for(client_id)
+            if secret is None:
+                method = "none" if "none" in available else None
+            elif "client_secret_post" in available:
+                method = "client_secret_post"
+            elif "client_secret_basic" in available:
+                method = "client_secret_basic"
+            else:
+                method = None
+        if (
+            client is not None
+            and method is not None
+            and method in self._policy.client_authentication_methods
+            and method in self.client_authentication_methods_for(client_id)
+        ):
             registered_secret = client.client_secret
-            if registered_secret is None:
-                if secret is None:
+            if method == "none":
+                if registered_secret is None and secret is None:
                     return self._client_handles[client_id]
-            elif secret is not None and hmac.compare_digest(
-                secret.encode("utf-8"), registered_secret.encode("utf-8")
+            elif (
+                registered_secret is not None
+                and secret is not None
+                and hmac.compare_digest(
+                    secret.encode("utf-8"), registered_secret.encode("utf-8")
+                )
             ):
                 return self._client_handles[client_id]
         raise OAuthError("invalid_client", "Invalid client credentials.")
+
+    def _client_supports_grant(
+        self, client: ClientRegistration, grant_type: OAuthGrantType
+    ) -> bool:
+        if client.grant_types is not None:
+            return grant_type in client.grant_types
+        if grant_type == "client_credentials":
+            return client.client_secret is not None and client.allow_client_credentials
+        if grant_type == "authorization_code":
+            return bool(client.redirect_uris)
+        # Legacy registrations could receive refresh tokens through an
+        # authorization-code grant. A configured refresh scope controls how the
+        # HTTP layer requests one, while direct engine callers may request it.
+        return bool(client.redirect_uris)
+
+    def _require_grant(
+        self, client: ClientRegistration, grant_type: OAuthGrantType
+    ) -> None:
+        if grant_type not in self._policy.grant_types:
+            raise OAuthError(
+                "unsupported_grant_type", "The requested grant is unsupported."
+            )
+        if not self._client_supports_grant(client, grant_type):
+            raise OAuthError(
+                "unauthorized_client", "This client is not enabled for this grant."
+            )
 
     def _require_client(self, handle: AuthenticatedClient) -> ClientRegistration:
         if (
@@ -348,10 +581,15 @@ class OAuthEngine:
         allow_refresh: bool = False,
     ) -> AuthorizationRequest:
         """Validate a PKCE request and bind its redirect, client, and scopes."""
+        if "authorization_code" not in self._policy.grant_types:
+            raise OAuthError(
+                "unsupported_response_type", "Authorization-code grants are disabled."
+            )
         callback = self.authorization_redirect(
             client_id=client_id, redirect_uri=redirect_uri
         )
         client = self._clients[client_id]
+        self._require_grant(client, "authorization_code")
         if response_type != "code":
             raise OAuthError("unsupported_response_type", "Use response_type=code.")
         if challenge_method != "S256" or not _CHALLENGE.fullmatch(challenge):
@@ -359,6 +597,10 @@ class OAuthEngine:
                 "invalid_request", "A valid S256 PKCE challenge is required."
             )
         scopes = self._validate_scopes(client, requested_scopes)
+        allow_refresh = allow_refresh and "refresh_token" in self._policy.grant_types
+        allow_refresh = allow_refresh and self._client_supports_grant(
+            client, "refresh_token"
+        )
         if allow_refresh and self._policy.refresh_scope is not None:
             scopes = (*scopes, self._policy.refresh_scope)
         request = AuthorizationRequest(
@@ -404,6 +646,7 @@ class OAuthEngine:
         client = self._require_client(handle)
         if not code or not verifier:
             raise OAuthError("invalid_request", "code and code_verifier are required.")
+        self._require_grant(client, "authorization_code")
         with self._lock:
             now = self._clock()
             self._cleanup_expired_grants(now)
@@ -453,7 +696,8 @@ class OAuthEngine:
     ) -> TokenSet:
         """Issue an access token for an authenticated confidential client."""
         client = self._require_client(handle)
-        if client.client_secret is None or not client.allow_client_credentials:
+        self._require_grant(client, "client_credentials")
+        if client.client_secret is None:
             raise OAuthError(
                 "unauthorized_client", "This client is not enabled for this grant."
             )
@@ -566,6 +810,7 @@ class OAuthEngine:
         client = self._require_client(handle)
         if not token:
             raise OAuthError("invalid_request", "refresh_token is required.")
+        self._require_grant(client, "refresh_token")
         with self._lock:
             now = self._clock()
             self._cleanup_expired_grants(now)

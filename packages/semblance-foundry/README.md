@@ -6,7 +6,7 @@ This package is **not affiliated with, endorsed by, or equivalent to Palantir**.
 
 Verified against public API v2 documentation dated **2026-08-18**. See `compatibility.yaml` (also served at `/.well-known/foundry-mock-compatibility.json`).
 
-Requires Python 3.11+ and `semblance>=0.11.0,<1.0`. Python 3.10 users can use Foundry 0.1.x with `semblance<0.10`.
+Version 0.3.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`.
 
 ## Install
 
@@ -24,14 +24,15 @@ pip install -e ".[dev]"
 pip install -e "packages/semblance-foundry[dev]"
 ```
 
-Optional official SDK extra (not installed in default CI):
+To run the Python SDK compatibility tests from the repository root, add the
+`[sdk]` extra to the editable adapter install.
 
 ```bash
-pip install "semblance-foundry[sdk]"
-pytest packages/semblance-foundry/tests -m sdk
+python -m pip install -e "packages/semblance-foundry[dev,sdk]"
+python -m pytest packages/semblance-foundry/tests/compat/test_sdk.py -m sdk
 ```
 
-Pinned SDK: `foundry-platform-sdk==1.101.0`. Untested SDK versions are not implied compatible.
+CI tests `foundry-platform-sdk==1.101.0` and the TypeScript OAuth client `@osdk/oauth@1.16.0`. See the [Foundry guide](https://semblance.readthedocs.io/en/latest/guides/foundry/#testing-with-the-official-sdk) for the Chromium test setup.
 
 ## Quick start (HTTP)
 
@@ -150,7 +151,7 @@ access token can still revoke its grant while the refresh token remains valid.
 For a client credentials token, revocation invalidates that token. Repeated
 revocations return HTTP 200.
 
-See the [runnable same-origin browser example](../../examples/foundry_browser_oauth/README.md)
+See the [runnable same-origin browser example](https://github.com/eddiethedean/semblance/tree/main/examples/foundry_browser_oauth)
 for a pinned `@osdk/oauth` client that signs in, reads fixture data, refreshes,
 and signs out.
 

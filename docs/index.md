@@ -9,7 +9,7 @@ Semblance turns request and response schemas into a running FastAPI app. Bind re
 
 ## A working API in one file
 
-Requires **Python 3.11+**. Semblance 0.10.0 is the first release that drops Python 3.10; use `semblance<0.10` on Python 3.10. FastAPI, Pydantic, Polyfactory, and Uvicorn are installed with Semblance.
+Requires **Python 3.11+**. Installing Semblance also installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
 
 ```bash
 pip install semblance
@@ -80,6 +80,7 @@ The decorated function registers the route. Its body is a placeholder; Semblance
 | Bind responses to inputs or other fields | [Input and output binding](guides/input-output-binding.md), [advanced links](guides/advanced-links.md) |
 | Keep created resources between requests | [Stateful mode](guides/stateful-mode.md) |
 | Test retries, errors, latency, or rate limits | [Simulation options](guides/simulation-options.md) |
+| Issue local OAuth tokens or test browser sign-in | [OAuth simulation](guides/oauth.md), [custom provider example](examples/custom_oauth_provider.md) |
 | Test a client without starting a server | [Testing](guides/testing.md) |
 | Browse working requests and responses | [Examples](examples/README.md) |
 | Look up an option | [API reference](api/index.md), [CLI](guides/cli.md) |
@@ -90,8 +91,8 @@ Install adapters separately when your client expects a particular external API. 
 
 | Package | Simulated API | Guide |
 |---|---|---|
-| `semblance-foundry` | Selected Foundry API v2 ontology operations | [Foundry adapter](guides/foundry.md) |
-| `semblance-databricks` | Selected Databricks workspace REST operations | [Databricks adapter](guides/databricks.md) |
+| `semblance-foundry` | Selected Foundry API v2 ontology operations and Multipass OAuth | [Foundry adapter](guides/foundry.md) |
+| `semblance-databricks` | Selected Databricks workspace REST operations and workspace OAuth | [Databricks adapter](guides/databricks.md) |
 
 ## Project resources
 

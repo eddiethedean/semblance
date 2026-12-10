@@ -6,7 +6,7 @@
 - **Import package:** `semblance_databricks`
 - **Repository:** developed alongside `semblance` under `packages/semblance-databricks/`,
   independently versioned and publishable
-- **Status:** workspace REST phases A–D and Databricks OAuth PRs 1–2 are implemented. Tag `databricks-v0.4.0` to publish this release.
+- **Status:** workspace REST phases A–D and Databricks workspace OAuth are implemented. See the [publishing guide](publishing.md) for the 0.4.0 release order and tag.
 - **Roadmap mapping:** [Phase 10](roadmap.md#phase-10-external-api-mock-packages-databricks)
   is phases A–D (workspace compute, jobs, artifacts, permissions, SQL statements).
   Unity Catalog, Model Serving, and DLT are post–Phase 10.

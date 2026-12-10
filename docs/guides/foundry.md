@@ -12,7 +12,7 @@ pip install "semblance-foundry[test]"
 
 For CLI-only use, install `semblance-foundry` without the `[test]` extra.
 
-Requires Python 3.11+ and `semblance` 0.10.x. Python 3.10 users can use Foundry 0.1.x with `semblance<0.10`. Verified against public API v2 documentation dated **2026-08-18**.
+Foundry adapter 0.3.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`. The ontology operations were checked against public API v2 documentation dated **2026-08-18**.
 
 ## Quick start
 
@@ -64,6 +64,19 @@ exercise refresh token rotation. The mock accepts retries for 60 seconds,
 rejects later reuse, and invalidates the grant. SDK sign-out calls
 `POST /multipass/api/oauth2/revoke_token`.
 
+The shared engine uses one-hour access tokens, ten-minute authorization codes,
+30-day refresh-token idle lifetime, `offline_access` for refresh, a 60-second
+retry grace period for rotated tokens, rotation enabled, and no absolute
+session cap. Confidential clients accept HTTP Basic and form credentials;
+public clients use `none`. Basic credentials use form-url-encoding rules. The
+adapter does not expose OAuth discovery metadata. Automatic approval is the
+default. Interactive consent is opt-in and each pending browser transaction
+expires after five minutes. Keep `oauth_auto_approve=True` (the default) to
+present the consent page when `oauth_consent_mode="interactive"` is set.
+
+See the [core OAuth configuration reference](oauth.md#configuration-reference)
+for the shared policy, client, discovery, consent, and response-format options.
+
 See the [same-origin OSDK browser example](https://github.com/eddiethedean/semblance/tree/main/examples/foundry_browser_oauth)
 for a runnable app that signs in, reads fixture data, refreshes, and signs out.
 
@@ -90,7 +103,7 @@ Set `allow_origins` to the frontend's exact origin. Register the frontend's
 callback URL separately. CORS must wrap the mock so it can answer preflight
 requests before strict bearer authentication runs.
 
-## What 0.1.0 covers
+## Ontology API coverage
 
 | Level | Operations |
 |---|---|
@@ -100,7 +113,7 @@ requests before strict bearer authentication runs.
 
 Unknown paths return a Foundry-style 404. Apply / applyBatch return `501 UnsupportedOperation` only when `auth=strict`; otherwise 404.
 
-Not in 0.1.0: aggregates, object sets, datasets, transactions, orchestration, streams.
+Unsupported operations also include aggregates, object sets, datasets, transactions, orchestration, and streams.
 
 The live compatibility table is also served at `/.well-known/foundry-mock-compatibility.json`.
 
@@ -118,23 +131,25 @@ List endpoints use `pageSize` / `pageToken` / `nextPageToken`. Tokens are opaque
 
 ## Testing with the official SDK
 
-The optional SDK tests run `foundry-platform-sdk==1.101.0` against a local
-server. They exercise token issuance and authenticated ontology requests.
-The public client test also exercises sign-in, refresh, and sign-out.
+CI runs `foundry-platform-sdk==1.101.0` against a local server to check token
+issuance, authenticated ontology requests, browser sign-in, refresh, and
+sign-out. To run the Python SDK tests from the repository root, install the
+core and adapter from the same checkout.
 
 ```bash
-pip install "semblance-foundry[sdk]"
-pytest packages/semblance-foundry/tests -m sdk
+python -m pip install -e ".[dev]" -e "packages/semblance-foundry[dev,sdk]"
+python -m pytest packages/semblance-foundry/tests/compat/test_sdk.py -m sdk
 ```
 
 The TypeScript compatibility test runs the published `@osdk/oauth@1.16.0`
-browser build in Chromium and sends real HTTP requests to the local mock.
+browser build in Chromium and sends HTTP requests to the local mock. Use
+Node.js 22, as in CI.
 
 ```bash
 osdk_tests=packages/semblance-foundry/tests/compat/typescript
 npm ci --prefix "$osdk_tests"
 npm exec --prefix "$osdk_tests" -- playwright install chromium
-pytest packages/semblance-foundry/tests/compat/test_typescript_sdk.py -m sdk
+python -m pytest packages/semblance-foundry/tests/compat/test_typescript_sdk.py -m sdk
 ```
 
 Set `SEMBLANCE_CHROMIUM_CHANNEL=chrome` to use an installed Google Chrome
@@ -142,5 +157,5 @@ instead of downloading Playwright's Chromium.
 
 ## Further reading
 
-- Package README: `packages/semblance-foundry/README.md`
+- [Foundry package README](https://github.com/eddiethedean/semblance/blob/main/packages/semblance-foundry/README.md)
 - [Foundry package plan](../semblance_foundry_plan.md) (milestones beyond ontology-read)

@@ -3,18 +3,48 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Literal
-from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
+import hmac
+import secrets
+from collections.abc import Callable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field
+from hashlib import sha256
+from html import escape as html_escape
+from threading import Lock
+from time import monotonic
+from types import MappingProxyType
+from typing import Any, Generic, Literal, TypeVar
+from urllib.parse import (
+    parse_qsl,
+    quote,
+    unquote_plus,
+    urlencode,
+    urlsplit,
+    urlunsplit,
+)
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from semblance.oauth import OAuthEngine, OAuthError, TokenSet
+from semblance.oauth import (
+    AuthorizationRequest,
+    OAuthClientAuthenticationMethod,
+    OAuthEngine,
+    OAuthError,
+    OAuthGrantType,
+    TokenSet,
+)
 
-__all__ = ["OAuthPaths", "create_client_credentials_router", "create_oauth_router"]
+__all__ = [
+    "OAuthDiscoveryConfig",
+    "OAuthConsentRequest",
+    "OAuthConsentStore",
+    "OAuthPaths",
+    "OAuthResponseFormatter",
+    "create_client_credentials_router",
+    "create_oauth_router",
+]
 
 _NO_CACHE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 _GRANT_FIELDS = {
@@ -22,6 +52,9 @@ _GRANT_FIELDS = {
     "authorization_code": ("code", "code_verifier"),
     "refresh_token": ("refresh_token",),
 }
+_CONSENT_COOKIE_PREFIX = "semblance_oauth_consent_"
+_CONSENT_TTL = 5 * 60
+_MAX_PENDING_CONSENTS = 1024
 
 
 class _OAuthTokenResponse(BaseModel):
@@ -37,14 +70,352 @@ class _OAuthErrorResponse(BaseModel):
     error_description: str
 
 
-_GRANT_ERRORS: dict[int | str, dict[str, object]] = {
-    400: {"model": _OAuthErrorResponse, "description": "Invalid OAuth request."},
-    401: {
-        "model": _OAuthErrorResponse,
-        "description": "Client authentication failed.",
-        "headers": {"WWW-Authenticate": {"schema": {"type": "string"}}},
+_DEFAULT_TOKEN_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "access_token": {"type": "string"},
+        "token_type": {"type": "string", "enum": ["Bearer"]},
+        "expires_in": {"type": "integer"},
+        "scope": {"type": "string"},
+        "refresh_token": {"type": "string"},
     },
+    "required": ["access_token", "token_type", "expires_in"],
 }
+_DEFAULT_ERROR_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "error": {"type": "string"},
+        "error_description": {"type": "string"},
+    },
+    "required": ["error", "error_description"],
+}
+
+
+PayloadT = TypeVar("PayloadT")
+
+
+@dataclass(frozen=True)
+class OAuthConsentRequest:
+    """Safe, validated details for rendering an interactive consent page."""
+
+    client_id: str
+    scopes: tuple[str, ...]
+    transaction_id: str
+    action_url: str
+
+
+@dataclass(frozen=True)
+class _ConsentTransaction:
+    authorization: AuthorizationRequest
+    state: str | None
+    expires_at: float
+    cookie_digest: str = field(repr=False)
+
+
+@dataclass
+class OAuthConsentStore:
+    """Pending browser consent shared by routers for one OAuth issuer."""
+
+    _transactions: dict[str, _ConsentTransaction] = field(default_factory=dict)
+    _lock: Lock = field(default_factory=Lock)
+
+
+@dataclass(frozen=True)
+class OAuthResponseFormatter(Generic[PayloadT]):
+    """Serialize an OAuth response body and describe it in OpenAPI."""
+
+    serializer: Callable[[PayloadT], Mapping[str, object]]
+    schema: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        if not callable(self.serializer):
+            raise ValueError("OAuth response formatter serializer must be callable")
+        if not isinstance(self.schema, Mapping) or not self.schema:
+            raise ValueError(
+                "OAuth response formatter schema must be a nonempty mapping"
+            )
+
+
+_DISCOVERY_FIELDS = frozenset(
+    {
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+        "revocation_endpoint",
+        "revocation_endpoint_auth_methods_supported",
+        "grant_types_supported",
+        "token_endpoint_auth_methods_supported",
+        "response_types_supported",
+        "code_challenge_methods_supported",
+        "scopes_supported",
+    }
+)
+
+
+def _valid_literal_path(path: str) -> bool:
+    return (
+        isinstance(path, str)
+        and path.startswith("/")
+        and not path.startswith("//")
+        and not any(char in "{}?#" or char.isspace() for char in path)
+    )
+
+
+@dataclass(frozen=True)
+class OAuthDiscoveryConfig:
+    """Opt-in OAuth metadata routes and provider-specific discovery fields."""
+
+    paths: tuple[str, ...]
+    issuer_path: str = "/"
+    issuer_url: str | None = None
+    endpoint_base_url: str | None = None
+    authorization_endpoint_url: str | None = None
+    additional_metadata: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.paths, tuple)
+            or not self.paths
+            or any(not _valid_literal_path(path) for path in self.paths)
+            or len(set(self.paths)) != len(self.paths)
+        ):
+            raise ValueError("OAuth discovery paths must be distinct literal paths")
+        if not _valid_literal_path(self.issuer_path):
+            raise ValueError("OAuth discovery issuer_path must be a literal path")
+        for name, value in (
+            ("issuer_url", self.issuer_url),
+            ("endpoint_base_url", self.endpoint_base_url),
+            ("authorization_endpoint_url", self.authorization_endpoint_url),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"OAuth discovery {name} must be an absolute HTTP(S) URL"
+                )
+            issuer = urlsplit(value)
+            if (
+                issuer.scheme not in ("http", "https")
+                or not issuer.netloc
+                or issuer.username is not None
+                or issuer.password is not None
+                or issuer.query
+                or issuer.fragment
+            ):
+                raise ValueError(
+                    f"OAuth discovery {name} must be an absolute HTTP(S) URL"
+                )
+        if not isinstance(self.additional_metadata, Mapping) or any(
+            not isinstance(name, str) or not name for name in self.additional_metadata
+        ):
+            raise ValueError("OAuth additional discovery metadata must use string keys")
+        conflicts = _DISCOVERY_FIELDS.intersection(self.additional_metadata)
+        if conflicts:
+            raise ValueError(
+                "OAuth additional discovery metadata cannot replace generated fields: "
+                + ", ".join(sorted(conflicts))
+            )
+        object.__setattr__(
+            self,
+            "additional_metadata",
+            MappingProxyType(deepcopy(dict(self.additional_metadata))),
+        )
+
+
+def _default_token_body(tokens: TokenSet) -> Mapping[str, object]:
+    body: dict[str, object] = {
+        "access_token": tokens.access_token,
+        "token_type": "Bearer",
+        "expires_in": tokens.expires_in,
+    }
+    if tokens.scopes:
+        body["scope"] = " ".join(tokens.scopes)
+    if tokens.refresh_token is not None:
+        body["refresh_token"] = tokens.refresh_token
+    return body
+
+
+def _default_error_body(error: OAuthError) -> Mapping[str, object]:
+    return {"error": error.error, "error_description": error.description}
+
+
+_DEFAULT_TOKEN_FORMATTER = OAuthResponseFormatter(
+    _default_token_body, _DEFAULT_TOKEN_SCHEMA
+)
+_DEFAULT_ERROR_FORMATTER = OAuthResponseFormatter(
+    _default_error_body, _DEFAULT_ERROR_SCHEMA
+)
+
+
+def _response_documentation(
+    description: str, schema: Mapping[str, object]
+) -> dict[str, Any]:
+    return {
+        "description": description,
+        "content": {"application/json": {"schema": dict(schema)}},
+    }
+
+
+def _error_responses(
+    formatter: OAuthResponseFormatter[OAuthError],
+) -> dict[int | str, dict[str, Any]]:
+    if formatter is _DEFAULT_ERROR_FORMATTER:
+        bad_request: dict[str, Any] = {
+            "model": _OAuthErrorResponse,
+            "description": "Invalid OAuth request.",
+        }
+        unauthenticated: dict[str, Any] = {
+            "model": _OAuthErrorResponse,
+            "description": "Client authentication failed.",
+        }
+    else:
+        bad_request = _response_documentation(
+            "Invalid OAuth request.", formatter.schema
+        )
+        unauthenticated = _response_documentation(
+            "Client authentication failed.", formatter.schema
+        )
+    unauthenticated["headers"] = {"WWW-Authenticate": {"schema": {"type": "string"}}}
+    return {
+        400: bad_request,
+        401: unauthenticated,
+    }
+
+
+def _absolute_url(
+    request: Request,
+    path: str,
+    *,
+    route_prefix: str,
+    endpoint_base_url: str | None,
+) -> str:
+    base = urlsplit(endpoint_base_url or str(request.base_url))
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    # The ASGI root already includes the outer app prefix and any mounts.
+    base_path = base.path.rstrip("/") if endpoint_base_url is not None else ""
+    if base_path:
+        # Find the longest whole-segment root prefix already in the public base.
+        root_prefix = root_path
+        while root_prefix and not base_path.endswith(root_prefix):
+            root_prefix = root_prefix.rpartition("/")[0]
+        root_path = root_path[len(root_prefix) :]
+    endpoint_path = base_path + root_path + route_prefix + path
+    return str(urlunsplit((base.scheme, base.netloc, endpoint_path, "", "")))
+
+
+def _discovery_document(
+    request: Request,
+    engine: OAuthEngine,
+    *,
+    metadata_path: str,
+    token_path: str,
+    authorize_path: str | None,
+    revoke_path: str | None,
+    config: OAuthDiscoveryConfig,
+    grants: tuple[OAuthGrantType, ...],
+) -> dict[str, object]:
+    grant_order: tuple[OAuthGrantType, ...] = (
+        "authorization_code",
+        "refresh_token",
+        "client_credentials",
+    )
+    auth_order: tuple[OAuthClientAuthenticationMethod, ...] = (
+        "none",
+        "client_secret_basic",
+        "client_secret_post",
+    )
+    advertised_grants = [grant for grant in grant_order if grant in grants]
+    authorize_enabled = "authorization_code" in advertised_grants and (
+        authorize_path is not None or config.authorization_endpoint_url is not None
+    )
+    if not authorize_enabled:
+        advertised_grants = [
+            grant for grant in advertised_grants if grant != "authorization_code"
+        ]
+
+    route_prefix = _route_prefix(request, metadata_path)
+    metadata: dict[str, object] = {
+        "issuer": config.issuer_url
+        or _absolute_url(
+            request,
+            config.issuer_path,
+            route_prefix=route_prefix,
+            endpoint_base_url=config.endpoint_base_url,
+        ),
+        "token_endpoint": _absolute_url(
+            request,
+            token_path,
+            route_prefix=route_prefix,
+            endpoint_base_url=config.endpoint_base_url,
+        ),
+        "grant_types_supported": advertised_grants,
+        "token_endpoint_auth_methods_supported": [
+            method
+            for method in auth_order
+            if method in engine.client_authentication_methods
+        ],
+    }
+    if engine.scopes_supported:
+        metadata["scopes_supported"] = list(engine.scopes_supported)
+    if authorize_enabled:
+        authorization_endpoint = config.authorization_endpoint_url
+        if authorization_endpoint is None and authorize_path is not None:
+            authorization_endpoint = _absolute_url(
+                request,
+                authorize_path,
+                route_prefix=route_prefix,
+                endpoint_base_url=config.endpoint_base_url,
+            )
+        metadata.update(
+            {
+                "authorization_endpoint": authorization_endpoint,
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+            }
+        )
+    if revoke_path is not None:
+        metadata["revocation_endpoint"] = _absolute_url(
+            request,
+            revoke_path,
+            route_prefix=route_prefix,
+            endpoint_base_url=config.endpoint_base_url,
+        )
+        metadata["revocation_endpoint_auth_methods_supported"] = [
+            method
+            for method in auth_order
+            if method in engine.client_authentication_methods
+        ]
+    metadata.update(config.additional_metadata)
+    return metadata
+
+
+def _add_discovery_routes(
+    router: APIRouter,
+    engine: OAuthEngine,
+    config: OAuthDiscoveryConfig,
+    *,
+    token_path: str,
+    authorize_path: str | None,
+    revoke_path: str | None,
+    grants: tuple[OAuthGrantType, ...],
+) -> None:
+    def add_route(path: str, name: str) -> None:
+        async def metadata(request: Request) -> dict[str, object]:
+            return _discovery_document(
+                request,
+                engine,
+                metadata_path=path,
+                token_path=token_path,
+                authorize_path=authorize_path,
+                revoke_path=revoke_path,
+                config=config,
+                grants=grants,
+            )
+
+        router.add_api_route(path, metadata, methods=["GET"], name=name)
+
+    for index, path in enumerate(config.paths):
+        add_route(path, f"oauth_discovery_{index}")
 
 
 @dataclass(frozen=True)
@@ -57,27 +428,136 @@ class OAuthPaths:
 
     def __post_init__(self) -> None:
         paths = (self.authorize, self.token, self.revoke)
-        if len(set(paths)) != len(paths) or any(
-            not path.startswith("/")
-            or path.startswith("//")
-            or any(char in "{}?#" or char.isspace() for char in path)
-            for path in paths
-        ):
+        if any(not _valid_literal_path(path) for path in paths) or len(
+            set(paths)
+        ) != len(paths):
             raise ValueError("OAuth paths must be distinct literal HTTP paths")
 
 
-def _error_response(request: Request, exc: OAuthError, realm: str) -> JSONResponse:
+def _consent_form_openapi() -> dict[str, object]:
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["transaction", "decision"],
+                        "properties": {
+                            "transaction": {"type": "string"},
+                            "decision": {
+                                "type": "string",
+                                "enum": ["allow", "deny"],
+                            },
+                        },
+                    }
+                }
+            },
+        }
+    }
+
+
+def _error_response(
+    request: Request,
+    exc: OAuthError,
+    realm: str,
+    formatter: OAuthResponseFormatter[OAuthError],
+) -> JSONResponse:
     challenge_basic = (
-        exc.error == "invalid_client" and "authorization" in request.headers
+        exc.error == "invalid_client"
+        and request.headers.get("authorization", "").partition(" ")[0].lower()
+        == "basic"
     )
     headers = dict(_NO_CACHE)
     if challenge_basic:
         headers["WWW-Authenticate"] = f'Basic realm="{realm}"'
     return JSONResponse(
-        {"error": exc.error, "error_description": exc.description},
+        dict(formatter.serializer(exc)),
         status_code=401 if challenge_basic else 400,
         headers=headers,
     )
+
+
+def _callback_url(uri: str, state: str | None, **parameters: str) -> str:
+    if state is not None:
+        parameters["state"] = state
+    parts = urlsplit(uri)
+    query = "&".join(filter(None, (parts.query, urlencode(parameters))))
+    return urlunsplit(parts._replace(query=query))
+
+
+def _same_origin(first: str, second: str) -> bool:
+    def origin(value: str) -> tuple[str, str, int | None]:
+        parts = urlsplit(value)
+        port = parts.port
+        if port is None:
+            port = 443 if parts.scheme.lower() == "https" else 80
+        return parts.scheme.lower(), (parts.hostname or "").lower(), port
+
+    return origin(first) == origin(second)
+
+
+def _consent_completion(callback_url: str) -> HTMLResponse:
+    nonce = secrets.token_urlsafe(18)
+    safe_callback = html_escape(callback_url, quote=True)
+    html = (
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>Consent complete</title><main>"
+        "<h1>Consent complete</h1>"
+        "<p>Continue to the application to finish sign-in.</p>"
+        f'<a id="continue" href="{safe_callback}">Continue</a>'
+        "</main>"
+        f'<script nonce="{nonce}">'
+        'window.location.replace(document.getElementById("continue").href);'
+        "</script></html>"
+    )
+    return HTMLResponse(
+        html,
+        headers={
+            **_NO_CACHE,
+            "Content-Security-Policy": (
+                "default-src 'none'; form-action 'self'; base-uri 'none'; "
+                f"frame-ancestors 'none'; script-src 'nonce-{nonce}'"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+        },
+    )
+
+
+async def _read_consent_form(request: Request) -> dict[str, str]:
+    content_type = request.headers.get("content-type", "").partition(";")[0]
+    if content_type.strip().lower() != "application/x-www-form-urlencoded":
+        raise OAuthError("invalid_request", "Expected a URL encoded form.")
+    try:
+        pairs = parse_qsl(
+            (await request.body()).decode("utf-8"),
+            keep_blank_values=True,
+            errors="strict",
+        )
+    except (UnicodeDecodeError, ValueError):
+        raise OAuthError("invalid_request", "Malformed consent form.") from None
+    params = dict(pairs)
+    if len(params) != len(pairs) or set(params) != {"transaction", "decision"}:
+        raise OAuthError("invalid_request", "Consent form is invalid.")
+    return params
+
+
+def _consent_cookie_name(transaction_id: str) -> str:
+    return f"{_CONSENT_COOKIE_PREFIX}{transaction_id}"
+
+
+def _route_prefix(request: Request, endpoint_path: str) -> str:
+    request_path = str(request.scope.get("path", ""))
+    root_path = str(request.scope.get("root_path", "")).rstrip("/")
+    if root_path and (
+        request_path == root_path or request_path.startswith(root_path + "/")
+    ):
+        request_path = request_path[len(root_path) :]
+    if request_path.endswith(endpoint_path):
+        return request_path[: -len(endpoint_path)]
+    return ""
 
 
 def _unique_parameters(pairs: list[tuple[str, str]]) -> dict[str, str]:
@@ -107,10 +587,13 @@ def _client_credentials(
     form: dict[str, str],
     *,
     basic_auth_form_encoded: bool = True,
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, OAuthClientAuthenticationMethod]:
     headers = request.headers.getlist("authorization")
     if not headers:
-        return form.get("client_id", ""), form.get("client_secret")
+        method: OAuthClientAuthenticationMethod = (
+            "client_secret_post" if "client_secret" in form else "none"
+        )
+        return form.get("client_id", ""), form.get("client_secret"), method
     if len(headers) != 1 or "client_id" in form or "client_secret" in form:
         raise OAuthError("invalid_request", "Use one client authentication method.")
 
@@ -124,10 +607,11 @@ def _client_credentials(
         if not separator:
             raise ValueError("missing separator")
         if not basic_auth_form_encoded:
-            return client_id, client_secret
+            return client_id, client_secret, "client_secret_basic"
         return (
             unquote_plus(client_id, errors="strict"),
             unquote_plus(client_secret, errors="strict"),
+            "client_secret_basic",
         )
     except ValueError:
         raise OAuthError("invalid_client", "Invalid client credentials.") from None
@@ -196,23 +680,45 @@ def _form_openapi(schema: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _client_form_fields() -> dict[str, dict[str, str]]:
-    return {
-        "client_id": {
+def _client_form_fields(
+    methods: tuple[OAuthClientAuthenticationMethod, ...],
+) -> dict[str, dict[str, str]]:
+    fields: dict[str, dict[str, str]] = {}
+    if "none" in methods or "client_secret_post" in methods:
+        fields["client_id"] = {
             "type": "string",
-            "description": "Client ID when credentials are sent in the form.",
-        },
-        "client_secret": {
+            "description": "Client ID for form authentication or the none method.",
+        }
+    if "client_secret_post" in methods:
+        fields["client_secret"] = {
             "type": "string",
             "format": "password",
             "description": "Secret for confidential clients using form authentication.",
-        },
-    }
+        }
+    return fields
 
 
-def _token_openapi(grants: tuple[str, ...]) -> dict[str, object]:
+def _authentication_description(
+    methods: tuple[OAuthClientAuthenticationMethod, ...],
+) -> str:
+    labels = []
+    if "client_secret_basic" in methods:
+        labels.append("HTTP Basic")
+    if "client_secret_post" in methods:
+        labels.append("form credentials")
+    if "none" in methods:
+        labels.append("a client ID without a secret")
+    if len(labels) == 1:
+        return f"Authenticate using {labels[0]}."
+    return f"Authenticate using {', '.join(labels[:-1])}, or {labels[-1]}."
+
+
+def _token_openapi(
+    grants: tuple[OAuthGrantType, ...],
+    authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
+) -> dict[str, object]:
     properties = {
-        **_client_form_fields(),
+        **_client_form_fields(authentication_methods),
         "grant_type": {"type": "string"},
         "scope": {"type": "string"},
     }
@@ -242,17 +748,18 @@ def _token_openapi(grants: tuple[str, ...]) -> dict[str, object]:
 
 
 def _token_response(
-    tokens: TokenSet, *, include_empty_scope: bool = False
+    tokens: TokenSet,
+    formatter: OAuthResponseFormatter[TokenSet],
+    *,
+    include_empty_scope: bool = False,
 ) -> JSONResponse:
-    body: dict[str, str | int] = {
-        "access_token": tokens.access_token,
-        "token_type": "Bearer",
-        "expires_in": tokens.expires_in,
-    }
-    if tokens.scopes or include_empty_scope:
-        body["scope"] = " ".join(tokens.scopes)
-    if tokens.refresh_token is not None:
-        body["refresh_token"] = tokens.refresh_token
+    body = dict(formatter.serializer(tokens))
+    if (
+        include_empty_scope
+        and formatter is _DEFAULT_TOKEN_FORMATTER
+        and not tokens.scopes
+    ):
+        body["scope"] = ""
     return JSONResponse(body, headers=_NO_CACHE)
 
 
@@ -272,22 +779,61 @@ def create_oauth_router(
     authorization_error: Callable[[OAuthError], Response] | None = None,
     include_revoke: bool = True,
     include_authorize: bool = True,
+    consent_page: Callable[[OAuthConsentRequest], Response] | None = None,
+    consent_path: str = "/oauth/consent",
+    consent_store: OAuthConsentStore | None = None,
     basic_auth_form_encoded: bool = True,
+    discovery: OAuthDiscoveryConfig | None = None,
+    token_response_formatter: OAuthResponseFormatter[TokenSet] | None = None,
+    error_response_formatter: OAuthResponseFormatter[OAuthError] | None = None,
 ) -> APIRouter:
     """Expose a local engine through configurable OAuth endpoints.
 
-    This router simulates consent. An application can override the presentation
-    of authorization errors while using the normal OAuth JSON token endpoints.
+    Authorization can be approved automatically, denied automatically, or
+    presented through a browser-bound consent page. An application can override
+    consent and authorization-error presentation while using the shared OAuth
+    validation, transaction, and token endpoints.
     Set ``basic_auth_form_encoded=False`` for clients that send raw Latin-1
     credentials in HTTP Basic headers. This does not affect form authentication.
+    Set ``auto_approve=False`` to simulate automatic denial. Supply
+    ``consent_page`` to present a browser-bound Allow/Deny prompt instead.
+    Discovery routes are opt-in. Response formatters customize JSON bodies while
+    the router retains control of status codes, cache headers, and challenges.
     """
     _validate_realm(realm)
     router = APIRouter()
+    token_formatter = token_response_formatter or _DEFAULT_TOKEN_FORMATTER
+    error_formatter = error_response_formatter or _DEFAULT_ERROR_FORMATTER
+    interactive_consent = (
+        consent_page is not None
+        and include_authorize
+        and "authorization_code" in engine.grant_types
+    )
+    if interactive_consent:
+        active_paths = {paths.token}
+        if include_revoke:
+            active_paths.add(paths.revoke)
+        if include_authorize and "authorization_code" in engine.grant_types:
+            active_paths.add(paths.authorize)
+        if not _valid_literal_path(consent_path) or consent_path in active_paths:
+            raise ValueError("OAuth consent path must be a distinct literal HTTP path")
     authorization_bad_request: dict[str, object] = {
         "description": "Authorization request could not be completed by redirect."
     }
     if authorization_error is None:
-        authorization_bad_request["model"] = _OAuthErrorResponse
+        if error_formatter is _DEFAULT_ERROR_FORMATTER:
+            authorization_bad_request["model"] = _OAuthErrorResponse
+        else:
+            authorization_bad_request.update(
+                _response_documentation(
+                    "Authorization request could not be completed by redirect.",
+                    error_formatter.schema,
+                )
+            )
+    else:
+        authorization_bad_request["content"] = {"text/html": {}}
+
+    store = consent_store or OAuthConsentStore()
 
     async def authorize(request: Request) -> Response:
         try:
@@ -308,6 +854,70 @@ def create_oauth_router(
                 return _redirect(
                     authorization.redirect_uri, state, error="access_denied"
                 )
+            if interactive_consent:
+                assert consent_page is not None
+                now = monotonic()
+                transaction_id = secrets.token_urlsafe(24)
+                browser_secret = secrets.token_urlsafe(32)
+                transaction = _ConsentTransaction(
+                    authorization=authorization,
+                    state=state,
+                    expires_at=now + _CONSENT_TTL,
+                    cookie_digest=sha256(browser_secret.encode()).hexdigest(),
+                )
+                with store._lock:
+                    expired = [
+                        key
+                        for key, value in store._transactions.items()
+                        if value.expires_at <= now
+                    ]
+                    for key in expired:
+                        del store._transactions[key]
+                    if len(store._transactions) >= _MAX_PENDING_CONSENTS:
+                        raise OAuthError(
+                            "temporarily_unavailable",
+                            "Too many consent requests are pending.",
+                        )
+                    store._transactions[transaction_id] = transaction
+
+                route_prefix = _route_prefix(request, paths.authorize)
+                root_path = request.scope.get("root_path", "").rstrip("/")
+                browser_path = quote(
+                    f"{root_path}{route_prefix}{consent_path}", safe="/"
+                )
+                action_url = browser_path
+                try:
+                    response = consent_page(
+                        OAuthConsentRequest(
+                            client_id=authorization.client_id,
+                            scopes=authorization.scopes,
+                            transaction_id=transaction_id,
+                            action_url=action_url,
+                        )
+                    )
+                except Exception:
+                    with store._lock:
+                        store._transactions.pop(transaction_id, None)
+                    raise
+                response.headers.setdefault("Cache-Control", "no-store")
+                response.headers.setdefault("Pragma", "no-cache")
+                response.headers.setdefault(
+                    "Content-Security-Policy",
+                    "default-src 'none'; form-action 'self'; base-uri 'none'; "
+                    "frame-ancestors 'none'",
+                )
+                response.headers.setdefault("X-Content-Type-Options", "nosniff")
+                response.headers.setdefault("X-Frame-Options", "DENY")
+                response.set_cookie(
+                    key=_consent_cookie_name(transaction_id),
+                    value=browser_secret,
+                    max_age=_CONSENT_TTL,
+                    path=browser_path,
+                    secure=request.url.scheme == "https",
+                    httponly=True,
+                    samesite="lax",
+                )
+                return response
             return _redirect(
                 authorization.redirect_uri, state, code=engine.issue_code(authorization)
             )
@@ -317,25 +927,31 @@ def create_oauth_router(
             redirect = _authorization_error_redirect(engine, request, exc)
             if redirect is not None:
                 return redirect
-            return _error_response(request, exc, realm)
+            return _error_response(request, exc, realm, error_formatter)
 
-    if include_authorize:
+    if include_authorize and "authorization_code" in engine.grant_types:
+        authorize_responses: dict[int | str, dict[str, Any]] = {
+            302: {
+                "description": "Redirect to the registered callback with a code or OAuth error.",
+                "headers": {
+                    "Location": {"schema": {"type": "string", "format": "uri"}}
+                },
+            },
+            400: authorization_bad_request,
+        }
+        if interactive_consent:
+            authorize_responses[200] = {
+                "description": "Interactive authorization consent page.",
+                "content": {"text/html": {}},
+            }
         router.add_api_route(
             paths.authorize,
             authorize,
             methods=["GET"],
-            status_code=302,
-            response_class=RedirectResponse,
+            status_code=200 if interactive_consent else 302,
+            response_class=(HTMLResponse if interactive_consent else RedirectResponse),
             openapi_extra=_authorize_openapi(),
-            responses={
-                302: {
-                    "description": "Redirect to the registered callback with a code or OAuth error.",
-                    "headers": {
-                        "Location": {"schema": {"type": "string", "format": "uri"}}
-                    },
-                },
-                400: authorization_bad_request,
-            },
+            responses=authorize_responses,
         )
 
     _add_token_route(
@@ -343,8 +959,11 @@ def create_oauth_router(
         engine,
         paths.token,
         realm,
-        tuple(_GRANT_FIELDS),
+        engine.grant_types,
+        engine.client_authentication_methods,
         basic_auth_form_encoded=basic_auth_form_encoded,
+        token_response_formatter=token_formatter,
+        error_response_formatter=error_formatter,
     )
 
     if include_revoke:
@@ -353,19 +972,180 @@ def create_oauth_router(
             engine,
             paths.revoke,
             realm,
+            engine.client_authentication_methods,
             basic_auth_form_encoded=basic_auth_form_encoded,
+            error_response_formatter=error_formatter,
+        )
+
+    if interactive_consent:
+
+        async def submit_consent(request: Request) -> Response:
+            transaction_id: str | None = None
+            try:
+                form = await _read_consent_form(request)
+                transaction_id = form["transaction"]
+                decision = form["decision"]
+                if decision not in ("allow", "deny"):
+                    raise OAuthError("invalid_request", "Consent decision is invalid.")
+
+                now = monotonic()
+                browser_secret = request.cookies.get(
+                    _consent_cookie_name(transaction_id)
+                )
+                with store._lock:
+                    transaction = store._transactions.get(transaction_id)
+                    if transaction is None:
+                        raise OAuthError(
+                            "invalid_request",
+                            "Consent request is expired or has already been used.",
+                        )
+                    if transaction.expires_at <= now:
+                        del store._transactions[transaction_id]
+                        raise OAuthError(
+                            "invalid_request", "Consent request has expired."
+                        )
+                    if browser_secret is None or not hmac.compare_digest(
+                        transaction.cookie_digest,
+                        sha256(browser_secret.encode()).hexdigest(),
+                    ):
+                        raise OAuthError(
+                            "invalid_request",
+                            "Consent must be submitted by the initiating browser.",
+                        )
+                    del store._transactions[transaction_id]
+
+                if decision == "allow":
+                    code = engine.issue_code(transaction.authorization)
+                    callback_url = _callback_url(
+                        transaction.authorization.redirect_uri,
+                        transaction.state,
+                        code=code,
+                    )
+                else:
+                    callback_url = _callback_url(
+                        transaction.authorization.redirect_uri,
+                        transaction.state,
+                        error="access_denied",
+                    )
+                if _same_origin(
+                    str(request.url), transaction.authorization.redirect_uri
+                ):
+                    response: Response
+                    response = RedirectResponse(
+                        callback_url, status_code=302, headers=dict(_NO_CACHE)
+                    )
+                else:
+                    response = _consent_completion(callback_url)
+                root_path = request.scope.get("root_path", "").rstrip("/")
+                route_prefix = _route_prefix(request, consent_path)
+                browser_path = quote(
+                    f"{root_path}{route_prefix}{consent_path}", safe="/"
+                )
+                response.delete_cookie(
+                    key=_consent_cookie_name(transaction_id),
+                    path=browser_path,
+                    secure=request.url.scheme == "https",
+                    httponly=True,
+                    samesite="lax",
+                )
+                return response
+            except OAuthError as exc:
+                if authorization_error is not None:
+                    return authorization_error(exc)
+                return _error_response(request, exc, realm, error_formatter)
+
+        consent_responses: dict[int | str, dict[str, Any]] = {
+            200: {
+                "description": "Cross-origin completion page navigates to the callback.",
+                "content": {"text/html": {}},
+            },
+            302: {
+                "description": "Same-origin callback redirect.",
+                "headers": {
+                    "Location": {"schema": {"type": "string", "format": "uri"}}
+                },
+            },
+            400: {
+                **authorization_bad_request,
+                "description": "Consent request is invalid or expired.",
+            },
+        }
+        router.add_api_route(
+            consent_path,
+            submit_consent,
+            methods=["POST"],
+            status_code=200,
+            response_class=HTMLResponse,
+            openapi_extra=_consent_form_openapi(),
+            responses=consent_responses,
+            name="oauth_consent",
+        )
+
+    if discovery is not None:
+        configured_paths = {paths.token}
+        if include_authorize and "authorization_code" in engine.grant_types:
+            configured_paths.add(paths.authorize)
+        if include_revoke:
+            configured_paths.add(paths.revoke)
+        if interactive_consent:
+            configured_paths.add(consent_path)
+        if configured_paths.intersection(discovery.paths):
+            raise ValueError(
+                "OAuth discovery paths must not overlap OAuth endpoint paths"
+            )
+
+        _add_discovery_routes(
+            router,
+            engine,
+            discovery,
+            token_path=paths.token,
+            authorize_path=paths.authorize if include_authorize else None,
+            revoke_path=paths.revoke if include_revoke else None,
+            grants=engine.grant_types,
         )
 
     return router
 
 
 def create_client_credentials_router(
-    engine: OAuthEngine, *, path: str = OAuthPaths.token, realm: str = "semblance"
+    engine: OAuthEngine,
+    *,
+    path: str = OAuthPaths.token,
+    realm: str = "semblance",
+    discovery: OAuthDiscoveryConfig | None = None,
+    token_response_formatter: OAuthResponseFormatter[TokenSet] | None = None,
+    error_response_formatter: OAuthResponseFormatter[OAuthError] | None = None,
 ) -> APIRouter:
     """Expose only the client credentials grant at a token endpoint."""
     _validate_realm(realm)
+    if "client_credentials" not in engine.grant_types:
+        raise ValueError("OAuth issuer does not support the client-credentials grant")
     router = APIRouter()
-    _add_token_route(router, engine, path, realm, ("client_credentials",))
+    _add_token_route(
+        router,
+        engine,
+        path,
+        realm,
+        ("client_credentials",),
+        engine.client_authentication_methods,
+        token_response_formatter=token_response_formatter or _DEFAULT_TOKEN_FORMATTER,
+        error_response_formatter=error_response_formatter or _DEFAULT_ERROR_FORMATTER,
+    )
+    if discovery is not None:
+        if path in discovery.paths:
+            raise ValueError(
+                "OAuth discovery paths must not overlap the token endpoint"
+            )
+
+        _add_discovery_routes(
+            router,
+            engine,
+            discovery,
+            token_path=path,
+            authorize_path=None,
+            revoke_path=None,
+            grants=("client_credentials",),
+        )
     return router
 
 
@@ -374,37 +1154,43 @@ def _add_revoke_route(
     engine: OAuthEngine,
     path: str,
     realm: str,
+    authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
     *,
     basic_auth_form_encoded: bool = True,
+    error_response_formatter: OAuthResponseFormatter[OAuthError],
 ) -> None:
     @router.post(
         path,
         response_class=Response,
-        responses={200: {"description": "Revocation accepted."}, **_GRANT_ERRORS},
+        responses={
+            200: {"description": "Revocation accepted."},
+            **_error_responses(error_response_formatter),
+        },
         openapi_extra=_form_openapi(
             {
                 "type": "object",
                 "properties": {
-                    **_client_form_fields(),
+                    **_client_form_fields(authentication_methods),
                     "token": {"type": "string"},
                     "token_type_hint": {"type": "string"},
                 },
                 "required": ["token"],
             }
         ),
-        description="Revoke a token. Authenticate using the form or HTTP Basic.",
+        description=(
+            "Revoke a token. " + _authentication_description(authentication_methods)
+        ),
     )
     async def revoke(request: Request) -> Response:
         try:
             form = await _read_form(request)
-            client = engine.authenticate(
-                *_client_credentials(
-                    request, form, basic_auth_form_encoded=basic_auth_form_encoded
-                )
+            client_id, client_secret, method = _client_credentials(
+                request, form, basic_auth_form_encoded=basic_auth_form_encoded
             )
+            client = engine.authenticate(client_id, client_secret, method=method)
             engine.revoke(client, form.get("token", ""))
         except OAuthError as exc:
-            return _error_response(request, exc, realm)
+            return _error_response(request, exc, realm, error_response_formatter)
         return Response(status_code=200, headers=_NO_CACHE)
 
 
@@ -413,16 +1199,30 @@ def _add_token_route(
     engine: OAuthEngine,
     path: str,
     realm: str,
-    grants: tuple[str, ...],
+    grants: tuple[OAuthGrantType, ...],
+    authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
     *,
     basic_auth_form_encoded: bool = True,
+    token_response_formatter: OAuthResponseFormatter[TokenSet],
+    error_response_formatter: OAuthResponseFormatter[OAuthError],
 ) -> None:
+    responses: dict[int | str, dict[str, Any]] = _error_responses(
+        error_response_formatter
+    )
+    response_model: type[BaseModel] | None = None
+    if token_response_formatter is _DEFAULT_TOKEN_FORMATTER:
+        response_model = _OAuthTokenResponse
+    else:
+        responses[200] = _response_documentation(
+            "OAuth token issued.", token_response_formatter.schema
+        )
+
     @router.post(
         path,
-        response_model=_OAuthTokenResponse,
-        responses=_GRANT_ERRORS,
-        openapi_extra=_token_openapi(grants),
-        description="Authenticate using the form or HTTP Basic.",
+        response_model=response_model,
+        responses=responses,
+        openapi_extra=_token_openapi(grants, authentication_methods),
+        description=_authentication_description(authentication_methods),
     )
     async def issue_token(request: Request) -> JSONResponse:
         try:
@@ -435,11 +1235,10 @@ def _add_token_route(
                     "unsupported_grant_type", "The requested grant is unsupported."
                 )
 
-            client = engine.authenticate(
-                *_client_credentials(
-                    request, form, basic_auth_form_encoded=basic_auth_form_encoded
-                )
+            client_id, client_secret, method = _client_credentials(
+                request, form, basic_auth_form_encoded=basic_auth_form_encoded
             )
+            client = engine.authenticate(client_id, client_secret, method=method)
             scope = form.get("scope", "")
             requested = tuple(scope.split())
             if grant_type == "authorization_code":
@@ -450,14 +1249,18 @@ def _add_token_route(
                     redirect_uri=form.get("redirect_uri"),
                     scopes=requested if scope else None,
                 )
-                return _token_response(tokens)
+                return _token_response(tokens, token_response_formatter)
             if grant_type == "refresh_token":
                 tokens = engine.refresh(
                     client, form.get("refresh_token", ""), requested
                 )
-                return _token_response(tokens)
+                return _token_response(tokens, token_response_formatter)
 
             tokens = engine.issue_client_credentials(client, requested)
-            return _token_response(tokens, include_empty_scope=bool(requested))
+            return _token_response(
+                tokens,
+                token_response_formatter,
+                include_empty_scope=bool(requested),
+            )
         except OAuthError as exc:
-            return _error_response(request, exc, realm)
+            return _error_response(request, exc, realm, error_response_formatter)

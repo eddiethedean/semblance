@@ -12,7 +12,7 @@ pip install "semblance-databricks[test]"
 
 For CLI-only use, install `semblance-databricks` without the `[test]` extra.
 
-Requires Python 3.11+ and `semblance` 0.11.x. Python 3.10 users can use Databricks 0.1.x with `semblance<0.10`. Verified against public workspace REST documentation dated **2026-08-19**.
+Databricks adapter 0.4.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
 
 ## Quick start
 
@@ -52,9 +52,24 @@ Omitting `--fixture` serves the bundled `acme` example.
 Authentication errors never echo credentials. Set `DatabricksMockConfig.oauth_clients`
 to enable workspace-level client credentials at the Databricks-compatible
 `/oidc/v1/token` endpoint. The pinned SDK discovers this endpoint through
-`/oidc/.well-known/oauth-authorization-server`. The mock supports the
+`/oidc/.well-known/oauth-authorization-server`. Both that route and the OpenID
+configuration alias use Semblance's shared discovery generator; Databricks
+supplies its `/oidc` issuer path and workspace scopes. The mock supports the
 `all-apis` scope with an access token lifetime of one hour by default. The SDK
 uses client credentials to obtain a new token after expiry.
+
+Databricks uses the shared engine with one-hour access tokens, ten-minute
+authorization codes, seven-day refresh-token idle lifetime, and
+`offline_access` as the refresh scope. Refresh-token rotation is disabled by
+default, so a refresh token remains reusable until its original deadline;
+`oauth_refresh_token_rotation=True` enables rotation. The default absolute
+session cap is unset, and client-credentials requests cannot use
+`offline_access`. Browser requests are automatically approved, Basic client
+credentials use raw Latin-1 decoding by default, and no revocation route is
+mounted. The workspace scopes are `all-apis` and `offline_access`.
+
+See the [core OAuth configuration reference](oauth.md#configuration-reference)
+for the shared policy, client, discovery, consent, and response-format options.
 
 ### Browser OAuth and refresh
 
@@ -102,7 +117,7 @@ See Databricks' [OAuth U2M guide](https://docs.databricks.com/aws/en/dev-tools/a
 and [custom OAuth app integration policy](https://docs.databricks.com/api/o-auth/v1/create-custom-o-auth-app-integration)
 for the upstream client flow and token-policy fields represented here.
 
-## What 0.1.0 covers
+## Workspace REST API coverage
 
 Phases A–D from the [Databricks package plan](../semblance_databricks_plan.md): cluster/job/run reads, writes and virtual-clock lifecycle, warehouses, secrets **metadata only**, DBFS stubs, libraries/events, permissions, SQL statement chunks (no Spark).
 
@@ -114,14 +129,17 @@ The live compatibility table is served at `/.well-known/semblance-databricks-com
 
 ## Testing with the official SDK
 
-HTTP contract tests are the required surface. An optional extra pins `databricks-sdk==0.57.0` for localhost compatibility checks; untested SDK versions are not implied compatible.
+CI uses `databricks-sdk==0.57.0` to test cluster listing, service-principal
+token discovery and reacquisition, and browser sign-in and refresh against
+a local server. To run these tests from the repository root, install the core
+and adapter from the same checkout.
 
 ```bash
-pip install "semblance-databricks[sdk]"
-pytest packages/semblance-databricks/tests -m sdk
+python -m pip install -e ".[dev]" -e "packages/semblance-databricks[dev,sdk]"
+python -m pytest packages/semblance-databricks/tests/compat -m sdk
 ```
 
 ## Further reading
 
-- Package README: `packages/semblance-databricks/README.md`
+- [Databricks package README](https://github.com/eddiethedean/semblance/blob/main/packages/semblance-databricks/README.md)
 - [Databricks package plan](../semblance_databricks_plan.md)

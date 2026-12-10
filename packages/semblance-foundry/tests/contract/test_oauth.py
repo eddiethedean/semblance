@@ -9,7 +9,9 @@ from urllib.parse import parse_qs, quote_plus, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
+from semblance import oauth_http
 from semblance_foundry import (
+    FoundryMock,
     FoundryMockConfig,
     OAuthClientCredentials,
     OAuthPublicClient,
@@ -367,8 +369,10 @@ def test_interactive_consent_page_shows_registered_client_and_scopes(
     form = consent["requestBody"]["content"]["application/x-www-form-urlencoded"][
         "schema"
     ]
+    assert "text/html" in authorize["responses"]["400"]["content"]
     assert "200" in consent["responses"]
     assert "302" in consent["responses"]
+    assert "text/html" in consent["responses"]["400"]["content"]
     assert form["required"] == ["transaction", "decision"]
     assert form["properties"]["decision"]["enum"] == ["allow", "deny"]
 
@@ -493,6 +497,7 @@ def test_interactive_consent_expires_and_cannot_be_replayed(
 ) -> None:
     now = 0.0
     monkeypatch.setattr(oauth, "monotonic", lambda: now)
+    monkeypatch.setattr(oauth_http, "monotonic", lambda: now)
     oauth_config.oauth_consent_mode = "interactive"
     with foundry_test_client(config=oauth_config) as client:
         page = client.get(AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False)
@@ -532,6 +537,11 @@ def test_interactive_mode_preserves_simulated_denial(
     oauth_config.oauth_auto_approve = False
     with foundry_test_client(config=oauth_config) as client:
         response = client.get(AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False)
+        schema = client.get(
+            "/openapi.json", headers={"Authorization": "Bearer static-token"}
+        ).json()
+        assert CONSENT_PATH in schema["paths"]
+        invalid_consent = client.post(CONSENT_PATH, data={})
 
     assert response.status_code == 302
     assert parse_qs(urlsplit(response.headers["location"]).query) == {
@@ -540,6 +550,37 @@ def test_interactive_mode_preserves_simulated_denial(
         "state": [AUTHORIZE["state"]],
     }
     assert "set-cookie" not in response.headers
+    assert invalid_consent.status_code == 400
+    assert "Expected a URL encoded form" in invalid_consent.text
+
+
+def test_consent_transaction_survives_rebuilding_foundry_app() -> None:
+    config = FoundryMockConfig(
+        auth="strict",
+        oauth_clients=(OAuthPublicClient(PUBLIC_ID, (REDIRECT,)),),
+        oauth_consent_mode="interactive",
+    )
+    mock = FoundryMock(config)
+    with (
+        TestClient(mock.as_fastapi()) as first,
+        TestClient(mock.as_fastapi()) as second,
+    ):
+        page = first.get(AUTHORIZE_PATH, params=AUTHORIZE, follow_redirects=False)
+        transaction, _, _ = _consent_form(page)
+        second.cookies.update(first.cookies)
+        result = second.post(
+            CONSENT_PATH,
+            data={"transaction": transaction, "decision": "allow"},
+            follow_redirects=False,
+        )
+
+    assert result.status_code == 200
+    assert _consent_callback(result)["code"]
+
+
+def test_foundry_client_rejects_invalid_redirect_uri_port() -> None:
+    with pytest.raises(ValueError, match="invalid port"):
+        OAuthPublicClient("browser", ("http://localhost:invalid/callback",))
 
 
 def test_oauth_consent_mode_validates_configuration() -> None:
