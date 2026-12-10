@@ -180,18 +180,22 @@ class SecurityRoute(APIRoute):
                     None,
                 )
             projected = runtime.project(context, payload, items_field=items_field)
-            headers = {
-                key: value
-                for key, value in response.headers.items()
-                if key != "content-length"
-            }
-            headers.setdefault("cache-control", "private, no-store")
-            return JSONResponse(
+            projected_response = JSONResponse(
                 jsonable_encoder(projected),
                 status_code=response.status_code,
-                headers=headers,
                 background=response.background,
             )
+            projected_response.raw_headers = [
+                (name, value)
+                for name, value in response.raw_headers
+                if name != b"content-length"
+            ] + [
+                (name, value)
+                for name, value in projected_response.raw_headers
+                if name == b"content-length"
+            ]
+            projected_response.headers.setdefault("cache-control", "private, no-store")
+            return projected_response
 
         return protected
 
