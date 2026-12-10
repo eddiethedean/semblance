@@ -297,7 +297,17 @@ def test_combined_identity_cannot_borrow_client_scopes_or_tenant() -> None:
     assert events[-1].reason == "credential_binding_mismatch"
 
 
-def test_secondary_read_keeps_joint_credential_scope_limits() -> None:
+@pytest.mark.parametrize(
+    ("query_requirements", "read_schemes"),
+    [
+        ((("key", "token"),), ("key",)),
+        ((("key",), ("token",)), ("key", "token")),
+        ((("key", "token"), ("badge",)), ("key", "badge")),
+    ],
+)
+def test_secondary_read_keeps_verified_credential_scope_limits(
+    query_requirements: tuple[tuple[str, ...], ...], read_schemes: tuple[str, ...]
+) -> None:
     runtime = SecurityRuntime(
         SecurityProfile(
             principals={"alice": Principal("alice")},
@@ -315,23 +325,40 @@ def test_secondary_read_keeps_joint_credential_scope_limits() -> None:
                         FixtureCredential("token", "alice", "token", scopes={"a"}),
                     ),
                 ),
+                "badge": CredentialScheme(
+                    "api_key",
+                    name="X-Badge",
+                    credentials=(
+                        FixtureCredential("badge", "alice", "badge", scopes={"a", "b"}),
+                    ),
+                ),
             },
             operations={
-                "POST /query": SecurityPolicy(requirements=(("key", "token"),)),
-                "GET /objects": SecurityPolicy(requirements=(("key",),)),
+                "POST /query": SecurityPolicy(requirements=query_requirements),
+                "GET /objects": SecurityPolicy(
+                    requirements=(read_schemes,), scopes={"a"}
+                ),
+                "GET /restricted": SecurityPolicy(
+                    requirements=(read_schemes,), scopes={"b"}
+                ),
             },
         )
     )
     request = Request(
         {
             "type": "http",
-            "headers": [(b"x-key", b"key"), (b"authorization", b"Bearer token")],
+            "headers": [
+                (b"x-key", b"key"),
+                (b"authorization", b"Bearer token"),
+                (b"x-badge", b"badge"),
+            ],
         }
     )
     context = asyncio.run(runtime.authenticate(request, "POST /query"))
     reader = runtime.read_context(context, "GET /objects")
     assert reader is not None
-    assert reader.scopes == context.scopes == {"a"}
+    assert reader.scopes == {"a"}
+    assert runtime.read_context(context, "GET /restricted") is None
 
 
 def test_private_fixture_pages_do_not_emit_a_cursor_for_an_invisible_page() -> None:
