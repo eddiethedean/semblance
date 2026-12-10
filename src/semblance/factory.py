@@ -13,7 +13,11 @@ from polyfactory.factories.pydantic_factory import ModelFactory
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from semblance.pagination import DEFAULT_MAX_GENERATION_ATTEMPTS, PaginatedResponse
+from semblance.pagination import (
+    DEFAULT_MAX_GENERATION_ATTEMPTS,
+    PageSlice,
+    PaginatedResponse,
+)
 from semblance.resolver import get_output_model_for_type, resolve_overrides
 
 
@@ -182,7 +186,7 @@ def build_response(
     """
     Build the response according to output_annotation.
 
-    Handles single model, list[model], and PaginatedResponse[model].
+    Handles single models, lists, and PaginatedResponse and PageSlice wrappers.
     Uses input_instance for link resolution; list_count and filter_by
     affect list generation.
     """
@@ -243,7 +247,13 @@ def build_response(
             f"Invalid output type {output_annotation!r}. "
             "Use a Pydantic BaseModel or list[SomeModel] for output."
         )
-    return build_one(model, input_model, input_instance, seed=seed, request=request)
+    response = build_one(model, input_model, input_instance, seed=seed, request=request)
+    if isinstance(response, PageSlice) and item_visible is not None:
+        items = [item for item in response.items if item_visible(item)]
+        if not items or len(items) != len(response.items):
+            # A generated slice has no table of later pages to check for visibility.
+            return response.model_copy(update={"items": items, "next_page_token": None})
+    return response
 
 
 def validate_response(

@@ -74,6 +74,12 @@ or in [configuration](cli.md#configuration). Stateful GET routes that return
 
 For a declared token → page map (not adapter page-token codecs), pass `page_table=` and use `PageSlice[Model]` or `list[Model]`. `PaginatedResponse` stays offset/limit and is not valid with `page_table`. `None` is the first page. Unknown tokens return 400 `Invalid page token`. Stateful list GET still serves the table when `page_table` is set.
 
+Without a table, Semblance generates a single `PageSlice` as a response model.
+If a security policy limits row visibility, Semblance filters the generated
+items before projecting or serializing them. It returns a null `next_page_token`
+when the page is empty or any row was filtered out. Use `PageTable` to test
+navigation through declared pages under a row visibility policy.
+
 ```python
 from semblance import PageSlice, PageTable
 from pydantic import BaseModel

@@ -1,6 +1,8 @@
 """Security profile contracts for core routes."""
 
 import asyncio
+import json
+from pathlib import Path
 from typing import Annotated
 
 import pytest
@@ -9,6 +11,7 @@ from pydantic import BaseModel
 
 from semblance import (
     FromInput,
+    FromJsonFixture,
     PageSlice,
     PageTable,
     PaginatedResponse,
@@ -359,6 +362,67 @@ def test_secondary_read_keeps_verified_credential_scope_limits(
     assert reader is not None
     assert reader.scopes == {"a"}
     assert runtime.read_context(context, "GET /restricted") is None
+
+
+@pytest.mark.parametrize(
+    ("tenants", "visible_ids", "next_token"),
+    [
+        (("blue", "blue"), ["0", "1"], "generated-next"),
+        (("blue", "red"), ["0"], None),
+        (("red", "red"), [], None),
+    ],
+)
+def test_generated_page_slice_filters_rows_before_projection(
+    tmp_path: Path,
+    tenants: tuple[str, ...],
+    visible_ids: list[str],
+    next_token: str | None,
+) -> None:
+    fixture = tmp_path / "page.json"
+    fixture.write_text(
+        json.dumps(
+            {
+                "items": [
+                    InvoiceInput(id=str(index), tenant=tenant, amount=1).model_dump()
+                    for index, tenant in enumerate(tenants)
+                ],
+                "next_page_token": "generated-next",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class InvoicePage(PageSlice[Invoice]):
+        items: Annotated[list[Invoice], FromJsonFixture(str(fixture), pointer="/items")]
+        next_page_token: Annotated[
+            str | None, FromJsonFixture(str(fixture), pointer="/next_page_token")
+        ] = None
+
+    profile = SecurityProfile(
+        principals={"alice": Principal("alice", tenant="blue")},
+        schemes={
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Key",
+                credentials=(FixtureCredential("k", "alice", "fixture"),),
+            )
+        },
+        default=SecurityPolicy(
+            requirements=(("key",),),
+            tenant_field="tenant",
+            response_projections=(ResponseProjection(PublicInvoice),),
+        ),
+    )
+    api = SemblanceAPI(security_profile=profile)
+    api.get("/invoices", input=Query, output=InvoicePage)(lambda: None)
+    with make_client(api.as_fastapi()) as client:
+        response = client.get("/invoices", headers={"X-Key": "fixture"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [{"id": invoice_id, "amount": 1} for invoice_id in visible_ids],
+        "next_page_token": next_token,
+    }
 
 
 def test_private_fixture_pages_do_not_emit_a_cursor_for_an_invisible_page() -> None:
