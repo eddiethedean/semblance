@@ -21,7 +21,11 @@ from pydantic import BaseModel, ValidationError
 
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
-from semblance.factory import build_response, validate_response
+from semblance.factory import (
+    ListGenerationLimitError,
+    build_response,
+    validate_response,
+)
 from semblance.oauth import OAuthEngine
 from semblance.pagination import PageTable, is_page_slice_output
 from semblance.rate_limit import RateLimiter
@@ -152,6 +156,9 @@ class SemblanceAPI:
             backward compatibility.
         verbose_errors: If True, stateful 404 responses include collection path
             and id field/value in the detail for easier debugging.
+        max_generation_attempts: Maximum models generated for a list response,
+            including filter_by oversampling. Defaults to 1000 and can also be
+            set in configuration.
         config_path: Optional configuration file. Omitted or None boolean
             options inherit its values; explicit True or False overrides them.
             Without a file, boolean options default to False.
@@ -166,6 +173,7 @@ class SemblanceAPI:
         verbose_errors: bool | None = None,
         config_path: str | None = None,
         list_count: int | None = None,
+        max_generation_attempts: int | None = None,
     ) -> None:
         self._specs: list[EndpointSpec] = []
         cfg = load_config(config_path) if config_path is not None else SemblanceConfig()
@@ -182,6 +190,16 @@ class SemblanceAPI:
             cfg.verbose_errors if verbose_errors is None else verbose_errors
         )
         self._default_list_count = cfg.list_count if list_count is None else list_count
+        self._max_generation_attempts = (
+            cfg.max_generation_attempts
+            if max_generation_attempts is None
+            else max_generation_attempts
+        )
+        if (
+            type(self._max_generation_attempts) is not int
+            or self._max_generation_attempts <= 0
+        ):
+            raise ValueError("max_generation_attempts must be a positive integer")
         self._middleware: list[tuple[type[Any], dict[str, Any]]] = []
         self._scenario_index: dict[tuple[str, str], int] = {}
         self._rate_limiter = RateLimiter()
@@ -205,6 +223,9 @@ class SemblanceAPI:
                 "verbose_errors", getattr(cfg, "verbose_errors", False)
             ),
             list_count=kwargs.pop("list_count", cfg.list_count),
+            max_generation_attempts=kwargs.pop(
+                "max_generation_attempts", cfg.max_generation_attempts
+            ),
             **kwargs,
         )
 
@@ -649,7 +670,7 @@ class SemblanceAPI:
         try:
             n = int(val) if val is not None else 5
             return max(1, n)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 5
 
     def _merge_path_params(
@@ -817,15 +838,19 @@ class SemblanceAPI:
         if spec.page_table is not None:
             return self._page_table_response(spec, merged, output_annotation)
         count = self._resolve_list_count(list_count, merged)
-        return build_response(
-            output_annotation,
-            spec.input_model,
-            merged,
-            list_count=count,
-            seed=seed,
-            filter_by=filter_by,
-            request=request,
-        )
+        try:
+            return build_response(
+                output_annotation,
+                spec.input_model,
+                merged,
+                list_count=count,
+                seed=seed,
+                filter_by=filter_by,
+                request=request,
+                max_generation_attempts=self._max_generation_attempts,
+            )
+        except ListGenerationLimitError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def _openapi_responses(self, spec: EndpointSpec) -> dict[int, dict[str, str]]:
         """Build OpenAPI response descriptions for rate limit and simulated errors."""

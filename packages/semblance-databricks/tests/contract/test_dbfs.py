@@ -41,6 +41,27 @@ def test_put_and_read_base64(client: TestClient) -> None:
     assert base64.b64decode(read.json()["data"]) == b"world"
 
 
+def test_put_rejects_oversize_content_before_base64_decode(monkeypatch) -> None:
+    mock = DatabricksMock(DatabricksMockConfig(dbfs_max_bytes=2))
+    client = TestClient(mock.as_fastapi())
+
+    def unexpected_decode(*args, **kwargs):
+        raise AssertionError("oversize DBFS content must be rejected before decoding")
+
+    monkeypatch.setattr(dbfs_routes.base64, "b64decode", unexpected_decode)
+    response = client.post(
+        "/api/2.0/dbfs/put",
+        json={
+            "path": "/too-large.txt",
+            "contents": base64.b64encode(b"abc").decode(),
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "MAX_BLOCK_SIZE_EXCEEDED"
+    assert "/too-large.txt" not in mock.state.dbfs
+
+
 def test_dbfs_rejects_parent_segments(client: TestClient) -> None:
     r = client.get("/api/2.0/dbfs/list", params={"path": "/mnt/acme/../secret"})
     assert r.status_code == 400

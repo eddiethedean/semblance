@@ -4,6 +4,15 @@ All notable changes to `semblance-databricks` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Require `application/json` for mutating REST requests and stream request bodies
+  under the configurable `max_json_body_bytes` limit.
+
+### Fixed
+
+- Reject DBFS content over the total byte cap before base64 decoding it.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

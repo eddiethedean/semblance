@@ -146,7 +146,7 @@ def create_dbfs_router() -> APIRouter:
     @router.post("/api/2.0/dbfs/put")
     async def put_file(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         path = _normalize(str(body.get("path", "")))
         if not path or path == "/":
             raise DatabricksError(400, "INVALID_PARAMETER_VALUE", "path required")
@@ -154,17 +154,24 @@ def create_dbfs_router() -> APIRouter:
         if not replacing and len(mock.state.dbfs) >= mock.config.dbfs_max_files:
             raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS file cap")
         raw = str(body.get("contents", ""))
+        existing = mock.state.dbfs.get(path)
+        old_size = len(existing.data) if existing is not None else 0
+        existing_size = sum(len(node.data) for node in mock.state.dbfs.values())
+        available_bytes = mock.config.dbfs_max_bytes - (existing_size - old_size)
+        max_encoded_length = 4 * ((max(0, available_bytes) + 2) // 3)
+        if len(raw) > max_encoded_length:
+            raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
+        padding = len(raw) - len(raw.rstrip("="))
+        decoded_size_upper_bound = max(0, (len(raw) // 4) * 3 - min(padding, 2))
+        if decoded_size_upper_bound > available_bytes:
+            raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
         try:
             content = base64.b64decode(raw, validate=True)
         except Exception as exc:
             raise DatabricksError(
                 400, "INVALID_PARAMETER_VALUE", "contents must be base64"
             ) from exc
-        existing = mock.state.dbfs.get(path)
-        old_size = len(existing.data) if existing is not None else 0
-        total = (
-            sum(len(n.data) for n in mock.state.dbfs.values()) - old_size + len(content)
-        )
+        total = existing_size - old_size + len(content)
         if total > mock.config.dbfs_max_bytes:
             raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
         if mock.config.dbfs_temp_dir:

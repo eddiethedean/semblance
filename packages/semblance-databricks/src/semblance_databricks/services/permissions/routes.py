@@ -40,7 +40,7 @@ def create_permissions_router() -> APIRouter:
             raise DatabricksError(
                 404, "RESOURCE_DOES_NOT_EXIST", "Permissions not found"
             )
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         acl = body.get("access_control_list")
         if isinstance(acl, list):
             rec["access_control_list"] = acl

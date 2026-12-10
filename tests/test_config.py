@@ -28,6 +28,36 @@ def test_load_config_from_pyproject_toml(tmp_path):
     assert cfg.stateful is True
 
 
+def test_max_generation_attempts_loads_and_can_be_overridden(tmp_path):
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text(
+        "[tool.semblance]\nmax_generation_attempts = 23\n", encoding="utf-8"
+    )
+
+    assert load_config(config_path).max_generation_attempts == 23
+    assert SemblanceAPI(config_path=str(config_path))._max_generation_attempts == 23
+    assert (
+        SemblanceAPI.from_config(
+            str(config_path), max_generation_attempts=17
+        )._max_generation_attempts
+        == 17
+    )
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_max_generation_attempts_must_be_positive_integer(tmp_path, value):
+    with pytest.raises(ValueError, match="max_generation_attempts"):
+        SemblanceAPI(max_generation_attempts=value)
+
+    config_path = tmp_path / "invalid.toml"
+    config_path.write_text(
+        f"[tool.semblance]\nmax_generation_attempts = {str(value).lower()}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="max_generation_attempts"):
+        load_config(config_path)
+
+
 def test_toml_config_loads_with_standard_library_parser(tmp_path, monkeypatch):
     toml_path = tmp_path / "pyproject.toml"
     toml_path.write_text("[tool.semblance]\nseed = 17\n", encoding="utf-8")

@@ -2,10 +2,11 @@
 
 from typing import Annotated
 
+import pytest
 from pydantic import BaseModel
 
 from semblance import FromInput, PageParams, PaginatedResponse, SemblanceAPI
-from semblance.factory import build_response
+from semblance.factory import ListGenerationLimitError, build_list, build_response
 from semblance.testing import test_client as make_client
 from tests.example_models import User
 
@@ -137,3 +138,71 @@ def test_build_response_paginated_with_filter_by():
     assert len(result.items) == 3
     for item in result.items:
         assert item.status == "active"
+
+
+def test_list_generation_budget_rejects_before_building_items(monkeypatch):
+    import semblance.factory as factory
+
+    def unexpected_build(*args, **kwargs):
+        raise AssertionError("generation must not start over the configured budget")
+
+    monkeypatch.setattr(factory, "_build_with_computed", unexpected_build)
+    query = UserListQuery(name="x")
+
+    with pytest.raises(ListGenerationLimitError, match="maximum is 1,000"):
+        build_list(
+            User,
+            UserListQuery,
+            query,
+            count=1001,
+            max_generation_attempts=1000,
+        )
+
+
+def test_filter_by_budget_accounts_for_oversampling():
+    query = UserListQuery(name="x")
+
+    with pytest.raises(ListGenerationLimitError, match="up to 1,005"):
+        build_list(
+            User,
+            UserListQuery,
+            query,
+            count=201,
+            filter_by="name",
+            max_generation_attempts=1000,
+        )
+
+
+def test_paginated_offset_and_limit_share_generation_budget():
+    class SmallPageQuery(PageParams, BaseModel):
+        name: str = "x"
+
+    api = SemblanceAPI(max_generation_attempts=5)
+    api.get("/users", input=SmallPageQuery, output=PaginatedResponse[User])(
+        lambda: None
+    )
+    client = make_client(api.as_fastapi())
+
+    response = client.get("/users?limit=2&offset=4")
+
+    assert response.status_code == 422
+    assert "maximum is 5" in response.json()["detail"]
+
+
+def test_dynamic_list_count_over_budget_returns_422():
+    class QueryWithCount(BaseModel):
+        count: int = 1
+
+    api = SemblanceAPI(max_generation_attempts=3)
+    api.get(
+        "/users",
+        input=QueryWithCount,
+        output=list[User],
+        list_count="count",
+    )(lambda: None)
+    client = make_client(api.as_fastapi())
+
+    response = client.get("/users?count=4")
+
+    assert response.status_code == 422
+    assert "maximum is 3" in response.json()["detail"]

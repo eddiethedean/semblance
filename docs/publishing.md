@@ -19,19 +19,20 @@ Do **not** tag `v0.1.0` for Foundry or Databricks — that pattern is reserved f
 ## Prerequisites
 
 1. **PyPI account** – [Register](https://pypi.org/account/register/) if needed.
-2. **`semblance`** – API token stored as the `PYPI_API_TOKEN` GitHub secret (project-scoped to `semblance` is enough).
-3. **`semblance-foundry` and `semblance-databricks`** – [Trusted Publishing](https://docs.pypi.org/trusted-publishers/) (OIDC). Publish jobs use `id-token: write` and must **not** set `username`/`password` (a project-scoped `PYPI_API_TOKEN` for `semblance` will 403 on adapter uploads).
+2. **`semblance`, `semblance-foundry`, and `semblance-databricks`** – [Trusted Publishing](https://docs.pypi.org/trusted-publishers/) (OIDC). Publish jobs use `id-token: write` and must **not** set `username`/`password`.
 
-Each adapter publisher must match this exactly:
+Register the core publisher with these values:
 
 | Field | Value |
 |---|---|
 | Owner | `eddiethedean` |
 | Repository | `semblance` |
 | Workflow filename | `release.yml` |
-| Environment | *empty* (do not set a GitHub Environment on the job or on PyPI) |
+| Environment | `pypi-core` |
 
-Both adapter projects already exist on PyPI. Manage each publisher in its project's PyPI settings.
+Each adapter publisher must use the same owner, repository, and workflow filename, with the Environment field left empty. Do not add a GitHub Environment to the adapter publish jobs. The core publish job uses the `pypi-core` GitHub Environment so its identity matches the core Trusted Publisher.
+
+Configure the publisher for each project in that project's PyPI settings before pushing its next release tag. After a core release succeeds through Trusted Publishing, revoke the old core API token in PyPI and remove the `PYPI_API_TOKEN` GitHub secret; the workflow no longer uses it.
 
 ## Release checklist
 
