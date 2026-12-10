@@ -1,5 +1,26 @@
 # Roadmap
 
+## Phase 0.13 — Route models and security from function signatures
+
+**Target release:** Semblance 0.13.0.
+**Status:** Planned.
+
+- Let `SemblanceAPI` infer request and response models from a typed function
+  signature. Support typed paths, scalar query fields and defaults, routes
+  without request fields, and native request aliases and constraints.
+- Resolve ordinary FastAPI `Depends()` on generated routes, including
+  annotated parameters, parameter defaults, and decorator guards.
+- Support `response_model=` and `status_code=` alongside return annotations
+  and the existing `input=` and `output=` options.
+- Declare OAuth protection and 0.12 operation policies with FastAPI's
+  `Annotated`, `Depends`, and `Security`. Reuse those dependencies on native
+  FastAPI routes and share the same policy enforcement and OpenAPI contract.
+- Keep existing decorator and profile configuration available for routes and
+  app-wide controls.
+
+See the [route signature plan](route_signature_plan.md) for inference rules,
+compatibility cases, and release checks.
+
 ## Phase 0.12 — API security simulation
 
 **Target releases:** Semblance 0.12.0, Databricks 0.5.0, and Foundry 0.4.0.

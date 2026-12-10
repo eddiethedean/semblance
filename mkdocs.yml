@@ -74,6 +74,7 @@ nav:
     - CLI: guides/cli.md
   - Project:
     - Roadmap: roadmap.md
+    - Route models and security (0.13): route_signature_plan.md
     - API security simulation (0.12): api_security_simulation_plan.md
     - Python 3.11 migration (0.10.0): python_311_migration_plan.md
     - Foundry package plan: semblance_foundry_plan.md
