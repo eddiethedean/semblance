@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
+from functools import cache
 from typing import Any, cast
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Query, Request
 from fastapi.encoders import jsonable_encoder
 
 from semblance.security import SecurityError, SecurityRuntime
@@ -210,21 +210,21 @@ def _scoped_query_state(
     }
     link_reader = runtime.read_context(context, f"GET {_LINK_PATH}")
     if link_reader is not None:
-        readable = {
-            key
-            for key in scoped.objects
-            if runtime.visible(
+
+        @cache
+        def link_endpoint_visible(key: tuple[str, str, str]) -> bool:
+            return key in scoped.objects and runtime.visible(
                 link_reader, resource=_object_resource(state.objects[key])
             )
-        }
+
         for key, link in state.link_types.items():
             if key[0] != ontology or not resource_visible(request, link):
                 continue
             pairs = [
                 (src, dst)
                 for src, dst in link.pairs
-                if (ontology, link.from_object_type, src) in readable
-                and (ontology, link.to_object_type, dst) in readable
+                if link_endpoint_visible((ontology, link.from_object_type, src))
+                and link_endpoint_visible((ontology, link.to_object_type, dst))
             ]
             scoped.link_types[key] = replace(link, pairs=pairs)
     return scoped
@@ -713,7 +713,6 @@ def create_ontology_router() -> APIRouter:
     )
     def execute_query(
         request: Request,
-        response: Response,
         ontology: str,
         queryApiName: str,
         body: ExecuteQueryRequest,
@@ -745,14 +744,8 @@ def create_ontology_router() -> APIRouter:
         )
         if result is None and callback is None:
             result = {"value": None}
-        if isinstance(result, Mapping):
-            if (
-                context is not None
-                and context.policy
-                and context.policy.response_projections
-            ):
-                response.headers["cache-control"] = "private, no-store"
-            return project_resource(request, result)
+        # A query result may have a list field without being a collection response.
+        request.state.security_project_whole_response = True
         return result
 
     @router.post(

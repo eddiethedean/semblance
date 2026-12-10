@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import re
+from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -37,10 +38,22 @@ class PublicEmployee(BaseModel):
     employee_id: str = Field(alias="employeeId")
 
 
-def test_query_projection_shapes_the_result_instead_of_its_input() -> None:
+@pytest.mark.parametrize("result_type", ["dict", "pydantic", "dataclass"])
+def test_query_projection_shapes_the_result_instead_of_its_input(
+    result_type: str,
+) -> None:
     class Report(BaseModel):
         count: int
         data: list[str]
+
+    class CallbackReport(Report):
+        internal: str
+
+    @dataclass
+    class CallbackRecord:
+        count: int
+        data: list[str]
+        internal: str
 
     profile = SecurityProfile(
         operations={
@@ -53,11 +66,16 @@ def test_query_projection_shapes_the_result_instead_of_its_input() -> None:
 
     def report(parameters, state):
         employees = state.list_objects("acme", "Employee")
-        return {
+        result = {
             "count": len(employees),
             "data": [employee.primary_key for employee in employees],
             "internal": "fixture",
         }
+        if result_type == "pydantic":
+            return CallbackReport(**result)
+        if result_type == "dataclass":
+            return CallbackRecord(**result)
+        return result
 
     mock.register_query("employeesByOffice", report)
     with TestClient(mock.as_fastapi()) as client:
@@ -157,11 +175,15 @@ def test_query_links_follow_link_endpoint_operation_and_resource_grants() -> Non
             _OBJECT_POLICY + "/{primaryKey}/links/{linkType}": SecurityPolicy(
                 requirements=(("reader",),),
                 roles={"links"},
-                resource_check=lambda context, obj: obj["primary_key"] != "lab",
+                resource_check=lambda context, obj: (
+                    obj["officeId"] != "lab" or obj["object_type"] == "Employee"
+                ),
             ),
         },
     )
     mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    mock.state.add_object_type("acme", "Audit", "auditId")
+    mock.state.add_objects("acme", "Audit", [{"auditId": "1"}])
     mock.register_query(
         "employeesByOffice",
         lambda parameters, state: {

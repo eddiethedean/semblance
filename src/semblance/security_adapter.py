@@ -158,23 +158,27 @@ class SecurityRoute(APIRoute):
             ):
                 return response
             payload = json.loads(bytes(response.body))
-            items_field = next(
-                (
-                    key
-                    for key in (
-                        "data",
-                        "items",
-                        "jobs",
-                        "clusters",
-                        "warehouses",
-                        "scopes",
-                        "secrets",
-                        "files",
-                    )
-                    if isinstance(payload, dict) and isinstance(payload.get(key), list)
-                ),
-                None,
-            )
+            items_field = None
+            if isinstance(payload, dict) and not getattr(
+                request.state, "security_project_whole_response", False
+            ):
+                items_field = next(
+                    (
+                        key
+                        for key in (
+                            "data",
+                            "items",
+                            "jobs",
+                            "clusters",
+                            "warehouses",
+                            "scopes",
+                            "secrets",
+                            "files",
+                        )
+                        if isinstance(payload.get(key), list)
+                    ),
+                    None,
+                )
             projected = runtime.project(context, payload, items_field=items_field)
             headers = {
                 key: value
