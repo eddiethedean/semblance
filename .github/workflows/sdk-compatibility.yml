@@ -34,7 +34,9 @@ jobs:
             --output cli.tar.gz
           printf '%s  %s\n' 1f97ca3e1a45e69a3c4d4e167f0527a1a259a1532e9330ab2ae3fb5686d9567f cli.tar.gz | sha256sum --check
           tar -xzf cli.tar.gz databricks
-          docker pull ubuntu:24.04
+          image=$(cat "$GITHUB_WORKSPACE/packages/semblance-databricks/tests/compat/device-cli-image.txt")
+          docker pull --platform linux/amd64 "$image"
+          printf 'SEMBLANCE_DATABRICKS_CLI_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
           printf 'SEMBLANCE_DATABRICKS_CLI=%s\n' "$RUNNER_TEMP/databricks-cli/databricks" >> "$GITHUB_ENV"
 
       - name: Run Databricks SDK compatibility tests
