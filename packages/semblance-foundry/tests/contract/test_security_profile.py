@@ -5,10 +5,12 @@ import hashlib
 import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pytest
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from httpx import Response
 from pydantic import BaseModel, Field
 
 from semblance.oauth_http import OAuthLoginConfig, OAuthTestUser
@@ -294,6 +296,106 @@ def test_filters_objects_before_pagination_and_denies_query_before_callback() ->
             "value": [{"employeeId": "1"}, {"employeeId": "2"}]
         }
         assert invocations == [{}]
+
+
+def _assert_matching_not_found(
+    concealed: Response,
+    missing: Response,
+    error_name: str,
+    parameters: dict[str, str],
+) -> None:
+    public_body = {
+        "errorCode": "NOT_FOUND",
+        "errorName": error_name,
+        "parameters": parameters,
+    }
+    instance_ids = []
+    public_headers = []
+    for response in (concealed, missing):
+        assert response.status_code == 404
+        body = response.json()
+        instance_id = body.pop("errorInstanceId")
+        assert UUID(instance_id).version == 5
+        instance_ids.append(instance_id)
+        assert body == public_body
+        headers = dict(response.headers)
+        assert re.fullmatch(r"req-42-\d+", headers.pop("x-request-id"))
+        public_headers.append(headers)
+    assert instance_ids[0] != instance_ids[1]
+    assert public_headers[0] == public_headers[1]
+    assert public_headers[0]["content-type"] == "application/json"
+
+
+def _assert_resource_denial(mock: FoundryMock, response: Response, reason: str) -> None:
+    assert mock.security is not None
+    event = mock.security.audit_events[-1]
+    assert event.request_id == response.headers["x-request-id"]
+    assert (event.result, event.status, event.reason) == (
+        "deny",
+        response.status_code,
+        reason,
+    )
+
+
+@pytest.mark.parametrize(
+    ("suffix", "use_rid"),
+    [("", False), ("", True), ("/objects/Employee/1", False)],
+    ids=["ontology-name", "ontology-rid", "nested-object"],
+)
+def test_project_hidden_ontology_uses_the_missing_ontology_envelope(
+    suffix: str, use_rid: bool
+) -> None:
+    mock = FoundryMock(
+        FoundryMockConfig(
+            security_projects=(FoundryProject("demo-project", {"acme"}, {"reader"}),),
+            security=SecurityProfile(default=SecurityPolicy(requirements=((),))),
+        )
+    ).load_bundled_fixture()
+    ontology = mock.state.ontologies["acme"]
+    identifier = ontology.rid if use_rid else ontology.api_name
+    path = f"/api/v2/ontologies/{identifier}{suffix}"
+    with TestClient(mock.as_fastapi()) as client:
+        concealed = client.get(path)
+        _assert_resource_denial(mock, concealed, "project_visibility")
+        del mock.state.ontologies["acme"]
+        missing = client.get(path)
+    _assert_matching_not_found(
+        concealed, missing, "OntologyNotFound", {"ontology": identifier}
+    )
+
+
+@pytest.mark.parametrize(
+    "suffix", ["", "/links/worksAt"], ids=["detail", "link-source"]
+)
+@pytest.mark.parametrize("conceal", [True, False], ids=["hidden", "explicit"])
+def test_object_denial_respects_concealment(suffix: str, conceal: bool) -> None:
+    profile = SecurityProfile(
+        default=SecurityPolicy(
+            requirements=((),),
+            resource_check=lambda context, resource: False,
+            conceal=conceal,
+        )
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    path = f"{_OBJECTS}/1{suffix}"
+    with TestClient(mock.as_fastapi()) as client:
+        denied = client.get(path)
+        _assert_resource_denial(mock, denied, "resource_denied")
+        if not conceal:
+            assert denied.status_code == 403
+            body = denied.json()
+            assert UUID(body.pop("errorInstanceId")).version == 5
+            assert body == {
+                "errorCode": "PERMISSION_DENIED",
+                "errorName": "PermissionDenied",
+                "parameters": {},
+            }
+            return
+        del mock.state.objects["acme", "Employee", "1"]
+        missing = client.get(path)
+    _assert_matching_not_found(
+        denied, missing, "ObjectNotFound", {"objectType": "Employee", "primaryKey": "1"}
+    )
 
 
 @pytest.mark.parametrize("signed", [False, True], ids=["opaque", "oidc"])
