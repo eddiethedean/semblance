@@ -9,7 +9,7 @@ from dataclasses import replace
 from functools import cache
 from typing import Any, cast
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 
 from semblance.security import SecurityError, SecurityRuntime
@@ -713,6 +713,7 @@ def create_ontology_router() -> APIRouter:
     )
     def execute_query(
         request: Request,
+        response: Response,
         ontology: str,
         queryApiName: str,
         body: ExecuteQueryRequest,
@@ -744,8 +745,14 @@ def create_ontology_router() -> APIRouter:
         )
         if result is None and callback is None:
             result = {"value": None}
-        # A query result may have a list field without being a collection response.
-        request.state.security_project_whole_response = True
+        if context and context.policy and context.policy.response_projections:
+            if isinstance(result, Response):
+                request.state.security_project_whole_response = True
+            else:
+                runtime = cast(SecurityRuntime, _mock(request).security)
+                result = runtime.project(context, result)
+                request.state.security_resource_projected = True
+                response.headers["cache-control"] = "private, no-store"
         return result
 
     @router.post(

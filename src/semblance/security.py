@@ -864,7 +864,7 @@ class SecurityRuntime:
     def read_context(
         self, ctx: SecurityContext, operation: str
     ) -> SecurityContext | None:
-        """Apply a read policy within a verified credential combination's grants."""
+        """Apply a read policy within the grants of the verified credentials."""
         policy = self.profile.policy_for(operation)
         if policy is None:
             return replace(ctx, operation=operation, policy=None)
@@ -886,13 +886,22 @@ class SecurityRuntime:
                 continue
             if reader.client is not None and reader.client != ctx.client:
                 continue
+            reader = replace(reader, client=ctx.client)
+            if not self._operation_granted(reader, policy):
+                continue
+            required_schemes = set(evidence)
+            uncovered = required_schemes.copy()
+            combined_scopes = reader.scopes
             for verified, limit in ctx._verified_scope_limits.items():
-                if evidence.keys() <= set(verified.schemes):
-                    limited_reader = replace(
-                        reader, client=ctx.client, scopes=reader.scopes & limit
-                    )
-                    if self._operation_granted(limited_reader, policy):
-                        return limited_reader
+                if not policy.scopes <= limit:
+                    continue
+                if required_schemes.issubset(verified.schemes):
+                    return replace(reader, scopes=reader.scopes & limit)
+                if uncovered.intersection(verified.schemes):
+                    uncovered.difference_update(verified.schemes)
+                    combined_scopes &= limit
+            if not uncovered:
+                return replace(reader, scopes=combined_scopes)
         if (
             not relevant_proof
             and any(not required.schemes for required in alternatives)

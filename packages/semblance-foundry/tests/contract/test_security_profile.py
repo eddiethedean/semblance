@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
@@ -38,7 +39,7 @@ class PublicEmployee(BaseModel):
     employee_id: str = Field(alias="employeeId")
 
 
-@pytest.mark.parametrize("result_type", ["dict", "pydantic", "dataclass"])
+@pytest.mark.parametrize("result_type", ["dict", "pydantic", "dataclass", "response"])
 def test_query_projection_shapes_the_result_instead_of_its_input(
     result_type: str,
 ) -> None:
@@ -47,13 +48,14 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
         data: list[str]
 
     class CallbackReport(Report):
-        internal: str
+        count: int = Field(serialization_alias="totalCount")
+        internal: bytes
 
     @dataclass
     class CallbackRecord:
         count: int
         data: list[str]
-        internal: str
+        internal: bytes
 
     profile = SecurityProfile(
         operations={
@@ -69,20 +71,28 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
         result = {
             "count": len(employees),
             "data": [employee.primary_key for employee in employees],
-            "internal": "fixture",
+            "internal": b"\xff",
         }
         if result_type == "pydantic":
             return CallbackReport(**result)
         if result_type == "dataclass":
             return CallbackRecord(**result)
+        if result_type == "response":
+            return JSONResponse(
+                {**result, "internal": "fixture"},
+                status_code=201,
+                headers={"x-fixture": "callback"},
+            )
         return result
 
     mock.register_query("employeesByOffice", report)
     with TestClient(mock.as_fastapi()) as client:
         response = client.post(_QUERY, json={"parameters": {}})
-        assert response.status_code == 200
+        assert response.status_code == (201 if result_type == "response" else 200)
         assert response.json() == {"count": 4, "data": ["1", "2", "3", "4"]}
         assert response.headers["cache-control"] == "private, no-store"
+        if result_type == "response":
+            assert response.headers["x-fixture"] == "callback"
 
 
 @pytest.mark.parametrize(
