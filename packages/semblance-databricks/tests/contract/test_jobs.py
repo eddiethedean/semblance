@@ -1,4 +1,9 @@
+import sys
+
+import pytest
 from fastapi.testclient import TestClient
+
+from semblance_databricks import DatabricksMock
 
 
 def test_list_jobs(client: TestClient) -> None:
@@ -23,6 +28,7 @@ def test_create_job(client: TestClient) -> None:
         "/api/2.2/jobs/create",
         json={
             "name": "adhoc",
+            "timeout_seconds": 120,
             "tasks": [{"task_key": "t1", "notebook_task": {"notebook_path": "/n"}}],
         },
     )
@@ -33,6 +39,7 @@ def test_create_job(client: TestClient) -> None:
     assert leftover.json()["settings"]["name"] == "nightly-etl"
     got = client.get(f"/api/2.2/jobs/get?job_id={jid}")
     assert got.json()["settings"]["name"] == "adhoc"
+    assert got.json()["settings"]["timeout_seconds"] == 120
     assert got.json()["settings"]["tasks"][0]["task_key"] == "t1"
 
 
@@ -44,6 +51,34 @@ def test_create_job_with_invalid_json_encoding_returns_400(client: TestClient) -
     )
     assert r.status_code == 400
     assert r.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+
+
+def test_create_job_rejects_json_integer_over_digit_limit(
+    client: TestClient, mock: DatabricksMock
+) -> None:
+    digit_limit = sys.get_int_max_str_digits()
+    if digit_limit == 0:
+        pytest.skip("Python's integer digit limit is disabled")
+    prefix = b'{"timeout_seconds":'
+    digits = digit_limit + 1
+    if len(prefix) + digits + 1 > mock.config.max_json_body_bytes:
+        pytest.skip("The request size limit is reached before the integer digit limit")
+    initial_jobs = dict(mock.state.jobs)
+    initial_revision = mock.state.revision
+
+    response = client.post(
+        "/api/2.2/jobs/create",
+        content=prefix + b"9" * digits + b"}",
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error_code": "INVALID_PARAMETER_VALUE",
+        "message": "Invalid JSON",
+    }
+    assert mock.state.jobs == initial_jobs
+    assert mock.state.revision == initial_revision
 
 
 def test_reset_job(client: TestClient) -> None:
