@@ -34,6 +34,29 @@ Each adapter publisher must use the same owner, repository, and workflow filenam
 
 Configure the publisher for each project in that project's PyPI settings before pushing its next release tag. After a core release succeeds through Trusted Publishing, revoke the old core API token in PyPI and remove the `PYPI_API_TOKEN` GitHub secret; the workflow no longer uses it.
 
+## Phase 0.12 release gates
+
+The `build-core`, `build-and-publish-foundry`, and `build-and-publish-databricks`
+jobs each require both reusable workflows below to pass for their tag. The core
+`publish-core` job runs after `build-core` succeeds. See the
+[Phase 0.12 release workflow](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/release.yml).
+
+- **Security profile installations.** Each matrix job installs the core, Foundry,
+  and Databricks wheels and runs their security tests. The four configurations
+  install core with no security extras (`base`), with `[oidc]`, with
+  `[signatures]`, or with both (`[oidc,signatures]`). See the
+  [security profiles workflow](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/security-profiles.yml).
+- **Pinned SDK compatibility** runs two jobs.
+
+    - **Foundry.** The job tests the Python SDK (`foundry-platform-sdk` 1.101.0)
+      and the TypeScript SDK in Chromium. It installs the browser dependencies
+      from the npm lockfiles and builds and type-checks the browser OAuth example.
+      See the [Foundry SDK job](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/sdk-compatibility.yml#L46-L100).
+    - **Databricks.** The job tests the Python SDK (`databricks-sdk` 0.57.0)
+      and device sign-in using Databricks CLI 1.29.0. It verifies the CLI download
+      against a pinned SHA-256 checksum. See the
+      [Databricks SDK job](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/sdk-compatibility.yml#L10-L44).
+
 ## Release checklist
 
 1. Working tree clean; CI green on `main`.
