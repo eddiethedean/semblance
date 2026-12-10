@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">Semblance mark</title>
+  <desc id="desc">Two offset, matching shapes form an S with a diagonal seam.</desc>
+  <style>
+    .semblance-mark { fill: #4051B5; }
+    @media (prefers-color-scheme: dark) {
+      .semblance-mark { fill: #A7B8F5; }
+    }
+  </style>
+  <g class="semblance-mark"><path d="M54 10H24L10 24V37H25L35 27H20V26L26 20H54Z"/><path d="M54 10H24L10 24V37H25L35 27H20V26L26 20H54Z" transform="rotate(180 32 32)"/></g>
+</svg>

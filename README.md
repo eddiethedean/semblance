@@ -1,4 +1,4 @@
-# Semblance
+<h1><img src="docs/assets/semblance-lockup.svg" alt="Semblance" width="300"></h1>
 
 [![CI](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/semblance.svg)](https://pypi.org/project/semblance/)
