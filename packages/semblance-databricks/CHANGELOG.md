@@ -4,16 +4,7 @@ All notable changes to `semblance-databricks` are documented in this file.
 
 ## [Unreleased]
 
-### Changed
-
-- Require `application/json` on REST routes that parse JSON and stream those
-  request bodies under the configurable `max_json_body_bytes` limit.
-
-### Fixed
-
-- Reject DBFS content over the total byte cap before base64 decoding it.
-
-## [0.4.0] - 2026-12-09
+## [0.4.0] - 2026-12-10
 
 ### Added
 
@@ -29,6 +20,15 @@ All notable changes to `semblance-databricks` are documented in this file.
 ### Changed
 
 - Use core Semblance's OAuth engine and router. Requires `semblance>=0.11.0,<1.0`.
+- Require `application/json` on REST routes that parse JSON and stream those
+  request bodies under the configurable `max_json_body_bytes` limit.
+
+### Fixed
+
+- Reject DBFS content over the total byte cap before base64 decoding it.
+- Return HTTP 400 for invalid numeric offsets in page tokens and non-finite
+  values in integer fields.
+- Omit static bearer token values from configuration representations.
 
 ## [0.2.0] - 2026-10-27
 
