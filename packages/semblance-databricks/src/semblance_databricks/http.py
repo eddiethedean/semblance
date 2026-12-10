@@ -10,8 +10,40 @@ from fastapi import Request
 from semblance_databricks.errors import DatabricksError
 
 
-async def json_object(request: Request) -> dict[str, Any]:
-    raw = await request.body()
+async def json_object(
+    request: Request, max_bytes: int = 8 * 1024 * 1024
+) -> dict[str, Any]:
+    """Read a bounded JSON object from a Databricks REST request."""
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
+
+    content_type = request.headers.get("content-type", "")
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type != "application/json":
+        raise DatabricksError(
+            415,
+            "INVALID_PARAMETER_VALUE",
+            "Content-Type must be application/json",
+        )
+
+    declared_length = request.headers.get("content-length", "")
+    if declared_length.isascii() and declared_length.isdecimal():
+        normalized_length = declared_length.lstrip("0") or "0"
+        limit = str(max_bytes)
+        if len(normalized_length) > len(limit) or (
+            len(normalized_length) == len(limit) and normalized_length > limit
+        ):
+            raise DatabricksError(
+                413, "INVALID_PARAMETER_VALUE", "Request body too large"
+            )
+
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > max_bytes:
+            raise DatabricksError(
+                413, "INVALID_PARAMETER_VALUE", "Request body too large"
+            )
+        raw.extend(chunk)
     if not raw:
         return {}
     try:

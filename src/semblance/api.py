@@ -21,9 +21,18 @@ from pydantic import BaseModel, ValidationError
 
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
-from semblance.factory import build_response, validate_response
+from semblance.factory import (
+    ListGenerationLimitError,
+    build_response,
+    validate_response,
+)
 from semblance.oauth import OAuthEngine
-from semblance.pagination import PageTable, is_page_slice_output
+from semblance.pagination import (
+    DEFAULT_MAX_GENERATION_ATTEMPTS,
+    PageTable,
+    PaginatedResponse,
+    is_page_slice_output,
+)
 from semblance.rate_limit import RateLimiter
 from semblance.resolver import get_output_model_for_type
 from semblance.state import StatefulStore
@@ -59,6 +68,18 @@ def _validation_error_detail(exc: ValidationError) -> list[dict[str, Any]]:
         list[dict[str, Any]],
         jsonable_encoder(exc.errors(), custom_encoder={Exception: str}),
     )
+
+
+class _UnprocessableEntityResponse(BaseModel):
+    """List generation and request-validation error response shapes."""
+
+    detail: str | list[dict[str, Any]]
+
+
+class _ConfiguredUnprocessableEntityResponse(BaseModel):
+    """A 422 whose detail can also come from a configured error or scenario."""
+
+    detail: Any
 
 
 class EndpointSpec:
@@ -152,6 +173,9 @@ class SemblanceAPI:
             backward compatibility.
         verbose_errors: If True, stateful 404 responses include collection path
             and id field/value in the detail for easier debugging.
+        max_generation_attempts: Maximum models generated for a list response,
+            including filter_by oversampling. Defaults to 1000 and can also be
+            set in configuration.
         config_path: Optional configuration file. Omitted or None boolean
             options inherit its values; explicit True or False overrides them.
             Without a file, boolean options default to False.
@@ -166,6 +190,7 @@ class SemblanceAPI:
         verbose_errors: bool | None = None,
         config_path: str | None = None,
         list_count: int | None = None,
+        max_generation_attempts: int | None = None,
     ) -> None:
         self._specs: list[EndpointSpec] = []
         cfg = load_config(config_path) if config_path is not None else SemblanceConfig()
@@ -182,6 +207,16 @@ class SemblanceAPI:
             cfg.verbose_errors if verbose_errors is None else verbose_errors
         )
         self._default_list_count = cfg.list_count if list_count is None else list_count
+        self._max_generation_attempts = (
+            cfg.max_generation_attempts
+            if max_generation_attempts is None
+            else max_generation_attempts
+        )
+        if (
+            type(self._max_generation_attempts) is not int
+            or self._max_generation_attempts <= 0
+        ):
+            raise ValueError("max_generation_attempts must be a positive integer")
         self._middleware: list[tuple[type[Any], dict[str, Any]]] = []
         self._scenario_index: dict[tuple[str, str], int] = {}
         self._rate_limiter = RateLimiter()
@@ -194,6 +229,9 @@ class SemblanceAPI:
     ) -> Self:
         """Build a SemblanceAPI with defaults from config. Keyword args override config."""
         cfg = load_config(config_path)
+        # Constructors that forward **kwargs may still use the older signature.
+        if cfg.max_generation_attempts != DEFAULT_MAX_GENERATION_ATTEMPTS:
+            kwargs.setdefault("max_generation_attempts", cfg.max_generation_attempts)
         return cls(
             seed=kwargs.pop("seed", cfg.seed),
             stateful=kwargs.pop("stateful", cfg.stateful),
@@ -564,7 +602,7 @@ class SemblanceAPI:
                 raise ValueError("Link validation failed:\n" + "\n".join(link_errors))
         app = FastAPI()
         for mw_class, mw_kwargs in reversed(self._middleware):
-            app.add_middleware(mw_class, **mw_kwargs)
+            app.add_middleware(cast(Any, mw_class), **mw_kwargs)
         seen: set[tuple[str, str]] = set()
         for spec in self._specs:
             if spec.page_table is None:
@@ -649,7 +687,7 @@ class SemblanceAPI:
         try:
             n = int(val) if val is not None else 5
             return max(1, n)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 5
 
     def _merge_path_params(
@@ -817,19 +855,25 @@ class SemblanceAPI:
         if spec.page_table is not None:
             return self._page_table_response(spec, merged, output_annotation)
         count = self._resolve_list_count(list_count, merged)
-        return build_response(
-            output_annotation,
-            spec.input_model,
-            merged,
-            list_count=count,
-            seed=seed,
-            filter_by=filter_by,
-            request=request,
-        )
+        try:
+            return build_response(
+                output_annotation,
+                spec.input_model,
+                merged,
+                list_count=count,
+                seed=seed,
+                filter_by=filter_by,
+                request=request,
+                max_generation_attempts=self._max_generation_attempts,
+            )
+        except ListGenerationLimitError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    def _openapi_responses(self, spec: EndpointSpec) -> dict[int, dict[str, str]]:
+    def _openapi_responses(
+        self, spec: EndpointSpec, *, serves_stored_list: bool = False
+    ) -> dict[int, dict[str, Any]]:
         """Build OpenAPI response descriptions for rate limit and simulated errors."""
-        responses: dict[int, dict[str, str]] = {}
+        responses: dict[int, dict[str, Any]] = {}
         if spec.rate_limit is not None and spec.rate_limit > 0:
             responses[429] = {"description": "Rate limit exceeded (simulated)"}
         if spec.error_rate and spec.error_rate > 0 and spec.error_codes:
@@ -846,11 +890,41 @@ class SemblanceAPI:
                     responses[step.status] = {"description": "Scenario step"}
         if spec.page_table is not None:
             responses[400] = {"description": "Invalid page token"}
+        if (
+            not serves_stored_list
+            and spec.page_table is None
+            and spec.output_annotation is not None
+            and (
+                get_origin(spec.output_annotation) is list
+                or (
+                    isinstance(spec.output_annotation, type)
+                    and issubclass(spec.output_annotation, PaginatedResponse)
+                )
+            )
+        ):
+            description = "List generation limit exceeded"
+            if 422 in responses:
+                description = (
+                    f"{responses[422]['description']} or list generation limit exceeded"
+                )
+            has_configured_detail = any(
+                case.status == 422 for case in spec.errors or ()
+            ) or any(step.status == 422 for step in spec.scenario or ())
+            responses[422] = {
+                "description": description,
+                "model": (
+                    _ConfiguredUnprocessableEntityResponse
+                    if has_configured_detail
+                    else _UnprocessableEntityResponse
+                ),
+            }
         return responses
 
-    def _route_kwargs(self, spec: EndpointSpec) -> dict[str, Any]:
+    def _route_kwargs(
+        self, spec: EndpointSpec, *, serves_stored_list: bool = False
+    ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
-        extra = self._openapi_responses(spec)
+        extra = self._openapi_responses(spec, serves_stored_list=serves_stored_list)
         if extra:
             kwargs["responses"] = extra
         path_params = [
@@ -881,6 +955,11 @@ class SemblanceAPI:
         list_count = spec.list_count
         filter_by = spec.filter_by
         store = self._store
+        list_store = (
+            store
+            if spec.page_table is None and get_origin(output_annotation) is list
+            else None
+        )
         path = spec.path
 
         async def handler(
@@ -890,12 +969,8 @@ class SemblanceAPI:
             assert output_annotation is not None
             merged, seed = await self._run_preamble(spec, request, query)
             response: BaseModel | list[BaseModel]
-            if (
-                store is not None
-                and spec.page_table is None
-                and get_origin(output_annotation) is list
-            ):
-                response = store.get_all(path)
+            if list_store is not None:
+                response = list_store.get_all(path)
                 if filter_by:
                     target = merged.model_dump().get(filter_by)
                     response = [
@@ -943,7 +1018,7 @@ class SemblanceAPI:
 
         kwargs: dict[str, Any] = {
             "response_model": output_annotation,
-            **self._route_kwargs(spec),
+            **self._route_kwargs(spec, serves_stored_list=list_store is not None),
         }
         app.get(spec.path, **kwargs)(handler)
 

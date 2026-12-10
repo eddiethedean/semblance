@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, NotRequired, TypedDict, cast
 
+from semblance.pagination import DEFAULT_MAX_GENERATION_ATTEMPTS
+
 
 class _ConfigSection(TypedDict):
     """Unvalidated configuration values loaded from TOML or YAML."""
@@ -22,6 +24,7 @@ class _ConfigSection(TypedDict):
     validate_links: NotRequired[Any]
     verbose_errors: NotRequired[Any]
     list_count: NotRequired[Any]
+    max_generation_attempts: NotRequired[Any]
 
 
 @dataclass
@@ -34,6 +37,14 @@ class SemblanceConfig:
     validate_links: bool = False
     verbose_errors: bool = False
     list_count: int = 5
+    max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.max_generation_attempts) is not int
+            or self.max_generation_attempts <= 0
+        ):
+            raise ValueError("max_generation_attempts must be a positive integer")
 
 
 def _load_toml_section(path: Path) -> _ConfigSection | None:
@@ -84,6 +95,9 @@ def _merge_config(config_dict: _ConfigSection | None) -> SemblanceConfig:
         validate_links=config_dict.get("validate_links", defaults.validate_links),
         verbose_errors=config_dict.get("verbose_errors", defaults.verbose_errors),
         list_count=config_dict.get("list_count", defaults.list_count),
+        max_generation_attempts=config_dict.get(
+            "max_generation_attempts", defaults.max_generation_attempts
+        ),
     )
 
 

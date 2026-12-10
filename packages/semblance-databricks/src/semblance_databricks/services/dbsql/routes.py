@@ -88,7 +88,7 @@ def create_dbsql_router() -> APIRouter:
     @router.post("/api/2.0/sql/warehouses")
     async def create_warehouse(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         name = str(body.get("name", "warehouse"))
         wid = make_id("warehouse", f"{name}:{mock.state.next_seq()}", mock.config.seed)
         rec = WarehouseRecord(
@@ -131,7 +131,7 @@ def create_dbsql_router() -> APIRouter:
     @router.post("/api/2.0/sql/statements")
     async def execute_statement(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         warehouse_id = str(body.get("warehouse_id") or "")
         sql = str(body.get("statement", ""))
         if not warehouse_id:

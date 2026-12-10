@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Publish the core package through PyPI Trusted Publishing instead of a
+  long-lived API token.
+
+### Fixed
+
+- Bound generated list and pagination work with configurable
+  `max_generation_attempts`; oversized requests return 422 before generation.
+
 ## [0.11.0] - 2026-12-09
 
 ### Added
