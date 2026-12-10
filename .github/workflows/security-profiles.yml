@@ -56,6 +56,8 @@ jobs:
             "$GITHUB_WORKSPACE/tests/test_oauth_security.py" \
             "$GITHUB_WORKSPACE/tests/test_security_signing.py" \
             "$GITHUB_WORKSPACE/tests/test_security_protocol_integration.py" \
+            "$GITHUB_WORKSPACE/packages/semblance-databricks/tests/contract/test_compatibility.py" \
             "$GITHUB_WORKSPACE/packages/semblance-databricks/tests/contract/test_security_profile.py" \
             "$GITHUB_WORKSPACE/packages/semblance-databricks/tests/contract/test_security_oidc.py" \
+            "$GITHUB_WORKSPACE/packages/semblance-foundry/tests/contract/test_compatibility.py" \
             "$GITHUB_WORKSPACE/packages/semblance-foundry/tests/contract/test_security_profile.py"
