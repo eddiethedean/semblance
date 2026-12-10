@@ -14,6 +14,7 @@ from typing import Annotated
 from fastapi import Path, Query, Security
 from pydantic import BaseModel
 from semblance import FromInput
+from semblance.oauth_http import OAuthPaths, create_oauth_router
 from semblance.security import Principal, require_oauth
 
 
@@ -26,7 +27,11 @@ class OrderStatus(BaseModel):
     status: str
 
 
-order_access = require_oauth(issuer)
+oauth_prefix = "/auth"
+oauth_router = create_oauth_router(
+    issuer, paths=OAuthPaths(token="/token"), include_authorize=False
+)
+order_access = require_oauth(issuer, router=oauth_router, router_prefix=oauth_prefix)
 OrderReader = Annotated[
     Principal, Security(order_access, scopes=["orders:read"])
 ]
@@ -38,6 +43,10 @@ def order_status(
     principal: OrderReader,
 ) -> OrderStatus:
     raise NotImplementedError
+
+
+app = api.as_fastapi()
+app.include_router(oauth_router, prefix=oauth_prefix)
 ```
 
 For the [0.12 security profile](api_security_simulation_plan.md), use the
@@ -110,6 +119,9 @@ and [OAuth scopes](https://fastapi.tiangolo.com/advanced/security/oauth2-scopes/
   bodyless output declaration such as `-> None`. Reject a response model with a
   bodyless status. Allow explicit `output=None` or `response_model=None` for
   bodyless routes. Outside DELETE, require `status_code=204` to use `None`.
+  Reject bodyless POST, PUT, and PATCH at registration when stateful mode is
+  enabled. Those writes use a generated output model as the record they
+  persist and require a body-bearing success response.
   Preserve `204` for successful stateful deletion and reject incompatible status
   overrides for that route behavior.
 
@@ -143,6 +155,11 @@ def sandbox_status() -> ServiceStatus:
   request requirements in OpenAPI. The declaration's function body stays a
   placeholder. Dependency results are separate from request fields and may
   supply policy context without being serialized or becoming `FromInput` fields.
+- The FastAPI app serving the generated route owns its dependency overrides.
+  `as_fastapi()` returns that app directly. Extend `mount_into()` to return the
+  child FastAPI app it mounts, so callers can set `child.dependency_overrides`
+  and send test requests through the parent. FastAPI resolves the child's
+  dependencies from the child's mapping independently of the parent's overrides.
 - A dependency may run before a sibling parameter has been validated. A guard
   that needs a validated resource identifier declares that input through
   FastAPI's dependency graph, or uses the validated resource context provided
@@ -158,13 +175,25 @@ def sandbox_status() -> ServiceStatus:
 
 ## Security annotations
 
-- **0.11 OAuth.** `Depends(require_oauth(issuer))` requires a live issuer token.
-  `Security(require_oauth(issuer), scopes=[...])` also requires the listed
+- **0.11 OAuth.** `Depends(order_access)` requires a live issuer token.
+  `Security(order_access, scopes=[...])` also requires the listed
   scopes. Use the existing issuer to verify the token, expiry, and revocation,
   and return only verified identity and scope data. A token grant that identifies
-  only an OAuth client yields a client principal. Reuse the configured OAuth HTTP
-  paths and enabled flows in OpenAPI. Client credentials, PKCE, refresh,
-  revocation, and consent still use the issuer and HTTP router configuration.
+  only an OAuth client yields a client principal. Client credentials, PKCE,
+  refresh, revocation, and consent still use the issuer and HTTP router
+  configuration.
+- **OAuth URLs and flows.** The router returned by `create_oauth_router()`
+  carries its issuer, configured paths, and enabled HTTP endpoints. Pass that
+  router and its full inclusion prefix to `require_oauth()`, as in the example.
+  Reject an issuer/router mismatch. Compose token and authorization URLs from
+  the router paths and prefix. Publish them relative to the OpenAPI server,
+  such as `auth/token` against `/simulation/`. Keep a trailing slash on the
+  generated server base so URL resolution retains the app's mount or ASGI
+  `root_path`. Advertise a flow only
+  when the issuer enables its grant and the router exposes all required
+  endpoints. For example, `include_authorize=False` omits authorization code
+  from OpenAPI even when the engine enables that grant.
+  [OpenAPI relative URLs](https://spec.openapis.org/oas/v3.1.html#relative-references-in-api-urls)
 - **0.12 operation policies.** `Depends(profile.require(operation))` selects the
   existing policy for credentials, permissions, resource and tenant checks,
   quotas, response projection, and audit. Support `Security(..., scopes=[...])`
@@ -235,8 +264,10 @@ def sandbox_status() -> ServiceStatus:
 | Check | Expected result |
 |---|---|
 | Request and response parity | Compare native FastAPI and simulated contracts for scalar paths and queries, query models, aliases, constraints, defaults, embedded JSON, and routes without request fields. Verify `response_model=` precedence, response filtering, `201`, and bodyless `204` in both HTTP and OpenAPI. Retest existing explicit models, DELETE behavior, pagination, and stateful CRUD. |
+| Stateful write persistence | Reject bodyless `204` POST, PUT, and PATCH declarations in stateful mode, including `-> None` and explicit `output=None` or `response_model=None`. Follow successful model-backed POST, PUT, and PATCH with GET requests and verify the created or changed record. Verify bodyless writes in stateless mode. |
 | General dependencies | Test both parameter forms and decorator guards, sync and async sub-dependencies, default caching and `use_cache=False`, test overrides, and dependency inputs in OpenAPI. Assert that guard rejection skips generation and state changes, and that the declaration's body is never called. Test on the minimum supported FastAPI version and the CI version. |
-| OAuth and OpenAPI | Exercise client credentials and authorization code with PKCE. Verify `401` for missing, invalid, expired, or revoked tokens, `403` for an otherwise valid token missing a required scope, and `200` for a permitted request. Check the challenge, the documented flows and scopes, and that the generated response carries the order ID through `FromInput`. |
+| Mounted dependency overrides | Send requests through the parent after calling `mount_into()`. Check that a parent override leaves the child's dependency active. Set an override on the returned child, check that the mounted route uses it, then clear it and check that the original dependency runs again. |
+| OAuth and OpenAPI | Exercise client credentials and authorization code with PKCE. Verify `401` and its challenge for missing, invalid, expired, or revoked tokens, `403` for insufficient scope, and `200` with the order ID bound by `FromInput`. Use a custom token path under a router prefix and mount the app under a nonempty path. Resolve the OpenAPI token URL and exchange credentials at that URL. Set `include_authorize=False` on an issuer with both grants enabled and verify that OpenAPI advertises client credentials only. |
 | Policy parity | Run the 0.12 protocol and scenario fixtures through equivalent annotated and configured routes. Cover combined and alternative credentials, resource and tenant denial, response filtering before serialization, quotas and audit events, and signed requests. Check that denied operations leave protected state untouched and that OpenAPI describes the enforced requirements. |
 | Registration failures | Missing, unresolved, ambiguous, and unsupported declarations fail without a partial endpoint spec. Cover conflicting model options and field sources, mismatched statuses and bodies, competing auth declarations, and scopes an accepted credential path cannot enforce. |
 | Tools and types | `get_spec()`, `semblance validate`, fixture export, and the pytest plugin use the same resolved HTTP inputs and response contract. Verify `as_fastapi()`, `mount_into()`, and a native `APIRouter` using the same dependency. Use installed-wheel type checks for reusable aliases, the decorated callable, and injected values. |
