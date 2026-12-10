@@ -1,5 +1,22 @@
 # Roadmap
 
+## Phase 0.12 — API security simulation
+
+**Target releases:** Semblance 0.12.0, Databricks 0.5.0, and Foundry 0.4.0.
+**Status:** Planned.
+
+- Add shared security profiles for fixture login, credentials, route and
+  resource permissions, token and session lifecycle, quotas, browser and
+  transport controls, signed requests, webhooks, and audit events.
+- Apply the shared rules to Databricks workspace and Foundry ontology
+  operations. Keep documented vendor behavior selectable alongside
+  simulator-specific controls.
+- Gate releases on deterministic contract tests, pinned SDK and browser
+  checks, and verified package builds. Publish core before the adapters.
+
+See the [API security simulation plan](api_security_simulation_plan.md) for
+the package scope, implementation order, acceptance cases, and release tags.
+
 ## Phase 0.11 — Local OAuth simulation
 
 Semblance 0.11.0 adds a shared in-memory OAuth engine and configurable
