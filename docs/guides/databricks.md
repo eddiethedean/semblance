@@ -12,6 +12,13 @@ pip install "semblance-databricks[test]"
 
 For CLI-only use, install `semblance-databricks` without the `[test]` extra.
 
+This guide follows `main`. To use the latest source, install core and the
+adapter together from the repository root.
+
+```bash
+python -m pip install -e . -e "packages/semblance-databricks[test]"
+```
+
 Databricks adapter 0.4.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
 
 ## Quick start
@@ -41,6 +48,19 @@ semblance-databricks serve --fixture databricks.yaml --port 8766
 
 Omitting `--fixture` serves the bundled `acme` example.
 
+## JSON request bodies
+
+Routes that parse JSON require `Content-Type: application/json`. When using
+the test client, pass the payload as `json=...` to set the header automatically.
+Requests with a missing or unsupported content type on these routes return HTTP
+415. Bodyless operations such as deleting a warehouse can omit the header.
+
+The mock streams JSON bodies and returns HTTP 413 when a request exceeds the
+8 MiB default limit. Set a positive number of bytes with
+`DatabricksMockConfig(max_json_body_bytes=...)` to change the limit. DBFS
+uploads also count toward the separate total storage limit set by
+`dbfs_max_bytes`.
+
 ## Auth modes
 
 - `disabled` — ignore `Authorization`
@@ -57,11 +77,6 @@ configuration alias use Semblance's shared discovery generator; Databricks
 supplies its `/oidc` issuer path and workspace scopes. The mock supports the
 `all-apis` scope with an access token lifetime of one hour by default. The SDK
 uses client credentials to obtain a new token after expiry.
-
-REST routes that parse JSON require `Content-Type: application/json`. The mock
-streams these request bodies with an 8 MiB limit by default. Set
-`max_json_body_bytes` on `DatabricksMockConfig` to choose a different positive
-limit. Bodyless operations such as deleting a warehouse can omit the header.
 
 Databricks uses the shared engine with one-hour access tokens, ten-minute
 authorization codes, seven-day refresh-token idle lifetime, and

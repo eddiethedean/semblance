@@ -17,7 +17,7 @@ pip install "semblance-foundry[test]"
 The `[test]` extra installs the in-process HTTP client used in the quick start.
 For CLI-only use, `pip install semblance-foundry` is enough.
 
-From a clone of this repository:
+To use the latest source on `main`, install core and the adapter from a clone of this repository:
 
 ```bash
 pip install -e ".[dev]"

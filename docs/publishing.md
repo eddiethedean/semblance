@@ -12,7 +12,7 @@ Publish core Semblance 0.11.0 first. Confirm its wheel is available from PyPI
 before tagging either adapter. Both require `semblance>=0.11.0,<1.0`.
 Python support details are in the [Python 3.11 migration plan](python_311_migration_plan.md).
 
-Tagging is the release. Pushing a matching tag runs [.github/workflows/release.yml](https://github.com/eddiethedean/semblance/blob/main/.github/workflows/release.yml): lint, typecheck, tests, security, then build and upload **only** the package that matches the tag. The workflow refuses to publish if the tag version does not equal the version in that package's `pyproject.toml`.
+Pushing a matching tag starts the [release workflow](https://github.com/eddiethedean/semblance/blob/main/.github/workflows/release.yml). It runs linting, type checks, installed package checks, tests, and security scans before building and uploading the package that matches the tag. The tag version must match the version in that package's `pyproject.toml`.
 
 Do **not** tag `v0.1.0` for Foundry or Databricks — that pattern is reserved for core Semblance and would fail the version check.
 
@@ -58,6 +58,17 @@ git push origin databricks-v0.4.0
 ```
 
 You cannot reuse a version number once it has been published.
+
+### Retry core GitHub Release creation
+
+The core workflow builds the distributions in `build-core` and uploads them to
+PyPI in `publish-core`. After PyPI accepts the upload, `create-core-release`
+creates the GitHub Release using the same distributions.
+
+If publication succeeds and GitHub Release creation fails, rerun just
+`create-core-release` from the original Actions run. It downloads the existing
+build artifact, and GitHub retains the successful `publish-core` result. See
+[Re-run a specific job](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-a-specific-job-in-a-workflow).
 
 ## Manual build (optional)
 

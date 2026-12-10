@@ -51,9 +51,22 @@ curl "http://127.0.0.1:8000/users?name=alice&limit=3&offset=0"
 
 ## Notes
 
-- `total` is the simulated collection size for the request (items generated before applying `offset`/`limit`).
-- In stateless mode, each request generates fresh data. Use `SemblanceAPI(stateful=True)` if you need persistent collections.
-- Generated lists are limited to 1000 model-generation attempts by default. Requests that exceed the limit return 422 before building any list items. `filter_by` may use up to five attempts per requested item. Set `SemblanceAPI(max_generation_attempts=...)` or the `max_generation_attempts` configuration value to adjust the limit.
+- `total` is the number of generated items before slicing the response by `offset` and `limit`.
+- `PaginatedResponse[T]` generates a pool on each request. For persistent collections, use [stateful GET routes with `list[T]`](stateful-mode.md).
+
+## Generation budget
+
+The default budget is 1,000 model generation attempts per generated list response.
+For `PaginatedResponse[T]`, the budget counts `offset + limit` after clamping
+`offset` to at least 0 and `limit` to at least 1. For a generated `list[T]`,
+it counts the resolved list size. With `filter_by`, Semblance budgets five
+attempts per item in the pool to account for candidates that fail the filter.
+
+If the planned work exceeds the budget, Semblance returns HTTP 422 with a
+message in `detail` before generating items. Reduce the list size, limit, or
+offset, or set a positive integer with `SemblanceAPI(max_generation_attempts=...)`
+or in [configuration](cli.md#configuration). Stateful GET routes that return
+`list[T]` use the collection store, and `PageTable` serves declared pages.
 
 ## PageTable and PageSlice
 

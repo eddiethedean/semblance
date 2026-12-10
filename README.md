@@ -23,6 +23,8 @@ Requires **Python 3.11+**. Installing Semblance also installs FastAPI, Pydantic,
 pip install semblance
 ```
 
+This README follows `main`, which can be ahead of PyPI. To try the latest source, run `python -m pip install -e .` from a clone of the repository.
+
 Save this as **`app.py`**:
 
 ```python
@@ -87,6 +89,8 @@ Change `name`, `start_date`, or `end_date` in the query to change the response. 
 In the quick start, `FromInput("name")` copies the requested name and `DateRangeFrom(...)` generates timestamps within the requested range. The function body is a registration placeholder; Semblance ignores it and generates the response from the models.
 
 Register GET, POST, PUT, PATCH, and DELETE routes with the same pattern. Return a model, `list[Model]`, or a pagination wrapper; DELETE with `output=None` returns 204 No Content.
+
+Generated lists have a default budget of 1,000 model generation attempts per response. Requests over that budget return HTTP 422. See the [pagination guide](https://semblance.readthedocs.io/en/latest/guides/pagination/#generation-budget) for how offsets and filters count toward the budget and how to configure it.
 
 ## Simulate OAuth locally
 
