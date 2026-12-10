@@ -28,6 +28,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 
 from semblance.oauth import (
+    DEVICE_GRANT,
     AuthorizationRequest,
     OAuthClientAuthenticationMethod,
     OAuthEngine,
@@ -35,7 +36,7 @@ from semblance.oauth import (
     OAuthGrantType,
     TokenSet,
 )
-from semblance.oauth_device import DEVICE_GRANT, DeviceStore, OAuthDeviceConfig
+from semblance.oauth_device import DeviceStore, OAuthDeviceConfig
 from semblance.oauth_login import OAuthLoginConfig, OAuthTestUser
 
 __all__ = [
@@ -353,6 +354,7 @@ def _discovery_document(
         "authorization_code",
         "refresh_token",
         "client_credentials",
+        DEVICE_GRANT,
     )
     auth_order: tuple[OAuthClientAuthenticationMethod, ...] = (
         "none",
@@ -435,8 +437,6 @@ def _discovery_document(
                 route_prefix=route_prefix,
                 endpoint_base_url=config.endpoint_base_url,
             )
-    if device_path is not None:
-        advertised_grants.append(DEVICE_GRANT)
     if engine.oidc is not None:
         metadata["subject_types_supported"] = ["public"]
         metadata["id_token_signing_alg_values_supported"] = ["RS256"]
@@ -803,6 +803,8 @@ def _token_openapi(
     grants: tuple[str, ...],
     authentication_methods: tuple[OAuthClientAuthenticationMethod, ...],
 ) -> dict[str, object]:
+    if not grants:
+        return _form_openapi({"not": {}})
     properties = {
         **_client_form_fields(authentication_methods),
         "grant_type": {"type": "string"},
@@ -895,7 +897,8 @@ def create_oauth_router(
     Set ``auto_approve=False`` to simulate automatic denial. Supply
     ``consent_page`` to present a browser-bound Allow/Deny prompt instead.
     Fixture login uses the built-in form and takes precedence over a custom consent page.
-    Enable the local device grant with a device configuration and fixture login.
+    Serve device authorization with a device configuration, fixture login,
+    and the device grant enabled by the issuer.
     Discovery is opt-in unless the engine has a signed OpenID Connect provider.
     Response formatters customize JSON bodies while
     the router retains control of status codes, cache headers, and challenges.
@@ -940,12 +943,18 @@ def create_oauth_router(
             raise ValueError("OIDC discovery issuer must match the signing issuer")
     device_store = None
     if device is not None:
-        active_paths.extend((device.authorization_path, device.verification_path))
-        device_store = DeviceStore(device, engine)
+        if DEVICE_GRANT in engine.grant_types:
+            active_paths.extend((device.authorization_path, device.verification_path))
+            device_store = DeviceStore(device, engine)
         if discovery is None:
             discovery = OAuthDiscoveryConfig(
                 ("/.well-known/oauth-authorization-server",)
             )
+    grants = tuple(
+        grant
+        for grant in engine.grant_types
+        if grant != DEVICE_GRANT or device_store is not None
+    )
     if introspection_clients and introspection_path is None:
         raise ValueError("OAuth introspection clients require an introspection path")
     for client_id in introspection_clients:
@@ -1101,7 +1110,7 @@ def create_oauth_router(
         engine,
         paths.token,
         realm,
-        engine.grant_types,
+        grants,
         engine.client_authentication_methods,
         basic_auth_form_encoded=basic_auth_form_encoded,
         token_response_formatter=token_formatter,
@@ -1269,8 +1278,10 @@ def create_oauth_router(
             token_path=paths.token,
             authorize_path=paths.authorize if include_authorize else None,
             revoke_path=paths.revoke if include_revoke else None,
-            grants=engine.grant_types,
-            device_path=device.authorization_path if device else None,
+            grants=grants,
+            device_path=(
+                device_store.config.authorization_path if device_store else None
+            ),
             jwks_path=jwks_path if engine.oidc else None,
             userinfo_path=userinfo_path if engine.oidc else None,
             introspection_path=introspection_path,
@@ -1383,9 +1394,6 @@ def _add_token_route(
     error_response_formatter: OAuthResponseFormatter[OAuthError],
     device_store: DeviceStore | None = None,
 ) -> None:
-    advertised_grants: tuple[str, ...] = (
-        (*grants, DEVICE_GRANT) if device_store is not None else grants
-    )
     responses: dict[int | str, dict[str, Any]] = _error_responses(
         error_response_formatter
     )
@@ -1404,7 +1412,7 @@ def _add_token_route(
         path,
         response_model=response_model,
         responses=responses,
-        openapi_extra=_token_openapi(advertised_grants, authentication_methods),
+        openapi_extra=_token_openapi(grants, authentication_methods),
         description=_authentication_description(authentication_methods),
     )
     async def issue_token(request: Request) -> JSONResponse:
@@ -1413,7 +1421,7 @@ def _add_token_route(
             grant_type = form.get("grant_type")
             if not grant_type:
                 raise OAuthError("invalid_request", "grant_type is required.")
-            if grant_type not in advertised_grants:
+            if grant_type not in grants:
                 raise OAuthError(
                     "unsupported_grant_type", "The requested grant is unsupported."
                 )
@@ -1538,9 +1546,7 @@ def _add_device_routes(
                 request, form, basic_auth_form_encoded=basic_auth_form_encoded
             )
             client = store.engine.authenticate(client_id, secret, method=method)
-            code, user_code = store.start(
-                client_id, client, tuple(form.get("scope", "").split())
-            )
+            code, user_code = store.start(client, tuple(form.get("scope", "").split()))
             verification_uri = _absolute_url(
                 request,
                 config.verification_path,

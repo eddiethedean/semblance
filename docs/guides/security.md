@@ -79,7 +79,17 @@ The [OAuth guide](oauth.md) describes the original engine and router settings.
 A security profile can check OAuth through
 `CredentialScheme("oauth", verifier=oauth_verifier(engine))`. Use an
 `OAuthDeviceConfig` with fixture login for device authorization. Supply a
-clock to drive timeout cases deterministically. Use `SecurityOutcome` sequences
+clock to drive timeout cases deterministically. To migrate a device fixture,
+include `DEVICE_GRANT` from `semblance.oauth` in both `OAuthPolicy.grant_types`
+and the device client's `ClientRegistration.grant_types`. Keep any other
+grants that the issuer or client needs. A device-only client does not need a
+redirect URI. Enable `refresh_token` separately on the issuer and client if
+the device fixture needs refresh tokens. A nonempty
+`OAuthDeviceConfig.allowed_client_ids` further restricts eligible clients.
+Discovery and OpenAPI describe device authorization when both the issuer and
+router enable it.
+
+Use `SecurityOutcome` sequences
 to script a selected failure and the runtime's audit events to assert
 decisions. Opaque token minting and credential rotation can be driven by the
 local test harness.
@@ -102,8 +112,11 @@ OAuth tokens.
 
 For Databricks device fixtures, set
 `OAuthDeviceConfig(authorization_path="/oidc/v1/device/auth", verification_path="/device/verification", confirmation_required=True)`.
-Configure the Databricks client registration and fixture login before starting
-the emulator. Device login is opt-in in the real platform too. For local revocation tests, set
+This config enables the issuer's device grant. Set `grant_types=(DEVICE_GRANT,)`
+on each eligible `OAuthClientCredentials` registration, or include
+`"refresh_token"` too if the client needs refresh. Configure fixture login
+before starting the emulator. Device login is opt-in in the real platform too.
+For local revocation tests, set
 `oauth_simulator_revocation=True` to expose `/_semblance/oauth/revoke`.
 [Databricks device authorization](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-device-code)
 
