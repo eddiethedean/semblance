@@ -9,8 +9,19 @@ and use fixture-only credentials.
 
 Pass a `SecurityProfile` to `SemblanceAPI(security_profile=profile)`. Each
 operation key is its HTTP method and route template. A default policy applies
-where a route has no override. An empty set of requirements denies access.
-`requirements=((),)` permits anonymous access.
+where a route has no override.
+
+| Policy selection | What the profile does |
+|---|---|
+| No operation override and no default | Uses an anonymous security context and skips profile credential checks and policy-specific restrictions. |
+| An explicit `SecurityPolicy(requirements=((),))` | Accepts anonymous callers and applies any restrictions defined by the policy. |
+| An explicit `SecurityPolicy(requirements=())` | Denies access because there are no credential alternatives. |
+
+When no policy matches, a core route still checks any `bearer_tokens` or `oauth`
+configured on that route. With an adapter profile, configured controls such as
+workspace tenancy and resource ACLs can still restrict access. Matched resource
+routes still run configured request controls, scenarios, and `before_auth` and
+`after_auth` hooks at their usual stages.
 
 ```python
 from pydantic import BaseModel
@@ -147,8 +158,24 @@ by item. [Foundry query callbacks](foundry.md#query-callbacks)
 ## Add gateway and signature checks
 
 Build `Controls` with `RequestLimits`, `Quota`, `Cors`, and
-`TrustedProxy` as needed. Use a before-authentication operation quota keyed by
-IP for login throttling and an identity quota for protected operations.
+`TrustedProxy` as needed. `Controls.ip_allow` and `Controls.ip_deny` apply when an
+operation runs the request guard.
+
+| HTTP request | When IP checks run |
+|---|---|
+| Matched Semblance resource routes and native adapter API routes | Before profile credential checks, including when the operation has no matching policy. |
+| Requests recognized by an adapter's configured OAuth provider | The adapter runs the guard before handling the provider request. |
+| An operation explicitly named in a `before_authentication=True` quota | The middleware runs the guard for the configured method and path. This can cover a [separately mounted OAuth router](oauth.md#http-router). |
+| FastAPI docs and OpenAPI routes, and unmatched paths | An explicitly configured operation guard can cover these requests. Ordinary routing leaves them outside the IP checks. |
+| CORS preflight requests when `Cors` is configured | The CORS middleware responds before operation guards run. |
+
+Configured `RequestLimits` apply in middleware before routing, including on
+requests for docs, OpenAPI, and unmatched paths. They cover path, query, header,
+and body sizes, plus allowed media types for requests with a body. When `Cors`
+is configured, preflight requests end before they reach the bounds middleware.
+
+Use a before-authentication operation quota keyed by IP for login throttling and
+an identity quota for protected operations.
 The simulator treats IPv4-mapped IPv6 addresses as IPv4 for IP filters, trusted
 proxies, and IP quotas. A CIDR wholly within `::ffff:0:0/96` matches its
 equivalent IPv4 range. Other IPv6 CIDRs apply to native IPv6 peers.
