@@ -14,6 +14,7 @@ from semblance_databricks.security import (
     Access,
     actor,
     creator_acl,
+    require_job_run_as_change,
     require_result_owner,
     require_workspace,
     resource_key,
@@ -175,6 +176,8 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
             raise DatabricksError(
                 400, "INVALID_PARAMETER_VALUE", "settings must be an object"
             )
+        if settings_raw.get("run_as") != rec.settings.get("run_as"):
+            require_job_run_as_change(request, jid)
         rec.settings = dict(settings_raw)
         mock.state.bump()
         return {}

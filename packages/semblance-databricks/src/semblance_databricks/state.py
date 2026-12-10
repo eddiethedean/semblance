@@ -32,6 +32,7 @@ class JobRecord:
     settings: dict[str, Any]
     created_time: int = 1_700_000_000_000
     creator_user_name: str = "user@acme.example"
+    in_workspace_folder: bool = False
 
 
 @dataclass
