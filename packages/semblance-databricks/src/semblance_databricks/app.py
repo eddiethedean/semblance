@@ -11,10 +11,12 @@ from typing import Any, Self
 
 from fastapi import FastAPI
 
+from semblance.security import SecurityRuntime
+from semblance.security_adapter import native_verifiers
 from semblance_databricks.auth import DatabricksMiddleware
 from semblance_databricks.compatibility import manifest_json
 from semblance_databricks.config import DatabricksMockConfig
-from semblance_databricks.errors import register_exception_handlers
+from semblance_databricks.errors import control_error, register_exception_handlers
 from semblance_databricks.fixtures.loaders import (
     apply_fixture,
     bundled_acme_path,
@@ -38,7 +40,7 @@ def _distribution_version() -> str:
     try:
         return pkg_version("semblance-databricks")
     except PackageNotFoundError:
-        return "0.4.0"
+        return "0.5.0"
 
 
 class DatabricksMock:
@@ -57,10 +59,28 @@ class DatabricksMock:
                 self.config.oauth_refresh_token_rotation,
                 self.config.oauth_absolute_session_ttl,
                 basic_auth_form_encoded=self.config.oauth_basic_auth_form_encoded,
+                login=self.config.oauth_login,
+                oidc=self.config.oauth_oidc,
+                clock=self.config.oauth_clock,
+                device=self.config.oauth_device,
+                simulator_revocation=self.config.oauth_simulator_revocation,
             )
             if self.config.oauth_clients
             else None
         )
+        self.security = (
+            SecurityRuntime(self.config.security) if self.config.security else None
+        )
+        self._security_verifiers = native_verifiers(
+            self.config.security, self.config.tokens, self._oauth, scope="all-apis"
+        )
+
+    def reset_security(self) -> None:
+        """Clear local OAuth grants and restore the fixture security profile."""
+        if self.security is not None:
+            self.security.reset()
+        if self._oauth is not None:
+            self._oauth.reset()
 
     def load_fixture(self, path: str | Path) -> Self:
         doc = load_fixture_file(path)
@@ -100,6 +120,9 @@ class DatabricksMock:
         )
         app.state.databricks_mock = self
         register_exception_handlers(app)
+        app.state.security_runtime = self.security
+        app.state.security_verifiers = self._security_verifiers
+        app.state.security_tenant = self.config.security_tenant
         app.add_middleware(
             DatabricksMiddleware,
             config=self.config,
@@ -120,4 +143,10 @@ class DatabricksMock:
         def compatibility() -> dict[str, Any]:
             return manifest_json()
 
+        if self.security is not None:
+            self.security.openapi_security(
+                app, applies_to=lambda method, path: path.startswith("/api/")
+            )
+            if self.security.controls is not None:
+                self.security.controls.wrap(app, formatter=control_error)
         return app

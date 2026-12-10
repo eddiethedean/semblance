@@ -20,6 +20,7 @@ from semblance.links import (
 )
 from semblance.pagination import PageParams, PageSlice, PageTable, PaginatedResponse
 from semblance.plugins import LinkProtocol, register_link
+from semblance.security import SecurityPolicy, SecurityProfile
 from semblance.testing import test_client
 
 __all__ = [
@@ -38,6 +39,8 @@ __all__ = [
     "PaginatedResponse",
     "register_link",
     "ScenarioStep",
+    "SecurityPolicy",
+    "SecurityProfile",
     "SemblanceAPI",
     "test_client",
     "WhenInput",

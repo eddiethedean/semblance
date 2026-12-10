@@ -11,12 +11,18 @@ import asyncio
 import hmac
 import random
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
+from functools import reduce
+from operator import or_
 from typing import Annotated, Any, Self, cast, get_origin
+from uuid import uuid4
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ValidationError
 
 from semblance.config import SemblanceConfig, load_config
@@ -29,12 +35,20 @@ from semblance.factory import (
 from semblance.oauth import OAuthEngine
 from semblance.pagination import (
     DEFAULT_MAX_GENERATION_ATTEMPTS,
+    PageSlice,
     PageTable,
     PaginatedResponse,
     is_page_slice_output,
 )
 from semblance.rate_limit import RateLimiter
 from semblance.resolver import get_output_model_for_type
+from semblance.security import (
+    SecurityContext,
+    SecurityError,
+    SecurityProfile,
+    SecurityRuntime,
+)
+from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
 from semblance.validation import validate_specs
 
@@ -176,6 +190,7 @@ class SemblanceAPI:
         max_generation_attempts: Maximum models generated for a list response,
             including filter_by oversampling. Defaults to 1000 and can also be
             set in configuration.
+        security_profile: Opt-in fixture credentials and route security policies.
         config_path: Optional configuration file. Omitted or None boolean
             options inherit its values; explicit True or False overrides them.
             Without a file, boolean options default to False.
@@ -191,8 +206,10 @@ class SemblanceAPI:
         config_path: str | None = None,
         list_count: int | None = None,
         max_generation_attempts: int | None = None,
+        security_profile: SecurityProfile | None = None,
     ) -> None:
         self._specs: list[EndpointSpec] = []
+        self._security_profile = security_profile
         cfg = load_config(config_path) if config_path is not None else SemblanceConfig()
         self._seed = seed if seed is not None else cfg.seed
         _stateful = cfg.stateful if stateful is None else stateful
@@ -603,6 +620,8 @@ class SemblanceAPI:
         app = FastAPI()
         for mw_class, mw_kwargs in reversed(self._middleware):
             app.add_middleware(cast(Any, mw_class), **mw_kwargs)
+        if self._security_profile is not None:
+            self._install_security(app, self._security_profile)
         seen: set[tuple[str, str]] = set()
         for spec in self._specs:
             if spec.page_table is None:
@@ -638,6 +657,176 @@ class SemblanceAPI:
                     self._register_delete(app, spec)
 
         return app
+
+    def _install_security(self, app: FastAPI, profile: SecurityProfile) -> None:
+        operations = {
+            f"{method} {spec.path}": spec
+            for spec in self._specs
+            for method in spec.methods
+        }
+        unknown = (
+            profile.operations.keys() | profile.scenarios.keys()
+        ) - operations.keys()
+        if unknown:
+            raise ValueError("A security profile refers to an unregistered operation")
+        for operation, spec in operations.items():
+            policy = profile.policy_for(operation)
+            if policy is not None and (spec.oauth is not None or spec.bearer_tokens):
+                raise ValueError(
+                    f"{operation} mixes a security policy with legacy credentials"
+                )
+        if any(
+            scheme.kind == "oauth" and scheme.verifier is None
+            for scheme in profile.schemes.values()
+        ):
+            raise ValueError("Link core OAuth schemes to an issuer with oauth_verifier")
+
+        runtime = SecurityRuntime(profile)
+        app.state.security = runtime
+
+        class ProfileRoute(APIRoute):
+            def get_route_handler(
+                self,
+            ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+                handler = super().get_route_handler()
+                template = self.path_format
+
+                async def secured(request: Request) -> Response:
+                    request_id = uuid4().hex
+                    await runtime.authenticate(
+                        request, f"{request.method} {template}", request_id=request_id
+                    )
+                    response = await handler(request)
+                    response.headers.setdefault("X-Request-ID", request_id)
+                    return response
+
+                return secured
+
+        @app.exception_handler(SecurityError)
+        async def security_error(request: Request, exc: SecurityError) -> JSONResponse:
+            context = getattr(request.state, "security_context", None)
+            headers = dict(exc.headers)
+            if isinstance(context, SecurityContext) and context.request_id:
+                headers.setdefault("X-Request-ID", context.request_id)
+            return JSONResponse(
+                {"detail": exc.detail}, status_code=exc.status_code, headers=headers
+            )
+
+        @app.exception_handler(RequestValidationError)
+        async def validation_error(
+            request: Request, exc: RequestValidationError
+        ) -> JSONResponse:
+            if hasattr(request.state, "security_context"):
+                return JSONResponse(
+                    {"detail": "Invalid request input"}, status_code=422
+                )
+            return await request_validation_exception_handler(request, exc)
+
+        app.router.route_class = ProfileRoute
+        runtime.openapi_security(
+            app, applies_to=lambda method, path: f"{method} {path}" in operations
+        )
+        if runtime.controls is not None:
+
+            def bound_error(request: Request, error: ControlDenied) -> JSONResponse:
+                request_id = uuid4().hex
+                runtime.control_error(request, error, request_id)
+                failure = SecurityError(error.status, error.reason, error.headers)
+                return JSONResponse(
+                    {"detail": failure.detail},
+                    status_code=failure.status_code,
+                    headers={**failure.headers, "X-Request-ID": request_id},
+                )
+
+            runtime.controls.wrap(app, formatter=bound_error)
+
+    @staticmethod
+    def _security(request: Request) -> tuple[SecurityRuntime, SecurityContext] | None:
+        runtime = getattr(request.app.state, "security", None)
+        context = getattr(request.state, "security_context", None)
+        if isinstance(runtime, SecurityRuntime) and isinstance(
+            context, SecurityContext
+        ):
+            return runtime, context
+        return None
+
+    def _authorize_resource(self, request: Request, resource: BaseModel) -> None:
+        security = self._security(request)
+        if security is not None:
+            runtime, context = security
+            runtime.authorize(context, resource=resource)
+
+    def _write_fields(
+        self,
+        request: Request,
+        fields: set[str],
+        *,
+        current: BaseModel | None = None,
+        replacement: BaseModel | None = None,
+    ) -> None:
+        security = self._security(request)
+        if security is not None:
+            runtime, context = security
+            if (
+                current is not None
+                and replacement is not None
+                and context.policy is not None
+            ):
+                fields = fields | {
+                    name
+                    for name in context.policy.write_roles
+                    if getattr(current, name, None) != getattr(replacement, name, None)
+                }
+            runtime.authorize(context, fields=fields)
+
+    def _route_response(
+        self, spec: EndpointSpec, request: Request, value: BaseModel | list[BaseModel]
+    ) -> BaseModel | list[BaseModel] | JSONResponse:
+        annotation = spec.output_annotation
+        assert annotation is not None
+        security = self._security(request)
+        if security is not None:
+            runtime, context = security
+            if context.policy is not None and context.policy.response_projections:
+                try:
+                    validate_response(annotation, value)
+                except ValidationError:
+                    runtime.reject(context, 500, "invalid_source_response")
+                items_field = (
+                    "items"
+                    if isinstance(value, (PaginatedResponse, PageSlice))
+                    else None
+                )
+                result = runtime.project(context, value, items_field=items_field)
+                return JSONResponse(
+                    jsonable_encoder(result),
+                    headers={"Cache-Control": "private, no-store"},
+                )
+        if self._validate_responses:
+            validate_response(annotation, value)
+        return value
+
+    def _response_schema(self, spec: EndpointSpec) -> Any:
+        annotation = spec.output_annotation
+        if annotation is None or self._security_profile is None:
+            return annotation
+        policy = self._security_profile.policy_for(f"{spec.methods[0]} {spec.path}")
+        if policy is None or not policy.response_projections:
+            return annotation
+        shapes: list[Any] = []
+        for projection in policy.response_projections:
+            model = projection.model
+            if get_origin(annotation) is list:
+                shapes.append(list[model])
+            elif is_page_slice_output(annotation):
+                shapes.append(cast(Any, PageSlice)[model])
+            elif isinstance(annotation, type) and issubclass(
+                annotation, PaginatedResponse
+            ):
+                shapes.append(cast(Any, PaginatedResponse)[model])
+            else:
+                shapes.append(model)
+        return reduce(or_, shapes)
 
     def _resolve_seed(
         self, seed_from: str | None, input_instance: BaseModel
@@ -790,9 +979,16 @@ class SemblanceAPI:
     ) -> tuple[BaseModel, int | None]:
         self._check_rate_limit(spec)
         self._check_bearer(spec, request)
-        merged = self._merge_path_params(
-            spec.input_model, data, dict(request.path_params)
-        )
+        if request.method in {"POST", "PUT", "PATCH"}:
+            self._write_fields(request, data.model_fields_set)
+        try:
+            merged = self._merge_path_params(
+                spec.input_model, data, dict(request.path_params)
+            )
+        except HTTPException:
+            if self._security(request) is not None:
+                raise HTTPException(422, "Invalid request input") from None
+            raise
         seed = await self._after_validated_input(
             spec, merged, simulate_random_errors=simulate_random_errors
         )
@@ -801,46 +997,82 @@ class SemblanceAPI:
     def _page_table_response(
         self,
         spec: EndpointSpec,
+        request: Request,
         merged: BaseModel,
         output_annotation: type,
     ) -> BaseModel | list[BaseModel]:
         table = spec.page_table
         assert table is not None
-        dumped = merged.model_dump()
-        raw = dumped.get(table.token_field)
+        raw = merged.model_dump().get(table.token_field)
         key: str | None = None if raw in (None, "") else str(raw)
         if key not in table.pages:
             raise HTTPException(status_code=400, detail="Invalid page token")
-        raw_items = list(table.pages[key])
-        next_tok = table.next_tokens.get(key)
-        origin = get_origin(output_annotation)
-        if origin is list:
-            inner = get_output_model_for_type(output_annotation)
-            if inner is None:
-                raise TypeError("page_table with list output requires list[Model]")
-            return [
-                inner.model_validate(item) if isinstance(item, dict) else item
-                for item in raw_items
+        is_list = get_origin(output_annotation) is list
+        if is_list:
+            model = get_output_model_for_type(output_annotation)
+        else:
+            if not is_page_slice_output(output_annotation):
+                raise TypeError("page_table requires list[Model] or PageSlice[Model]")
+            slice_model = cast(type[BaseModel], output_annotation)
+            items_field = slice_model.model_fields.get("items")
+            model = (
+                get_output_model_for_type(items_field.annotation)
+                if items_field is not None and items_field.annotation is not None
+                else None
+            )
+        if model is None:
+            raise TypeError("page_table requires list[Model] or PageSlice[Model]")
+
+        security = self._security(request)
+        policy = security[1].policy if security is not None else None
+        filtered = policy is not None and any(
+            (
+                policy.owner_field,
+                policy.tenant_field,
+                policy.grant_field,
+                policy.resource_check,
+            )
+        )
+
+        def items_for(token: str | None) -> list[BaseModel]:
+            items = [
+                model.model_validate(item) if isinstance(item, dict) else item
+                for item in table.pages[token]
             ]
-        if not is_page_slice_output(output_annotation):
-            raise TypeError("page_table requires list[Model] or PageSlice[Model]")
-        slice_model = cast(type[BaseModel], output_annotation)
-        items_field = slice_model.model_fields.get("items")
-        if items_field is None:
-            raise TypeError("page_table requires list[Model] or PageSlice[Model]")
-        items_ann = getattr(items_field, "annotation", None)
-        inner_model = get_output_model_for_type(items_ann) if items_ann else None
-        if inner_model is None and get_origin(items_ann) is list:
-            args = getattr(items_ann, "__args__", ())
-            if args and isinstance(args[0], type) and issubclass(args[0], BaseModel):
-                inner_model = args[0]
-        if inner_model is None:
-            raise TypeError("page_table requires list[Model] or PageSlice[Model]")
-        items = [
-            inner_model.model_validate(item) if isinstance(item, dict) else item
-            for item in raw_items
-        ]
-        return slice_model.model_validate({"items": items, "next_page_token": next_tok})
+            if security is not None:
+                runtime, context = security
+                return [
+                    item for item in items if runtime.visible(context, resource=item)
+                ]
+            return items
+
+        items = items_for(key)
+        next_token = table.next_tokens.get(key)
+        if filtered:
+            # Configured fixture pages preserve their tokens. Skip pages that have
+            # fixture rows but no rows the caller is permitted to read.
+            if key is not None and table.pages[key] and not items:
+                raise HTTPException(status_code=400, detail="Invalid page token")
+            seen = {key}
+            while next_token is not None and next_token in table.pages:
+                if next_token in seen:
+                    next_token = None
+                    break
+                seen.add(next_token)
+                candidates = items_for(next_token)
+                if candidates or not table.pages[next_token]:
+                    if not items and key is None and table.pages[key]:
+                        items = candidates
+                        next_token = table.next_tokens.get(next_token)
+                    else:
+                        break
+                else:
+                    next_token = table.next_tokens.get(next_token)
+        if is_list:
+            return items
+        return cast(type[BaseModel], output_annotation).model_validate(
+            {"items": items, "next_page_token": next_token}
+        )
 
     def _generated_response(
         self,
@@ -853,8 +1085,17 @@ class SemblanceAPI:
         filter_by: str | None,
     ) -> BaseModel | list[BaseModel]:
         if spec.page_table is not None:
-            return self._page_table_response(spec, merged, output_annotation)
+            return self._page_table_response(spec, request, merged, output_annotation)
         count = self._resolve_list_count(list_count, merged)
+        security = self._security(request)
+        visibility: Callable[[BaseModel], bool] | None = None
+        if security is not None and request.method == "GET":
+            runtime, context = security
+
+            def visible(item: BaseModel) -> bool:
+                return runtime.visible(context, resource=item)
+
+            visibility = visible
         try:
             return build_response(
                 output_annotation,
@@ -865,6 +1106,7 @@ class SemblanceAPI:
                 filter_by=filter_by,
                 request=request,
                 max_generation_attempts=self._max_generation_attempts,
+                item_visible=visibility,
             )
         except ListGenerationLimitError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -925,6 +1167,24 @@ class SemblanceAPI:
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
         extra = self._openapi_responses(spec, serves_stored_list=serves_stored_list)
+        if self._security_profile is not None:
+            policy = self._security_profile.policy_for(f"{spec.methods[0]} {spec.path}")
+            if policy is not None:
+                extra.setdefault(
+                    401, {"description": "Authentication required or invalid"}
+                )
+                extra.setdefault(403, {"description": "Permission denied"})
+                if policy.conceal:
+                    extra.setdefault(404, {"description": "Not found"})
+            if self._security_profile.controls is not None:
+                for status, description in (
+                    (413, "Request body too large"),
+                    (414, "Request target too long"),
+                    (415, "Unsupported media type"),
+                    (429, "Rate limit exceeded"),
+                    (431, "Request headers too large"),
+                ):
+                    extra.setdefault(status, {"description": description})
         if extra:
             kwargs["responses"] = extra
         path_params = [
@@ -965,7 +1225,7 @@ class SemblanceAPI:
         async def handler(
             request: Request,
             query: Annotated[input_model, Query()],
-        ) -> output_annotation:
+        ) -> Any:
             assert output_annotation is not None
             merged, seed = await self._run_preamble(spec, request, query)
             response: BaseModel | list[BaseModel]
@@ -978,9 +1238,15 @@ class SemblanceAPI:
                         for item in response
                         if getattr(item, filter_by, None) == target
                     ]
-                if self._validate_responses:
-                    validate_response(output_annotation, response)
-                return response
+                security = self._security(request)
+                if security is not None:
+                    runtime, context = security
+                    response = [
+                        item
+                        for item in response
+                        if runtime.visible(context, resource=item)
+                    ]
+                return self._route_response(spec, request, response)
             if store is not None and get_origin(output_annotation) is not list:
                 path_param_names = _parse_path_params(path)
                 if path_param_names:
@@ -991,9 +1257,8 @@ class SemblanceAPI:
                     if id_value is not None:
                         item = store.get_by_id(collection_path, id_value, id_field)
                         if item is not None:
-                            if self._validate_responses:
-                                validate_response(output_annotation, item)
-                            return item
+                            self._authorize_resource(request, item)
+                            return self._route_response(spec, request, item)
                         detail: str | dict[str, Any] = "Not found"
                         if self._verbose_errors:
                             detail = {
@@ -1012,12 +1277,14 @@ class SemblanceAPI:
                 list_count,
                 filter_by,
             )
-            if self._validate_responses:
-                validate_response(output_annotation, response)
-            return response
+            if isinstance(response, BaseModel) and not isinstance(
+                response, (PaginatedResponse, PageSlice)
+            ):
+                self._authorize_resource(request, response)
+            return self._route_response(spec, request, response)
 
         kwargs: dict[str, Any] = {
-            "response_model": output_annotation,
+            "response_model": self._response_schema(spec),
             **self._route_kwargs(spec, serves_stored_list=list_store is not None),
         }
         app.get(spec.path, **kwargs)(handler)
@@ -1034,7 +1301,7 @@ class SemblanceAPI:
         async def handler(
             request: Request,
             body: input_model,
-        ) -> output_annotation:
+        ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
             response: BaseModel | list[BaseModel] = self._generated_response(
                 spec,
@@ -1059,13 +1326,14 @@ class SemblanceAPI:
                         dumped = response.model_dump()
                         dumped[id_field] = id_value
                         response = type(response).model_validate(dumped)
+                self._authorize_resource(request, response)
                 response = store.add(store_path, response)
-            if self._validate_responses:
-                validate_response(output_annotation, response)
-            return response
+            elif isinstance(response, BaseModel):
+                self._authorize_resource(request, response)
+            return self._route_response(spec, request, response)
 
         kwargs: dict[str, Any] = {
-            "response_model": output_annotation,
+            "response_model": self._response_schema(spec),
             **self._route_kwargs(spec),
         }
         app.post(spec.path, **kwargs)(handler)
@@ -1082,8 +1350,9 @@ class SemblanceAPI:
         async def handler(
             request: Request,
             body: input_model,
-        ) -> output_annotation:
+        ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
+            checked_replacement = False
             response: BaseModel | list[BaseModel] = self._generated_response(
                 spec,
                 request,
@@ -1112,7 +1381,16 @@ class SemblanceAPI:
                             data[id_field] = id_value
                             resp = type(resp).model_validate(data)
                         existing = store.get_by_id(collection_path, id_value, id_field)
+                        self._authorize_resource(request, resp)
+                        checked_replacement = True
                         if existing is not None:
+                            self._authorize_resource(request, existing)
+                            self._write_fields(
+                                request,
+                                cast(BaseModel, body).model_fields_set,
+                                current=existing,
+                                replacement=resp,
+                            )
                             resp = (
                                 store.update(
                                     collection_path,
@@ -1125,12 +1403,12 @@ class SemblanceAPI:
                         else:
                             resp = store.add(collection_path, resp)
                         response = resp
-            if self._validate_responses:
-                validate_response(output_annotation, response)
-            return response
+            if isinstance(response, BaseModel) and not checked_replacement:
+                self._authorize_resource(request, response)
+            return self._route_response(spec, request, response)
 
         kwargs: dict[str, Any] = {
-            "response_model": output_annotation,
+            "response_model": self._response_schema(spec),
             **self._route_kwargs(spec),
         }
         app.put(spec.path, **kwargs)(handler)
@@ -1147,8 +1425,10 @@ class SemblanceAPI:
         async def handler(
             request: Request,
             body: input_model,
-        ) -> output_annotation:
+        ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
+            checked_replacement = False
+            existing: BaseModel | None = None
             if store is not None:
                 path_param_names = _parse_path_params(path)
                 if path_param_names:
@@ -1168,6 +1448,7 @@ class SemblanceAPI:
                                     "id_value": id_value,
                                 }
                             raise HTTPException(status_code=404, detail=detail_patch)
+                        self._authorize_resource(request, existing)
             response: BaseModel | list[BaseModel] = self._generated_response(
                 spec,
                 request,
@@ -1192,6 +1473,15 @@ class SemblanceAPI:
                             data = resp.model_dump()
                             data[id_field] = id_value
                             resp = type(resp).model_validate(data)
+                        self._authorize_resource(request, resp)
+                        checked_replacement = True
+                        if existing is not None:
+                            self._write_fields(
+                                request,
+                                cast(BaseModel, body).model_fields_set,
+                                current=existing,
+                                replacement=resp,
+                            )
                         updated = store.update(
                             collection_path,
                             id_value,
@@ -1202,12 +1492,12 @@ class SemblanceAPI:
                             response = updated
                         else:
                             response = resp
-            if self._validate_responses:
-                validate_response(output_annotation, response)
-            return response
+            if isinstance(response, BaseModel) and not checked_replacement:
+                self._authorize_resource(request, response)
+            return self._route_response(spec, request, response)
 
         kwargs: dict[str, Any] = {
-            "response_model": output_annotation,
+            "response_model": self._response_schema(spec),
             **self._route_kwargs(spec),
         }
         app.patch(spec.path, **kwargs)(handler)
@@ -1224,6 +1514,8 @@ class SemblanceAPI:
         ) -> Any:
             self._check_rate_limit(spec)
             self._check_bearer(spec, request)
+            if body is not None:
+                self._write_fields(request, body.model_fields_set)
             path_params = dict(request.path_params)
             data: dict[str, Any] = body.model_dump() if body is not None else {}
             allowed = {
@@ -1234,9 +1526,12 @@ class SemblanceAPI:
             try:
                 merged = input_model.model_validate({**data, **allowed})
             except ValidationError as exc:
-                raise HTTPException(
-                    status_code=422, detail=_validation_error_detail(exc)
-                ) from exc
+                detail = (
+                    "Invalid request input"
+                    if self._security(request) is not None
+                    else _validation_error_detail(exc)
+                )
+                raise HTTPException(status_code=422, detail=detail) from None
             seed = await self._after_validated_input(spec, merged)
             if store is not None:
                 path_param_names = _parse_path_params(path)
@@ -1245,6 +1540,12 @@ class SemblanceAPI:
                     id_value = path_params.get(id_field)
                     if id_value is not None:
                         collection_path = _collection_path(path)
+                        if self._security(request) is not None:
+                            existing = store.get_by_id(
+                                collection_path, id_value, id_field
+                            )
+                            if existing is not None:
+                                self._authorize_resource(request, existing)
                         if not store.remove(collection_path, id_value, id_field):
                             detail_del: str | dict[str, Any] = "Not found"
                             if self._verbose_errors:
@@ -1267,11 +1568,11 @@ class SemblanceAPI:
                 1,
                 None,
             )
-            if self._validate_responses:
-                validate_response(output_annotation, response)
-            return response
+            if isinstance(response, BaseModel):
+                self._authorize_resource(request, response)
+            return self._route_response(spec, request, response)
 
         kwargs: dict[str, Any] = {**self._route_kwargs(spec)}
         if output_annotation is not None:
-            kwargs["response_model"] = output_annotation
+            kwargs["response_model"] = self._response_schema(spec)
         app.delete(spec.path, **kwargs)(handler)

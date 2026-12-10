@@ -14,8 +14,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from semblance.security_adapter import public_control_error
 from semblance_databricks.config import DatabricksMockConfig
-from semblance_databricks.errors import databricks_error_body
+from semblance_databricks.errors import control_error, databricks_error_body
 from semblance_databricks.oauth import DatabricksOAuth
 
 REQUEST_ID_HEADER = "x-databricks-request-id"
@@ -90,7 +91,16 @@ class DatabricksMiddleware(BaseHTTPMiddleware):
                 return response
 
         oauth_request = self._oauth is not None and self._oauth.handles(request)
-        auth_error = None if oauth_request else self._check_auth(request)
+        if oauth_request:
+            outcome = await public_control_error(request)
+            if outcome is not None:
+                response = control_error(request, outcome)
+                self._stamp(response, request_id)
+                return response
+        profiled_route = self._config.security is not None
+        auth_error = (
+            None if oauth_request or profiled_route else self._check_auth(request)
+        )
         if auth_error is not None:
             self._stamp(auth_error, request_id)
             return auth_error

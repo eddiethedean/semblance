@@ -8,7 +8,7 @@ import hmac
 import re
 import secrets
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from math import ceil
 from threading import Lock
@@ -17,10 +17,13 @@ from typing import Literal
 from urllib.parse import urlsplit
 from weakref import WeakSet
 
+from semblance.oidc import OIDCProvider
+
 __all__ = [
     "AuthenticatedClient",
     "AuthorizationRequest",
     "ClientRegistration",
+    "OAuthAccess",
     "OAuthEngine",
     "OAuthError",
     "OAuthGrantType",
@@ -230,6 +233,7 @@ class AuthorizationRequest:
     challenge: str
     scopes: tuple[str, ...]
     allow_refresh: bool
+    nonce: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -240,18 +244,34 @@ class TokenSet:
     expires_in: int
     scopes: tuple[str, ...]
     refresh_token: str | None = field(default=None, repr=False)
+    id_token: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class OAuthAccess:
+    """Identity and grants attached to an active access token."""
+
+    subject: str
+    client_id: str
+    scopes: tuple[str, ...]
+    expires_at: float
+    user_authenticated: bool
 
 
 @dataclass(frozen=True)
 class _AuthorizationCode:
     request: AuthorizationRequest
     expires_at: float
+    subject: str
+    user_authenticated: bool
 
 
 @dataclass
 class _RefreshGrant:
     client_id: str
     scopes: tuple[str, ...]
+    subject: str
+    user_authenticated: bool
     expires_at: float = 0
     absolute_expires_at: float | None = None
     refresh_token: str = ""
@@ -272,9 +292,11 @@ class _RefreshToken:
 @dataclass(frozen=True)
 class _AccessToken:
     client_id: str
+    subject: str
     expires_at: float
     grant: _RefreshGrant | None
     scopes: tuple[str, ...]
+    user_authenticated: bool
 
 
 class _GrantExpiryQueue:
@@ -370,6 +392,8 @@ class OAuthEngine:
         policy: OAuthPolicy,
         *,
         clock: Callable[[], float] = monotonic,
+        client_subjects: Mapping[str, str] | None = None,
+        oidc: OIDCProvider | None = None,
     ) -> None:
         self._clients = {client.client_id: client for client in clients}
         if len(self._clients) != len(clients):
@@ -379,6 +403,15 @@ class OAuthEngine:
         }
         self._policy = policy
         self._clock = clock
+        self._oidc = oidc
+        self._client_subjects = dict(client_subjects or {})
+        if any(
+            client_id not in self._clients or not subject
+            for client_id, subject in self._client_subjects.items()
+        ):
+            raise ValueError(
+                "OAuth client subjects require a registered client and nonempty subject"
+            )
         for client in clients:
             methods = client.client_authentication_methods
             if methods is not None and not set(methods).issubset(
@@ -402,6 +435,31 @@ class OAuthEngine:
         self._refresh_tokens: dict[str, _RefreshToken] = {}
         self._grant_expirations = _GrantExpiryQueue()
         self._lock = Lock()
+        self._generation = 0
+
+    def reset(self) -> None:
+        """Clear outstanding codes, grants and tokens without changing registrations."""
+        with self._lock:
+            self._generation += 1
+            self._prepared.clear()
+            self._codes.clear()
+            self._tokens.clear()
+            self._access_grants.clear()
+            self._refresh_tokens.clear()
+            self._grant_expirations = _GrantExpiryQueue()
+
+    def _current_generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    @property
+    def oidc(self) -> OIDCProvider | None:
+        """Return the optional signed-token provider."""
+        return self._oidc
+
+    def now(self) -> float:
+        """Return the issuer's simulation time."""
+        return self._clock()
 
     @property
     def refresh_scope(self) -> str | None:
@@ -430,6 +488,8 @@ class OAuthEngine:
         )
         if self._policy.refresh_scope is not None:
             scopes.setdefault(self._policy.refresh_scope, None)
+        if self.oidc is not None:
+            scopes.setdefault("openid", None)
         return tuple(scopes)
 
     def grant_types_for_client(self, client_id: str) -> tuple[OAuthGrantType, ...]:
@@ -540,14 +600,22 @@ class OAuthEngine:
         return self._clients[handle._client_id]
 
     def _validate_scopes(
-        self, client: ClientRegistration, requested: tuple[str, ...]
+        self,
+        client: ClientRegistration,
+        requested: tuple[str, ...],
+        *,
+        use_defaults: bool = True,
     ) -> tuple[str, ...]:
+        selected = requested or (client.scopes or ()) if use_defaults else requested
         scopes = tuple(
             scope
-            for scope in dict.fromkeys(requested or client.scopes or ())
+            for scope in dict.fromkeys(selected)
             if scope != self._policy.refresh_scope
         )
-        if client.scopes is not None and not set(scopes).issubset(client.scopes):
+        allowed = set(client.scopes or ())
+        if self.oidc is not None:
+            allowed.add("openid")
+        if client.scopes is not None and not set(scopes).issubset(allowed):
             raise OAuthError("invalid_scope", "The client cannot request those scopes.")
         return scopes
 
@@ -579,6 +647,7 @@ class OAuthEngine:
         challenge_method: str | None,
         requested_scopes: tuple[str, ...] = (),
         allow_refresh: bool = False,
+        nonce: str | None = None,
     ) -> AuthorizationRequest:
         """Validate a PKCE request and bind its redirect, client, and scopes."""
         if "authorization_code" not in self._policy.grant_types:
@@ -610,17 +679,24 @@ class OAuthEngine:
             challenge,
             scopes,
             allow_refresh,
+            nonce,
         )
         with self._lock:
             self._prepared.add(request)
         return request
 
-    def issue_code(self, request: AuthorizationRequest) -> str:
+    def issue_code(
+        self, request: AuthorizationRequest, *, subject: str | None = None
+    ) -> str:
         """Consume an approved, prepared request and issue its one-time code."""
         with self._lock:
             if request not in self._prepared:
                 raise OAuthError(
                     "invalid_request", "Authorization must be prepared by this server."
+                )
+            if self.oidc is not None and "openid" in request.scopes and not subject:
+                raise OAuthError(
+                    "login_required", "OpenID Connect requires a fixture user."
                 )
             self._prepared.remove(request)
             code = secrets.token_urlsafe(32)
@@ -630,7 +706,12 @@ class OAuthEngine:
                 if self._codes[oldest].expires_at > now:
                     break
                 del self._codes[oldest]
-            self._codes[code] = _AuthorizationCode(request, now + self._policy.code_ttl)
+            self._codes[code] = _AuthorizationCode(
+                request,
+                now + self._policy.code_ttl,
+                subject or self._client_subject(request.client_id),
+                bool(subject),
+            )
         return code
 
     def exchange_code(
@@ -675,21 +756,108 @@ class OAuthEngine:
                 )
             del self._codes[code]
 
-            if request.allow_refresh:
-                absolute_expires_at = (
-                    now + self._policy.refresh_absolute_ttl
-                    if self._policy.refresh_absolute_ttl is not None
-                    else None
+            tokens = self._issue_delegated(
+                client.client_id,
+                pending.subject,
+                request.scopes,
+                now,
+                request.allow_refresh,
+                user_authenticated=pending.user_authenticated,
+            )
+            if self.oidc is not None and "openid" in request.scopes:
+                return TokenSet(
+                    tokens.access_token,
+                    tokens.expires_in,
+                    tokens.scopes,
+                    tokens.refresh_token,
+                    self.oidc.issue_identity(
+                        pending.subject,
+                        client.client_id,
+                        self._policy.access_token_ttl,
+                        request.nonce,
+                    ),
                 )
-                grant = _RefreshGrant(
-                    client.client_id,
-                    request.scopes,
-                    absolute_expires_at=absolute_expires_at,
-                )
-                self._rotate(grant, now)
-                return self._refresh_result(grant, now, request.scopes)
-            token = self._issue(client.client_id, now, request.scopes)
-            return TokenSet(token, self._policy.access_token_ttl, request.scopes)
+            return tokens
+
+    def _client_subject(self, client_id: str) -> str:
+        return self._client_subjects.get(client_id, client_id)
+
+    def device_scopes(
+        self,
+        handle: AuthenticatedClient,
+        requested: tuple[str, ...],
+        *,
+        use_defaults: bool = True,
+    ) -> tuple[str, ...]:
+        """Validate requested device-code scopes for a registered and authenticated client."""
+        client = self._require_client(handle)
+        scopes = self._validate_scopes(client, requested, use_defaults=use_defaults)
+        if (
+            self.refresh_scope is not None
+            and self.refresh_scope in requested
+            and "refresh_token" in self.grant_types_for_client(client.client_id)
+        ):
+            return (*scopes, self.refresh_scope)
+        return scopes
+
+    def issue_device_token(
+        self,
+        handle: AuthenticatedClient,
+        *,
+        subject: str,
+        scopes: tuple[str, ...],
+        generation: int,
+    ) -> TokenSet:
+        """Issue tokens after the local device store verifies its user approval."""
+        client = self._require_client(handle)
+        if not subject:
+            raise ValueError("A device grant requires its approved subject")
+        scopes = self.device_scopes(handle, scopes, use_defaults=False)
+        with self._lock:
+            if self._generation != generation:
+                raise _invalid_grant()
+            now = self._clock()
+            self._cleanup_expired_grants(now)
+            return self._issue_delegated(
+                client.client_id,
+                subject,
+                scopes,
+                now,
+                self.refresh_scope in scopes,
+                user_authenticated=True,
+            )
+
+    def _issue_delegated(
+        self,
+        client_id: str,
+        subject: str,
+        scopes: tuple[str, ...],
+        now: float,
+        allow_refresh: bool,
+        *,
+        user_authenticated: bool,
+    ) -> TokenSet:
+        if allow_refresh:
+            absolute_ttl = self._policy.refresh_absolute_ttl
+            grant = _RefreshGrant(
+                client_id,
+                scopes,
+                subject,
+                user_authenticated,
+                absolute_expires_at=None
+                if absolute_ttl is None
+                else now + absolute_ttl,
+            )
+            self._rotate(grant, now)
+            return self._refresh_result(grant, now, scopes)
+        token = self._issue(
+            client_id,
+            now,
+            scopes,
+            subject=subject,
+            user_authenticated=user_authenticated,
+        )
+        return TokenSet(token, self._policy.access_token_ttl, scopes)
 
     def issue_client_credentials(
         self, handle: AuthenticatedClient, requested_scopes: tuple[str, ...]
@@ -709,21 +877,52 @@ class OAuthEngine:
                 "invalid_scope", "Refresh scopes require an authorization-code grant."
             )
         scopes = self._validate_scopes(client, requested_scopes)
+        if self.oidc is not None and "openid" in scopes:
+            if "openid" in requested_scopes:
+                raise OAuthError(
+                    "invalid_scope", "The openid scope requires user authorization."
+                )
+            scopes = tuple(scope for scope in scopes if scope != "openid")
         with self._lock:
             now = self._clock()
             self._cleanup_expired_grants(now)
-            token = self._issue(client.client_id, now, scopes)
+            token = self._issue(
+                client.client_id,
+                now,
+                scopes,
+                subject=self._client_subject(client.client_id),
+            )
             return TokenSet(token, self._policy.access_token_ttl, scopes)
 
     def accepts(self, token: str, required_scopes: tuple[str, ...] = ()) -> bool:
         """Return whether this engine accepts the token for the required scopes."""
+        access = self.resolve_access_token(token)
+        return access is not None and set(required_scopes).issubset(access.scopes)
+
+    def resolve_access_token(
+        self, token: str, *, client: AuthenticatedClient | None = None
+    ) -> OAuthAccess | None:
+        """Resolve an active access token and optionally require its owning client."""
+        client_id = None if client is None else self._require_client(client).client_id
         with self._lock:
             now = self._clock()
             access = self._tokens.get(token)
-            if access is not None and not self._access_active(access, now):
+            if access is None:
+                return None
+            if not self._access_active(access, now):
                 del self._tokens[token]
-                return False
-            return access is not None and set(required_scopes).issubset(access.scopes)
+                return None
+            if client_id is not None and access.client_id != client_id:
+                return None
+            if self.oidc is not None and self.oidc.verify_access(token) is None:
+                return None
+            return OAuthAccess(
+                access.subject,
+                access.client_id,
+                access.scopes,
+                access.expires_at,
+                access.user_authenticated,
+            )
 
     @staticmethod
     def _access_active(access: _AccessToken, now: float) -> bool:
@@ -737,6 +936,9 @@ class OAuthEngine:
         now: float,
         scopes: tuple[str, ...],
         grant: _RefreshGrant | None = None,
+        *,
+        subject: str,
+        user_authenticated: bool = False,
     ) -> str:
         # All access tokens have the same lifetime, in insertion order.
         while self._tokens:
@@ -744,9 +946,20 @@ class OAuthEngine:
             if self._access_active(self._tokens[oldest], now):
                 break
             del self._tokens[oldest]
-        token = secrets.token_urlsafe(32)
+        token = (
+            secrets.token_urlsafe(32)
+            if self.oidc is None
+            else self.oidc.issue_access(
+                subject, client_id, scopes, self._policy.access_token_ttl
+            )
+        )
         self._tokens[token] = _AccessToken(
-            client_id, now + self._policy.access_token_ttl, grant, scopes
+            client_id,
+            subject,
+            now + self._policy.access_token_ttl,
+            grant,
+            scopes,
+            user_authenticated,
         )
         if grant is not None:
             self._access_grants[token] = grant
@@ -857,7 +1070,14 @@ class OAuthEngine:
         # Keep one refresh chain. Reuse an active access token only if its scope matches.
         access = self._tokens.get(grant.access_token)
         if access is None or access.expires_at <= now or access.scopes != scopes:
-            grant.access_token = self._issue(grant.client_id, now, scopes, grant)
+            grant.access_token = self._issue(
+                grant.client_id,
+                now,
+                scopes,
+                grant,
+                subject=grant.subject,
+                user_authenticated=grant.user_authenticated,
+            )
             access = self._tokens[grant.access_token]
         return TokenSet(
             grant.access_token,

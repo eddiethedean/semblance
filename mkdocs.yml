@@ -50,6 +50,7 @@ nav:
     - Stateful mode: guides/stateful-mode.md
     - Simulation options: guides/simulation-options.md
     - OAuth simulation: guides/oauth.md
+    - API security profiles: guides/security.md
     - Request links: guides/request-links.md
     - Custom links: guides/plugins.md
     - Testing: guides/testing.md

@@ -4,6 +4,10 @@ All notable changes to `semblance-foundry` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add shared security profiles for Multipass fixture identities, ontology object and property rules, and query authorization. Requires Semblance 0.12.0.
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed

@@ -43,6 +43,7 @@ class RunRecord:
     ticks_remaining: int = 0
     output: dict[str, Any] = field(default_factory=dict)
     canceling: bool = False
+    security_owner: str | None = None
 
 
 @dataclass

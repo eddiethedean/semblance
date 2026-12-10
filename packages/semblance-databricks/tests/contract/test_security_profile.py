@@ -1,0 +1,80 @@
+"""Workspace authorization through the shared profile and native ACLs."""
+
+from fastapi.testclient import TestClient
+
+from semblance.security import (
+    CredentialScheme,
+    Principal,
+    SecurityPolicy,
+    SecurityProfile,
+)
+from semblance_databricks import DatabricksMock, DatabricksMockConfig, TokenGrant
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
+    owner = "user@acme.example"
+    profile = SecurityProfile(
+        principals={
+            owner: Principal(owner, tenant="acme"),
+            "reader": Principal("reader", tenant="acme"),
+            "outsider": Principal("outsider", tenant="other"),
+        },
+        schemes={"workspace": CredentialScheme("oauth")},
+        default=SecurityPolicy(requirements=(("workspace",),)),
+    )
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            security=profile,
+            security_tenant="acme",
+            enforce_workspace_acls=True,
+            tokens=(
+                TokenGrant("fixture-owner", subject=owner),
+                TokenGrant("fixture-reader", subject="reader"),
+                TokenGrant("fixture-outsider", subject="outsider"),
+            ),
+        ),
+    ).load_bundled_fixture()
+    acl = "/api/2.0/permissions/jobs/1001"
+    job = "/api/2.2/jobs/get"
+    update = {
+        "access_control_list": [
+            {"user_name": owner, "permission_level": "CAN_MANAGE"},
+            {"user_name": "reader", "permission_level": "CAN_VIEW"},
+        ]
+    }
+    with TestClient(mock.as_fastapi()) as client:
+        missing = client.get(job, params={"job_id": "1001"})
+        assert missing.status_code == 401
+        assert missing.headers["www-authenticate"] == "Bearer"
+        denied = client.patch(acl, headers=_bearer("fixture-reader"), json=update)
+        assert denied.status_code == 403
+        assert denied.json()["error_code"] == "PERMISSION_DENIED"
+        assert denied.headers["x-databricks-request-id"]
+        assert (
+            client.get(
+                job, headers=_bearer("fixture-reader"), params={"job_id": "1001"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                job, headers=_bearer("fixture-outsider"), params={"job_id": "1001"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(acl, headers=_bearer("fixture-owner"), json=update).status_code
+            == 200
+        )
+        visible = client.get("/api/2.2/jobs/list", headers=_bearer("fixture-reader"))
+        assert [row["job_id"] for row in visible.json()["jobs"]] == [1001]
+        assert (
+            client.get(
+                job, headers=_bearer("fixture-reader"), params={"job_id": "1001"}
+            ).status_code
+            == 200
+        )

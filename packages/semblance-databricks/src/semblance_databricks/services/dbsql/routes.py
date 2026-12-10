@@ -2,16 +2,85 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from fastapi import APIRouter, Request
 
+from semblance.security_adapter import (
+    SecurityRoute,
+    authorize_resource,
+    security_context,
+    security_page,
+)
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object
 from semblance_databricks.ids import make_id
 from semblance_databricks.pagination import paginate
+from semblance_databricks.security import (
+    actor,
+    creator_acl,
+    require_result_owner,
+    require_workspace,
+    resource_key,
+    workspace_visible,
+)
 from semblance_databricks.services.deps import mock_from
-from semblance_databricks.state import WarehouseRecord
+from semblance_databricks.state import DatabricksState, WarehouseRecord
+
+
+def _warehouse_payload(rec: WarehouseRecord) -> dict[str, Any]:
+    return {
+        "id": rec.id,
+        "name": rec.name,
+        "state": rec.state,
+        "cluster_size": rec.cluster_size,
+    }
+
+
+def _scoped_statement_state(
+    request: Request, state: DatabricksState
+) -> DatabricksState:
+    if security_context(request) is None:
+        return state
+    scoped = DatabricksState(seed=state.seed)
+    scoped.revision = state.revision
+    scoped.warehouses = {
+        key: deepcopy(rec)
+        for key, rec in state.warehouses.items()
+        if workspace_visible(
+            request,
+            "warehouses",
+            key,
+            {**_warehouse_payload(rec), **resource_key("warehouses", key)},
+        )
+    }
+    scoped.jobs = {
+        key: deepcopy(rec)
+        for key, rec in state.jobs.items()
+        if workspace_visible(
+            request, "jobs", key, {**state.job_json(rec), **resource_key("jobs", key)}
+        )
+    }
+    scoped.clusters = {
+        key: deepcopy(rec)
+        for key, rec in state.clusters.items()
+        if not rec.deleted
+        and workspace_visible(
+            request,
+            "clusters",
+            key,
+            {**state.cluster_json(rec), **resource_key("clusters", key)},
+        )
+    }
+    scoped.runs = {
+        key: deepcopy(rec)
+        for key, rec in state.runs.items()
+        if rec.security_owner is not None
+        and rec.security_owner == actor(request)
+        and (rec.job_id is None or rec.job_id in scoped.jobs)
+    }
+    return scoped
 
 
 def _statement_payload(statement_id: str, rec: dict[str, Any]) -> dict[str, Any]:
@@ -52,7 +121,7 @@ def _statement_payload(statement_id: str, rec: dict[str, Any]) -> dict[str, Any]
 
 
 def create_dbsql_router() -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=SecurityRoute)
 
     @router.get("/api/2.0/sql/warehouses")
     def list_warehouses(
@@ -62,19 +131,21 @@ def create_dbsql_router() -> APIRouter:
     ) -> dict[str, Any]:
         mock = mock_from(request)
         items = [
-            {
-                "id": w.id,
-                "name": w.name,
-                "state": w.state,
-                "cluster_size": w.cluster_size,
-            }
-            for w in mock.state.warehouses.values()
+            item
+            for warehouse in mock.state.warehouses.values()
+            for item in (_warehouse_payload(warehouse),)
+            if workspace_visible(
+                request,
+                "warehouses",
+                warehouse.id,
+                {**item, **resource_key("warehouses", warehouse.id)},
+            )
         ]
         page, nxt = paginate(
             items,
             page_size=page_size,
             page_token=page_token,
-            resource="warehouses",
+            resource=security_page(request, "warehouses"),
             codec=mock.page_token_codec,
             revision=mock.state.revision,
             default_page_size=mock.config.default_page_size,
@@ -89,6 +160,11 @@ def create_dbsql_router() -> APIRouter:
     async def create_warehouse(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
         body = await json_object(request, mock.config.max_json_body_bytes)
+        authorize_resource(
+            request,
+            {**body, "resource_kind": "warehouses", "owner": actor(request)},
+            fields=tuple(body),
+        )
         name = str(body.get("name", "warehouse"))
         wid = make_id("warehouse", f"{name}:{mock.state.next_seq()}", mock.config.seed)
         rec = WarehouseRecord(
@@ -100,7 +176,7 @@ def create_dbsql_router() -> APIRouter:
         mock.state.permissions[("warehouses", wid)] = {
             "object_id": wid,
             "object_type": "warehouses",
-            "access_control_list": [],
+            "access_control_list": creator_acl(request),
         }
         mock.state.bump()
         return {"id": wid}
@@ -111,18 +187,29 @@ def create_dbsql_router() -> APIRouter:
         rec = mock.state.warehouses.get(warehouse_id)
         if rec is None:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Warehouse not found")
-        return {
-            "id": rec.id,
-            "name": rec.name,
-            "state": rec.state,
-            "cluster_size": rec.cluster_size,
-        }
+        item = _warehouse_payload(rec)
+        require_workspace(
+            request,
+            "warehouses",
+            warehouse_id,
+            "read",
+            payload={**item, **resource_key("warehouses", warehouse_id)},
+        )
+        return item
 
     @router.delete("/api/2.0/sql/warehouses/{warehouse_id}")
     def delete_warehouse(request: Request, warehouse_id: str) -> dict[str, Any]:
         mock = mock_from(request)
         if warehouse_id not in mock.state.warehouses:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Warehouse not found")
+        item = _warehouse_payload(mock.state.warehouses[warehouse_id])
+        require_workspace(
+            request,
+            "warehouses",
+            warehouse_id,
+            "manage",
+            payload={**item, **resource_key("warehouses", warehouse_id)},
+        )
         del mock.state.warehouses[warehouse_id]
         mock.state.permissions.pop(("warehouses", warehouse_id), None)
         mock.state.bump()
@@ -140,18 +227,33 @@ def create_dbsql_router() -> APIRouter:
             )
         if warehouse_id not in mock.state.warehouses:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Warehouse not found")
+        item = _warehouse_payload(mock.state.warehouses[warehouse_id])
+        require_workspace(
+            request,
+            "warehouses",
+            warehouse_id,
+            "use",
+            payload={**item, **resource_key("warehouses", warehouse_id)},
+            fields=tuple(body),
+        )
         sid = make_id("statement", f"{sql}:{mock.state.next_seq()}", mock.config.seed)
         callback = mock.state.statement_callbacks.get(
             sql
         ) or mock.state.statement_callbacks.get(warehouse_id)
         if callback is not None:
-            payload = callback(body, mock.state)
+            payload = callback(body, _scoped_statement_state(request, mock.state))
             chunks = payload.get("chunks", payload.get("data_array", [["1"]]))
             if chunks and not isinstance(chunks[0], list):
                 chunks = [chunks]
         else:
             chunks = [[["ok"]]]
-        rec = {"state": "SUCCEEDED", "chunks": chunks, "chunk_index": 0}
+        rec = {
+            "state": "SUCCEEDED",
+            "chunks": chunks,
+            "chunk_index": 0,
+            "security_owner": actor(request),
+            "warehouse_id": warehouse_id,
+        }
         mock.state.statements[sid] = rec
         mock.state.bump()
         return _statement_payload(sid, rec)
@@ -166,6 +268,19 @@ def create_dbsql_router() -> APIRouter:
         rec = mock.state.statements.get(statement_id)
         if rec is None:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Statement not found")
+        payload = {
+            **resource_key("statements", statement_id),
+            "owner": rec.get("security_owner"),
+            "warehouse_id": rec.get("warehouse_id"),
+        }
+        warehouse_id = rec.get("warehouse_id")
+        if warehouse_id is None:
+            authorize_resource(request, payload)
+        else:
+            require_workspace(
+                request, "warehouses", warehouse_id, "use", payload=payload
+            )
+        require_result_owner(request, rec.get("security_owner"))
         if chunk_index is not None:
             rec = {**rec, "chunk_index": chunk_index}
         return _statement_payload(statement_id, rec)
