@@ -42,3 +42,18 @@ def test_page_token_short_sig_rejected() -> None:
     with pytest.raises(DatabricksError) as exc:
         codec.decode(short, "clusters")
     assert exc.value.status_code == 400
+
+
+def test_page_token_non_finite_offset_rejected() -> None:
+    codec = PageTokenCodec(token_secret(42))
+    token = codec.encode("clusters", float("inf"), 1)  # type: ignore[arg-type]
+    with pytest.raises(DatabricksError) as exc:
+        codec.decode(token, "clusters")
+    assert exc.value.error_code == "INVALID_PARAMETER_VALUE"
+    assert exc.value.status_code == 400
+
+
+def test_token_grant_repr_hides_token() -> None:
+    from semblance_databricks.config import TokenGrant
+
+    assert "s3cret-token" not in repr(TokenGrant("s3cret-token"))

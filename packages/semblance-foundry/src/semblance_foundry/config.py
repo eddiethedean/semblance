@@ -14,7 +14,7 @@ OAuthConsentMode = Literal["automatic", "interactive"]
 class TokenGrant:
     """A token accepted in strict auth mode. Never log or echo ``token``."""
 
-    token: str
+    token: str = field(repr=False)
     scopes: tuple[str, ...] = ()
 
 
