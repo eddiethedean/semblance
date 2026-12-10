@@ -238,6 +238,9 @@ class SecurityContext:
     credential_id: str | None = None
     oauth_client_id: str | None = None
     requirement: SecurityRequirement | None = None
+    verified_credentials: Mapping[str, CredentialEvidence] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False
+    )
 
 
 @dataclass(frozen=True)
@@ -693,6 +696,7 @@ class SecurityRuntime:
         if len(request.headers.getlist("authorization")) > 1:
             raise SecurityError(401, "ambiguous_credentials", self._challenge(policy))
         evidence_cache: dict[str, CredentialEvidence | SecurityError | None] = {}
+        compatible_proofs: dict[str, CredentialEvidence] = {}
         valid: list[SecurityContext] = []
         conflicts: list[SecurityContext] = []
         anonymous = False
@@ -727,6 +731,8 @@ class SecurityRuntime:
             if len(verified) == len(requirement.schemes):
                 ctx, mismatch = self._bind(empty, requirement, verified)
                 (conflicts if mismatch else valid).append(ctx)
+                if not mismatch:
+                    compatible_proofs.update(verified)
         if valid:
             subjects = {
                 (x.principal.subject, x.client.subject if x.client else None)
@@ -734,8 +740,11 @@ class SecurityRuntime:
             }
             if len(subjects) != 1:
                 raise SecurityError(401, "ambiguous_principal", self._challenge(policy))
-            return next(
+            chosen = next(
                 (ctx for ctx in valid if self._operation_granted(ctx, policy)), valid[0]
+            )
+            return replace(
+                chosen, verified_credentials=MappingProxyType(compatible_proofs)
             )
         if conflicts:
             # Capture verified identities before reporting a failed binding.
@@ -850,32 +859,46 @@ class SecurityRuntime:
     ) -> SecurityContext | None:
         """Apply another read policy using only the caller's verified proofs."""
         policy = self.profile.policy_for(operation)
-        reader = replace(ctx, operation=operation, policy=policy)
         if policy is None:
-            return reader
+            return replace(ctx, operation=operation, policy=None)
+        empty = SecurityContext(operation, ctx.request_id, policy=policy)
         alternatives = policy.alternatives()
-        verified = ctx.requirement
-        subject_schemes = set(ctx.schemes)
-        if verified is not None and verified.client_scheme is not None:
-            subject_schemes.discard(verified.client_scheme)
-        if self._operation_granted(reader, policy):
-            for required in alternatives:
-                if not required.schemes:
-                    continue
-                if required.client_scheme is None:
-                    if subject_schemes.issuperset(required.schemes):
-                        return reader
-                elif (
-                    verified is not None
-                    and required.client_scheme == verified.client_scheme
-                    and required.subject_scheme == verified.subject_scheme
-                    and set(ctx.schemes).issuperset(required.schemes)
-                ):
-                    return reader
-        if any(not required.schemes for required in alternatives):
-            anonymous = SecurityContext(operation, ctx.request_id, policy=policy)
-            if self._operation_granted(anonymous, policy):
-                return anonymous
+        proofs = ctx.verified_credentials
+        relevant_proof = False
+        for required in alternatives:
+            if not required.schemes:
+                continue
+            evidence = {
+                name: proofs[name] for name in required.schemes if name in proofs
+            }
+            relevant_proof |= bool(evidence)
+            if len(evidence) != len(required.schemes):
+                continue
+            reader, mismatch = self._bind(empty, required, evidence)
+            if mismatch or reader.principal != ctx.principal:
+                continue
+            if reader.client is not None and reader.client != ctx.client:
+                continue
+            if ctx.client is not None and ctx.requirement is not None:
+                client_scheme = ctx.requirement.client_scheme
+                if client_scheme is not None:
+                    reader = replace(
+                        reader,
+                        client=ctx.client,
+                        scopes=_scope_intersection(
+                            reader.scopes,
+                            ctx.client.scopes,
+                            proofs[client_scheme].scopes,
+                        ),
+                    )
+            if self._operation_granted(reader, policy):
+                return reader
+        if (
+            not relevant_proof
+            and any(not required.schemes for required in alternatives)
+            and self._operation_granted(empty, policy)
+        ):
+            return empty
         return None
 
     def authorize(

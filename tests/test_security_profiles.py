@@ -88,11 +88,11 @@ def test_post_collection_and_offset_pages_count_visible_rows(
         offset: int = 0
         limit: int = 1
 
-    rows = iter(("red", "blue", "red", "blue", "red", "blue", "blue"))
+    rows = iter(("red", "blue") + ("red",) * 5 + ("blue", "red", "blue", "blue"))
     monkeypatch.setattr(
         factory, "_build_with_computed", lambda *args: Row(tenant=next(rows))
     )
-    api = SemblanceAPI(security_profile=profile)
+    api = SemblanceAPI(security_profile=profile, max_generation_attempts=10)
     api.post("/search", input=Query, output=list[Row], list_count=1)(lambda: None)
     api.get("/page", input=Page, output=PaginatedResponse[Row])(lambda: None)
     headers = {"X-Test-Key": "fixture-alice"}

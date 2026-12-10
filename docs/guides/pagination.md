@@ -61,6 +61,8 @@ For `PaginatedResponse[T]`, the budget counts `offset + limit` after clamping
 `offset` to at least 0 and `limit` to at least 1. For a generated `list[T]`,
 it counts the resolved list size. With `filter_by`, Semblance budgets five
 attempts per item in the pool to account for candidates that fail the filter.
+When a security policy filters generated rows, generation can continue up to
+the configured budget to fill the pool with visible rows.
 
 If the planned work exceeds the budget, Semblance returns HTTP 422 with a
 message in `detail` before generating items. Reduce the list size, limit, or

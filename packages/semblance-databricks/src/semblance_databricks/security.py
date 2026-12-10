@@ -31,7 +31,7 @@ _LEVELS: dict[str, dict[Access, set[str]]] = {
     },
     "warehouses": {
         "read": {"CAN_VIEW", "CAN_MONITOR", "CAN_USE", "CAN_MANAGE", "IS_OWNER"},
-        "use": {"CAN_USE", "CAN_MANAGE", "IS_OWNER"},
+        "use": {"CAN_MONITOR", "CAN_USE", "CAN_MANAGE", "IS_OWNER"},
         "write": {"CAN_MANAGE", "IS_OWNER"},
         "manage": {"CAN_MANAGE", "IS_OWNER"},
     },

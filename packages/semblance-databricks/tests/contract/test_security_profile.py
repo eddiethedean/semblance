@@ -80,7 +80,7 @@ def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
         )
 
 
-def test_acl_levels_follow_cluster_and_job_operations() -> None:
+def test_acl_levels_follow_cluster_job_and_warehouse_operations() -> None:
     profile = SecurityProfile(
         principals={"member": Principal("member")},
         schemes={"workspace": CredentialScheme("oauth")},
@@ -100,6 +100,10 @@ def test_acl_levels_follow_cluster_and_job_operations() -> None:
         "access_control_list": [
             {"user_name": "member", "permission_level": "CAN_MANAGE_RUN"}
         ],
+    }
+    warehouse_acl = [{"user_name": "member", "permission_level": "CAN_VIEW"}]
+    mock.state.permissions[("warehouses", "wh-acme")] = {
+        "access_control_list": warehouse_acl
     }
     headers = _bearer("fixture-member")
     with TestClient(mock.as_fastapi()) as client:
@@ -135,3 +139,12 @@ def test_acl_levels_follow_cluster_and_job_operations() -> None:
             ).status_code
             == 403
         )
+        sql = "/api/2.0/sql/statements"
+        statement = {"warehouse_id": "wh-acme", "statement": "SELECT 1"}
+        assert client.post(sql, headers=headers, json=statement).status_code == 403
+        warehouse_acl[0]["permission_level"] = "CAN_MONITOR"
+        started = client.post(sql, headers=headers, json=statement)
+        assert started.status_code == 200
+        result = client.get(f"{sql}/{started.json()['statement_id']}", headers=headers)
+        assert result.status_code == 200
+        assert result.json()["result"] == started.json()["result"]
