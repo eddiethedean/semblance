@@ -291,13 +291,17 @@ def _absolute_url(
 ) -> str:
     base = urlsplit(endpoint_base_url or str(request.base_url))
     root_path = request.scope.get("root_path", "").rstrip("/")
-    base_path = base.path.rstrip("/")
-    if (
-        root_path
-        and base_path.endswith(root_path)
-        and (len(base_path) == len(root_path) or base_path[-len(root_path) - 1] == "/")
-    ):
+    # The ASGI root already includes the outer app prefix and any mounts.
+    base_path = base.path.rstrip("/") if endpoint_base_url is not None else ""
+    app_root_path = request.scope.get("app_root_path", "").rstrip("/")
+    if root_path and base_path.endswith(root_path):
         root_path = ""
+    elif (
+        app_root_path
+        and root_path.startswith(app_root_path + "/")
+        and base_path.endswith(app_root_path)
+    ):
+        root_path = root_path[len(app_root_path) :]
     endpoint_path = base_path + root_path + route_prefix + path
     return str(urlunsplit((base.scheme, base.netloc, endpoint_path, "", "")))
 
@@ -306,12 +310,11 @@ def _discovery_document(
     request: Request,
     engine: OAuthEngine,
     *,
+    metadata_path: str,
     token_path: str,
     authorize_path: str | None,
     revoke_path: str | None,
     config: OAuthDiscoveryConfig,
-    include_authorize: bool,
-    include_revoke: bool,
     grants: tuple[OAuthGrantType, ...],
 ) -> dict[str, object]:
     grant_order: tuple[OAuthGrantType, ...] = (
@@ -326,23 +329,14 @@ def _discovery_document(
     )
     advertised_grants = [grant for grant in grant_order if grant in grants]
     authorize_enabled = "authorization_code" in advertised_grants and (
-        include_authorize or config.authorization_endpoint_url is not None
+        authorize_path is not None or config.authorization_endpoint_url is not None
     )
     if not authorize_enabled:
         advertised_grants = [
             grant for grant in advertised_grants if grant != "authorization_code"
         ]
 
-    matched_path = request.scope.get("path", "")
-    root_path = request.scope.get("root_path", "").rstrip("/")
-    if root_path and (
-        matched_path == root_path or matched_path.startswith(root_path + "/")
-    ):
-        matched_path = matched_path[len(root_path) :]
-    metadata_path = next(
-        (path for path in config.paths if matched_path.endswith(path)), ""
-    )
-    route_prefix = matched_path[: -len(metadata_path)] if metadata_path else ""
+    route_prefix = _route_prefix(request, metadata_path)
     metadata: dict[str, object] = {
         "issuer": config.issuer_url
         or _absolute_url(
@@ -382,7 +376,7 @@ def _discovery_document(
                 "code_challenge_methods_supported": ["S256"],
             }
         )
-    if include_revoke and revoke_path is not None:
+    if revoke_path is not None:
         metadata["revocation_endpoint"] = _absolute_url(
             request,
             revoke_path,
@@ -396,6 +390,35 @@ def _discovery_document(
         ]
     metadata.update(config.additional_metadata)
     return metadata
+
+
+def _add_discovery_routes(
+    router: APIRouter,
+    engine: OAuthEngine,
+    config: OAuthDiscoveryConfig,
+    *,
+    token_path: str,
+    authorize_path: str | None,
+    revoke_path: str | None,
+    grants: tuple[OAuthGrantType, ...],
+) -> None:
+    def add_route(path: str, name: str) -> None:
+        async def metadata(request: Request) -> dict[str, object]:
+            return _discovery_document(
+                request,
+                engine,
+                metadata_path=path,
+                token_path=token_path,
+                authorize_path=authorize_path,
+                revoke_path=revoke_path,
+                config=config,
+                grants=grants,
+            )
+
+        router.add_api_route(path, metadata, methods=["GET"], name=name)
+
+    for index, path in enumerate(config.paths):
+        add_route(path, f"oauth_discovery_{index}")
 
 
 @dataclass(frozen=True)
@@ -1074,30 +1097,15 @@ def create_oauth_router(
                 "OAuth discovery paths must not overlap OAuth endpoint paths"
             )
 
-        async def metadata(request: Request) -> dict[str, object]:
-            return _discovery_document(
-                request,
-                engine,
-                token_path=paths.token,
-                authorize_path=(
-                    paths.authorize
-                    if include_authorize and "authorization_code" in engine.grant_types
-                    else None
-                ),
-                revoke_path=paths.revoke if include_revoke else None,
-                config=discovery,
-                include_authorize=include_authorize,
-                include_revoke=include_revoke,
-                grants=engine.grant_types,
-            )
-
-        for index, path in enumerate(discovery.paths):
-            router.add_api_route(
-                path,
-                metadata,
-                methods=["GET"],
-                name=f"oauth_discovery_{index}",
-            )
+        _add_discovery_routes(
+            router,
+            engine,
+            discovery,
+            token_path=paths.token,
+            authorize_path=paths.authorize if include_authorize else None,
+            revoke_path=paths.revoke if include_revoke else None,
+            grants=engine.grant_types,
+        )
 
     return router
 
@@ -1132,26 +1140,15 @@ def create_client_credentials_router(
                 "OAuth discovery paths must not overlap the token endpoint"
             )
 
-        async def metadata(request: Request) -> dict[str, object]:
-            return _discovery_document(
-                request,
-                engine,
-                token_path=path,
-                authorize_path=None,
-                revoke_path=None,
-                config=discovery,
-                include_authorize=False,
-                include_revoke=False,
-                grants=("client_credentials",),
-            )
-
-        for index, metadata_path in enumerate(discovery.paths):
-            router.add_api_route(
-                metadata_path,
-                metadata,
-                methods=["GET"],
-                name=f"oauth_discovery_{index}",
-            )
+        _add_discovery_routes(
+            router,
+            engine,
+            discovery,
+            token_path=path,
+            authorize_path=None,
+            revoke_path=None,
+            grants=("client_credentials",),
+        )
     return router
 
 

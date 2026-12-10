@@ -671,32 +671,72 @@ def test_discovery_supports_explicit_issuer_and_provider_fields() -> None:
     assert metadata["provider_feature"] == ["custom-grants"]
 
 
-def test_discovery_urls_include_router_prefix_root_path_and_public_base() -> None:
+@pytest.mark.parametrize(
+    ("base_path", "public_root"),
+    [
+        ("", "/gateway/mock"),
+        ("/public", "/public/gateway/mock"),
+        ("/public/gateway", "/public/gateway/mock"),
+        ("/public/gateway/mock", "/public/gateway/mock"),
+    ],
+)
+def test_discovery_urls_include_router_prefix_root_path_and_public_base(
+    base_path: str, public_root: str
+) -> None:
     app = FastAPI()
+    mock = FastAPI()
     router = create_oauth_router(
         OAuthEngine((_SERVICE, _BROWSER), _POLICY),
         paths=_PATHS,
         discovery=OAuthDiscoveryConfig(
             paths=("/.well-known/provider",),
             issuer_path="/issuer",
-            endpoint_base_url="https://public.example.test",
+            endpoint_base_url=f"https://public.example.test{base_path}",
         ),
     )
-    app.include_router(router, prefix="/tenant")
+    mock.include_router(router, prefix="/tenant")
+    app.mount("/mock", mock)
 
     with TestClient(app, root_path="/gateway") as client:
-        metadata = client.get("/gateway/tenant/.well-known/provider").json()
+        response = client.get("/gateway/mock/tenant/.well-known/provider")
+    assert response.status_code == 200
+    metadata = response.json()
 
-    assert metadata["issuer"] == "https://public.example.test/gateway/tenant/issuer"
-    assert metadata["token_endpoint"] == (
-        "https://public.example.test/gateway/tenant/auth/token"
+    public_base = f"https://public.example.test{public_root}/tenant"
+    assert metadata["issuer"] == f"{public_base}/issuer"
+    assert metadata["token_endpoint"] == f"{public_base}/auth/token"
+    assert metadata["authorization_endpoint"] == f"{public_base}/auth/authorize"
+    assert metadata["revocation_endpoint"] == f"{public_base}/auth/revoke"
+
+
+@pytest.mark.parametrize(
+    "router_factory", [create_oauth_router, create_client_credentials_router]
+)
+def test_discovery_alias_with_a_shared_suffix_advertises_the_same_endpoints(
+    router_factory,
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        router_factory(
+            OAuthEngine((_SERVICE,), _POLICY),
+            discovery=OAuthDiscoveryConfig(paths=("/metadata", "/alias/metadata")),
+        ),
+        prefix="/tenant",
     )
-    assert metadata["authorization_endpoint"] == (
-        "https://public.example.test/gateway/tenant/auth/authorize"
-    )
-    assert metadata["revocation_endpoint"] == (
-        "https://public.example.test/gateway/tenant/auth/revoke"
-    )
+
+    with TestClient(app) as client:
+        primary = client.get("/tenant/metadata")
+        alias = client.get("/tenant/alias/metadata")
+        assert primary.status_code == alias.status_code == 200
+        assert alias.json() == primary.json()
+        endpoint = alias.json()["token_endpoint"]
+        assert endpoint == "http://testserver/tenant/oauth/token"
+        issued = client.post(
+            endpoint,
+            auth=(_SERVICE.client_id, "example-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+        assert issued.status_code == 200
 
 
 def test_discovery_advertises_provider_owned_authorization_endpoint() -> None:
