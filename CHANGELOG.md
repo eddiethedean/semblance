@@ -7,17 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Publish the core package through PyPI Trusted Publishing instead of a
-  long-lived API token.
-
-### Fixed
-
-- Bound generated list and pagination work with configurable
-  `max_generation_attempts`; oversized requests return 422 before generation.
-
-## [0.11.0] - 2026-12-09
+## [0.11.0] - 2026-12-10
 
 ### Added
 
@@ -27,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   token rotation, revocation, and optional interactive consent.
 - Configure grants, client authentication, discovery metadata, and response
   formats for custom OAuth providers.
+
+### Changed
+
+- Publish core through PyPI Trusted Publishing and create the GitHub Release
+  in a separate job that can be retried on its own.
+- Limit CI and release job permissions to the access each job needs.
+
+### Fixed
+
+- Bound generated list and pagination work with configurable
+  `max_generation_attempts`. Oversized requests return HTTP 422 before generation.
+- Clarify that custom OAuth consent pages must escape request fields when
+  rendering HTML.
 
 ## [0.10.0] - 2026-10-27
 

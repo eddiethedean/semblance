@@ -4,7 +4,7 @@ All notable changes to `semblance-foundry` are documented in this file.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-09
+## [0.3.0] - 2026-12-10
 
 ### Changed
 
@@ -19,6 +19,11 @@ All notable changes to `semblance-foundry` are documented in this file.
 - Add opt-in interactive OAuth consent with browser-bound, single-use Allow/Deny
   submissions while keeping automatic approval as the default.
 - Add a runnable same-origin browser example using pinned `@osdk/oauth@1.16.0`.
+
+### Fixed
+
+- Return HTTP 400 for invalid numeric offsets in page tokens.
+- Omit static bearer token values from configuration representations.
 
 ## [0.2.0] - 2026-10-27
 
