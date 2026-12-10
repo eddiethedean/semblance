@@ -744,7 +744,7 @@ def _authorize_openapi(oidc: bool = False) -> dict[str, object]:
         ("code_challenge_method", True, "S256"),
     )
     if oidc:
-        fields = (*fields, ("nonce", False, None))
+        fields = (*fields, ("nonce", False, None), ("prompt", False, None))
     return {
         "parameters": [
             {
@@ -999,9 +999,21 @@ def create_oauth_router(
                 nonce=params.get("nonce") if engine.oidc is not None else None,
             )
             state = params.get("state")
+            silent = False
+            if engine.oidc is not None and "openid" in authorization.scopes:
+                prompts = set(params.get("prompt", "").split())
+                silent = "none" in prompts
+                if silent and len(prompts) > 1:
+                    return _redirect(
+                        authorization.redirect_uri, state, error="invalid_request"
+                    )
             if not auto_approve:
                 return _redirect(
                     authorization.redirect_uri, state, error="access_denied"
+                )
+            if silent:
+                return _redirect(
+                    authorization.redirect_uri, state, error="login_required"
                 )
             if interactive_consent:
                 now = engine.now() if login is not None else monotonic()
