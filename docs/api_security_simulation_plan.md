@@ -55,6 +55,22 @@ refresh. Build on those flows and keep the existing entry points usable. See the
   objects any one suffices. Document object and field rules with explicit
   extensions or prose. Keep runtime enforcement authoritative.
   [OpenAPI Security Requirement Object](https://spec.openapis.org/oas/v3.2#security-requirement-object)
+- For each combined requirement, configure credentials as proof of the same
+  principal or assign them distinct subject and client roles. Require matching
+  fixture identities for same-principal credentials. For a client acting for a
+  user, use the verified token to identify the user and the OAuth client it
+  was issued to. Bind the other credential to that client through its fixture
+  registration. Require that client to be authorized to act for the user in
+  the request tenant. In both cases, constrain the subject's grants by all
+  applicable credential scopes and client restrictions. Deny a mismatched
+  binding or tenant. Audit the subject and client identifiers, schemes, outcome,
+  and reason with credentials redacted.
+- Validate source data against the declared model before applying field rules.
+  Validate the permitted fields against the selected response projection and
+  serialize that projection directly. A restricted projection has no hidden
+  fields, including fields that are required or have defaults in the full
+  model. Use the same projections for individual records and collection items.
+  Document the full and restricted response shapes in OpenAPI.
 - Provide two ways to exercise a rule. Protocol mode validates real credentials,
   signatures, or TLS against local test material. Scenario mode reproduces a
   selected result for a client test. Inject a clock into token, session, replay,
@@ -114,11 +130,13 @@ refresh. Build on those flows and keep the existing entry points usable. See the
   Keep the current automatic and interactive consent modes usable.
   [Foundry OAuth clients](https://www.palantir.com/docs/foundry/platform-security-third-party/writing-oauth2-clients)
 - Model fixture roles, projects, and ontology object and property permissions.
-  Check object reads, lists, links, queries, and writes where currently
-  supported. Filter data before pagination or query output can reveal an
-  inaccessible object or property. Return the Foundry error envelope and
-  request ID. Specify the representative policies and defaults in the
-  compatibility inventory.
+  Check object reads, lists, links, and query execution. Filter data before
+  pagination or query output can reveal an inaccessible object or property.
+  Use the supported `ExecuteQuery` operation to prove that a permitted
+  identity can execute a query and a restricted identity is denied before the
+  query callback runs. Return the Foundry error envelope and request ID.
+  Specify the representative policies and defaults in the compatibility
+  inventory.
   [Ontology permissions](https://www.palantir.com/docs/foundry/object-permissioning/ontology-permissions)
   · [Object and property security](https://www.palantir.com/docs/foundry/object-permissioning/managing-object-security)
 - Demonstrate shared API key and Basic policies, browser controls, mTLS,
@@ -133,20 +151,32 @@ refresh. Build on those flows and keep the existing entry points usable. See the
 |---|---|---|
 | **1. Policy foundation** | Core A and B, OpenAPI requirements and audit event shape from G, adapter integration points | A core route and one native route in each adapter use the same profile. Compatibility checks cover callers with no profile. |
 | **2. User and service flows** | Core C and provider-specific OAuth and fixture principal integrations | Browser login, service credentials, expiry, refresh, denial, and revocation pass loopback tests for both adapters. Databricks device login passes its workspace contract and pinned client check. |
-| **3. Resource enforcement** | Apply shared policies to all supported native operation families in both adapters | Two identities and tenants exercise read, list, field, permission, and write boundaries. Unauthorized writes leave fixture state intact. |
+| **3. Resource enforcement** | Apply shared policies to all supported native operation families in both adapters | Two identities from different tenants exercise read, list, and field boundaries in both adapters. Foundry checks allowed and denied query execution. Core and Databricks check supported writes that succeed for an authorized identity and leave fixture state intact when denied. |
 | **4. Gateway and signed traffic** | Core D through F, complete the opt-in profiles in both adapters, finish G | Each control has end-to-end coverage in core and a shared integration suite that runs against both adapter factories. TLS and signatures have real protocol checks in addition to scripted outcomes. |
 | **5. Release preparation** | Guides, runnable examples, per-operation compatibility inventory, release notes, builds, and installed-package checks | All acceptance and release gates below pass for the three target versions. |
 
 ## Acceptance and release gates
 
 - **Shared end to end scenario.** Run a two-tenant invoices API. Alice signs in
-  through PKCE, reads her invoice, and sees private fields omitted for a
-  read-only role. Her valid token is denied a cross-tenant read and an admin
-  write. The client refreshes after expiry, handles revocation and the
-  configured `429` retry, and can correlate the results with redacted audit
-  events. Run equivalents against Databricks jobs or SQL and Foundry ontology
-  objects and links. Cover anonymous, valid, invalid, insufficient, and
-  combined scheme cases.
+  through PKCE and gets `200` when she reads her invoice. The response omits
+  private fields that are required or defaulted in the full model. An
+  authorized reader gets `200` with their values. Alice's token is denied a
+  cross-tenant read and an admin write. The client refreshes after expiry,
+  handles revocation and the configured `429` retry, and can correlate the
+  results with redacted audit events.
+- **Combined credentials.** Require a client certificate and a user token.
+  Verify that a registered client with permission to act for Alice can make
+  an allowed request. Exercise a token issued to a different client, a matching
+  client barred from the requested tenant, and an action the client is allowed
+  to take that falls outside Alice's token scopes. Check that each request is
+  denied and the audit records both verified identities where available. Cover
+  anonymous, missing, invalid, and insufficient credentials separately.
+- **Adapter authorization.** Exercise workspace isolation on Databricks jobs or
+  SQL. Verify a permitted Databricks ACL update changes subsequent access and
+  a denied update leaves the ACL as it was. Exercise Foundry object and link
+  visibility. Run the same supported Foundry query with two identities and
+  assert that the authorized caller gets the expected result while the denied
+  caller receives a permissions error without invoking the query callback.
 - **Contract and SDK gates.** Run core unit and HTTP tests and both adapters'
   unit, golden and contract suites. Preserve the existing
   `databricks-sdk==0.57.0`, `foundry-platform-sdk==1.101.0`, and
