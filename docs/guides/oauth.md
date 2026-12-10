@@ -162,9 +162,10 @@ Serve the browser app and mock from the same origin or configure CORS.
 
 With an `OIDCProvider` and the `openid` scope, `prompt=none` requests silent
 authentication. Fixture login authenticates the user separately for each
-authorization request, so the router returns `login_required` without showing
-a form. Combining `none` with another prompt value returns `invalid_request`.
-The router sends either error and the caller's `state` to the validated callback.
+authorization request, so a silent request returns `login_required` without
+showing a form. With `auto_approve=False`, it returns `access_denied`.
+Combining `none` with another prompt value returns `invalid_request`.
+The router sends these errors and the caller's `state` to the validated callback.
 Requests with other prompt values use the configured authorization flow.
 [OpenID Connect authorization requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)
 

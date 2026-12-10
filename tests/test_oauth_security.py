@@ -60,11 +60,14 @@ def _client(
     issuer: OAuthEngine,
     login: OAuthLoginConfig = _LOGIN,
     device: OAuthDeviceConfig | None = None,
+    *,
+    auto_approve: bool = True,
 ) -> TestClient:
     app = FastAPI()
     app.include_router(
         create_oauth_router(
             issuer,
+            auto_approve=auto_approve,
             login=login,
             device=device,
             introspection_path="/oauth/introspect",
@@ -288,17 +291,19 @@ def test_oidc_discovery_token_type_nonce_and_key_rotation() -> None:
 
 
 @pytest.mark.parametrize(
-    ("prompt", "redirect_uri", "error"),
+    ("prompt", "redirect_uri", "auto_approve", "error"),
     [
-        ("none", _CALLBACK, "login_required"),
-        ("none login", _CALLBACK, "invalid_request"),
-        ("login none", _CALLBACK, "invalid_request"),
-        ("none", "http://testserver/unregistered", "invalid_request"),
-        ("login", _CALLBACK, None),
+        ("none", _CALLBACK, True, "login_required"),
+        ("none login", _CALLBACK, True, "invalid_request"),
+        ("login none", _CALLBACK, True, "invalid_request"),
+        ("none", "http://testserver/unregistered", True, "invalid_request"),
+        ("login", _CALLBACK, True, None),
+        ("none", _CALLBACK, False, "access_denied"),
+        ("none login", _CALLBACK, False, "invalid_request"),
     ],
 )
 def test_oidc_browser_prompt_contract(
-    prompt: str, redirect_uri: str, error: str | None
+    prompt: str, redirect_uri: str, auto_approve: bool, error: str | None
 ) -> None:
     pytest.importorskip("jwt")
     pytest.importorskip("cryptography")
@@ -306,7 +311,7 @@ def test_oidc_browser_prompt_contract(
     engine = OAuthEngine(_CLIENTS, _POLICY, oidc=provider)
     state = "client-state" if error is None else "fixture+state & continuation"
 
-    with _client(engine) as browser:
+    with _client(engine, auto_approve=auto_approve) as browser:
         response = browser.get(
             "/oauth/authorize",
             params={
