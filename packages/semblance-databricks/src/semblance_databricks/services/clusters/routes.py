@@ -6,11 +6,13 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from semblance.security_adapter import SecurityRoute, authorize_resource, security_page
+from semblance.security_adapter import SecurityRoute, security_page
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object, require_int
 from semblance_databricks.pagination import paginate
 from semblance_databricks.security import (
+    actor,
+    authorize_cluster_create,
     creator_acl,
     require_workspace,
     resource_key,
@@ -108,20 +110,40 @@ def create_clusters_router() -> APIRouter:
         require_fail_stage(request, "before_validate")
         mock = mock_from(request)
         body = await json_object(request, mock.config.max_json_body_bytes)
-        authorize_resource(
-            request, {"resource_kind": "clusters", **body}, fields=tuple(body)
+        cluster_name = str(body.get("cluster_name", "cluster"))
+        spark_version = str(body.get("spark_version", "13.3.x-scala2.12"))
+        node_type_id = str(body.get("node_type_id", "i3.xlarge"))
+        startup_delay = require_int(
+            body.get("startup_delay_ticks"), 1, "startup_delay_ticks"
+        )
+        startup_failure = bool(body.get("startup_failure", False))
+        num_workers = require_int(body.get("num_workers"), 1, "num_workers")
+        initial_state = "PENDING"
+        owner = actor(request)
+        authorize_cluster_create(
+            request,
+            {
+                "cluster_name": cluster_name,
+                "spark_version": spark_version,
+                "node_type_id": node_type_id,
+                "startup_delay_ticks": startup_delay,
+                "startup_failure": startup_failure,
+                "num_workers": num_workers,
+                "state": initial_state,
+            },
+            owner=owner,
+            fields=tuple(body),
         )
         require_fail_stage(request, "before_write")
         rec = mock.state.add_cluster(
-            str(body.get("cluster_name", "cluster")),
-            spark_version=str(body.get("spark_version", "13.3.x-scala2.12")),
-            node_type_id=str(body.get("node_type_id", "i3.xlarge")),
-            state="PENDING",
-            ticks_remaining=require_int(
-                body.get("startup_delay_ticks"), 1, "startup_delay_ticks"
-            ),
-            fail_after=bool(body.get("startup_failure", False)),
-            num_workers=require_int(body.get("num_workers"), 1, "num_workers"),
+            cluster_name,
+            spark_version=spark_version,
+            node_type_id=node_type_id,
+            state=initial_state,
+            ticks_remaining=startup_delay,
+            fail_after=startup_failure,
+            num_workers=num_workers,
+            security_owner=owner,
         )
         acl = creator_acl(request)
         if acl:

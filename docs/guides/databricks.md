@@ -147,6 +147,15 @@ job, run, and SQL warehouse permissions. Configure `oauth_device` alongside
 `oauth_login` to simulate device sign-in.
 [API security profiles](security.md)
 
+Cluster creation policies evaluate the validated create settings. The resource
+kind is `clusters`, the owner is the authenticated creator, and the tenant
+comes from `security_tenant`. The operation policy's `owner_field` and
+`tenant_field` use those same values. Without a configured workspace tenant,
+cluster creation provides no tenant and a tenant-scoped policy denies the
+request. Field-level write rules still check every submitted field name.
+Later cluster policy checks use the stored creator and the configured workspace
+tenant. Clusters loaded from fixtures have no recorded creator.
+
 ## Workspace REST API coverage
 
 Phases A–D from the [Databricks package plan](../semblance_databricks_plan.md): cluster/job/run reads, writes and virtual-clock lifecycle, warehouses, secrets **metadata only**, DBFS stubs, libraries/events, permissions, SQL statement chunks (no Spark).
