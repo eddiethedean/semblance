@@ -67,7 +67,90 @@ def test_policy_uses_declared_template_for_path_converters() -> None:
     app = api.as_fastapi()
     with make_client(app) as client:
         assert client.get("/orders/12").status_code == 401
-        assert app.openapi()["paths"]["/orders/{id}"]["get"]["security"] == []
+        operation = app.openapi()["paths"]["/orders/{id}"]["get"]
+        assert "security" not in operation
+        assert operation["x-semblance-security"]["denyAll"] is True
+        assert operation["x-semblance-security"]["alternatives"] == []
+        assert "denies all requests" in operation["description"]
+
+
+def test_openapi_security_preserves_complete_credential_alternatives() -> None:
+    def verify(request: Request, runtime: SecurityRuntime) -> CredentialEvidence | None:
+        if request.headers.get("X-Test-Custom") == "fixture-custom":
+            return CredentialEvidence("alice", "custom-alice")
+        return None
+
+    profile = SecurityProfile(
+        principals={"alice": Principal("alice")},
+        schemes={
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Test-Key",
+                credentials=(FixtureCredential("key-alice", "alice", "fixture-key"),),
+            ),
+            "partner": CredentialScheme(
+                "api_key",
+                name="X-Test-Partner",
+                credentials=(
+                    FixtureCredential("partner-alice", "alice", "fixture-partner"),
+                ),
+            ),
+            "custom": CredentialScheme("custom", verifier=verify),
+        },
+        operations={
+            "GET /anonymous": SecurityPolicy(requirements=((),)),
+            "GET /key": SecurityPolicy(requirements=(("key",),)),
+            "GET /custom": SecurityPolicy(requirements=(("custom",),)),
+            "GET /mixed": SecurityPolicy(
+                requirements=(("key", "partner"), ("custom", "partner")),
+            ),
+        },
+    )
+    api = SemblanceAPI(security_profile=profile)
+    description = "Returns invoices."
+    for path in ("/anonymous", "/key", "/custom", "/mixed", "/inherited"):
+        api.get(path, input=Query, output=PublicInvoice, description=description)(
+            lambda: None
+        )
+    app = api.as_fastapi()
+    app.openapi()["security"] = [{"key": []}]
+
+    key = {"X-Test-Key": "fixture-key"}
+    partner = {"X-Test-Partner": "fixture-partner"}
+    custom = {"X-Test-Custom": "fixture-custom"}
+    with make_client(app) as client:
+        schema = client.get("/openapi.json").json()
+        assert schema["security"] == [{"key": []}]
+        operations = {path: item["get"] for path, item in schema["paths"].items()}
+        assert operations["/anonymous"]["security"] == [{}]
+        assert operations["/key"]["security"] == [{"key": []}]
+        assert "security" not in operations["/inherited"]
+        assert "x-semblance-security" not in operations["/inherited"]
+        assert "security" not in operations["/custom"]
+        assert operations["/mixed"]["security"] == [{"key": [], "partner": []}]
+        assert operations["/mixed"]["x-semblance-security"]["alternatives"] == [
+            ["key", "partner"],
+            ["custom", "partner"],
+        ]
+        for path, omitted in (
+            ("/custom", ["custom"]),
+            ("/mixed", ["custom", "partner"]),
+        ):
+            operation = operations[path]
+            assert operation["x-semblance-security"]["unrepresentableAlternatives"] == [
+                omitted
+            ]
+            assert operation["description"].startswith(f"{description}\n\n")
+            assert operation["description"].count("x-semblance-security") == 1
+
+        assert client.get("/anonymous").status_code == 200
+        assert client.get("/key").status_code == 401
+        assert client.get("/key", headers=key).status_code == 200
+        assert client.get("/custom").status_code == 401
+        assert client.get("/custom", headers=custom).status_code == 200
+        assert client.get("/mixed", headers=key).status_code == 401
+        assert client.get("/mixed", headers=key | partner).status_code == 200
+        assert client.get("/mixed", headers=custom | partner).status_code == 200
 
 
 def test_post_collection_and_offset_pages_count_visible_rows(
