@@ -285,8 +285,43 @@ def test_oidc_discovery_token_type_nonce_and_key_rotation() -> None:
         assert refreshed.status_code == 200
         replacement = refreshed.json()["access_token"]
         assert engine.resolve_access_token(replacement) is not None
-        now[0] += 10
-        assert provider.verify_access(replacement) is None
+
+
+def test_oauth_and_oidc_clocks_share_expiry_boundary() -> None:
+    pytest.importorskip("jwt")
+    pytest.importorskip("cryptography")
+    epoch_start = 1_700_000_000
+    elapsed = 0.0
+    ttl = _POLICY.access_token_ttl
+    provider = OIDCProvider(
+        "http://testserver", "fixture-api", clock=lambda: epoch_start + elapsed
+    )
+    engine = OAuthEngine(_CLIENTS, _POLICY, oidc=provider, clock=lambda: elapsed)
+
+    with _client(engine) as browser:
+        response = browser.post(
+            "/oauth/token",
+            data={"grant_type": "client_credentials"},
+            auth=("reader", "local-reader"),
+        )
+    assert response.status_code == 200
+    token = response.json()["access_token"]
+
+    claims = provider.verify_access(token)
+    assert claims is not None
+    assert claims["iat"] == epoch_start
+    assert claims["exp"] == epoch_start + ttl
+    access = engine.resolve_access_token(token)
+    assert access is not None
+    assert access.expires_at == ttl
+
+    elapsed = ttl - 0.25
+    assert provider.verify_access(token) is not None
+    assert engine.resolve_access_token(token) is not None
+
+    elapsed = ttl
+    assert provider.verify_access(token) is None
+    assert engine.resolve_access_token(token) is None
 
 
 @pytest.mark.parametrize("confirmation_required", [False, True])

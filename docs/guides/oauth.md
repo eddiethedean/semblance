@@ -166,6 +166,47 @@ describes the authorization query parameters and the token and revocation forms.
 Use the [Foundry adapter](foundry.md) for Palantir's Multipass paths and
 defaults or the [Databricks adapter](databricks.md) for workspace OAuth.
 
+## Test OAuth and OIDC expiry
+
+Install `semblance[oidc]` to issue signed tokens. By default, `OAuthEngine`
+uses monotonic time for in-memory grant and token lifetimes. `OIDCProvider`
+uses Unix epoch time for JWT timestamps. In a fixture, drive both clocks from
+one elapsed-time value and add a fixed epoch to the provider clock.
+
+```python
+from semblance.oauth import OAuthEngine
+from semblance.oidc import OIDCProvider
+
+elapsed = 0.0
+epoch_start = 1_700_000_000
+
+
+def elapsed_time() -> float:
+    return elapsed
+
+
+def epoch_time() -> float:
+    return epoch_start + elapsed
+
+
+provider = OIDCProvider("http://testserver", "fixture-api", clock=epoch_time)
+engine = OAuthEngine(clients, policy, clock=elapsed_time, oidc=provider)
+```
+
+Use your fixture's client registrations and policy for `clients` and `policy`.
+For `FoundryMockConfig` and `DatabricksMockConfig`, pass `oauth_clock=elapsed_time`
+and `oauth_oidc=provider` alongside the adapter's `oauth_clients`. Issue tokens
+at a whole elapsed second so the engine deadline and JWT expiry align. The
+provider writes `iat` and `exp` as whole epoch seconds. Advance `elapsed` before
+the next request or verification. At the exact expiry deadline, the token is
+expired.
+
+`engine.resolve_access_token()` requires an active in-memory token and a valid
+JWT when OIDC is enabled. If the clocks diverge, the engine rejects the token
+as soon as either check fails. `provider.verify_access()` uses the JWT and the
+provider's clock and signing keys. Exercise grant revocation through the engine
+and signing-key retirement through the provider.
+
 ## Configuration reference
 
 `OAuthEngine` holds the client registrations and in-memory grants. `OAuthPolicy`
