@@ -69,6 +69,7 @@ class PageTokenCodec:
             revision = int(data["v"])
         except (
             ValueError,
+            OverflowError,
             KeyError,
             TypeError,
             json.JSONDecodeError,
