@@ -98,9 +98,9 @@ PayloadT = TypeVar("PayloadT")
 class OAuthConsentRequest:
     """Details for rendering an interactive consent page.
 
-    ``client_id`` and ``redirect_uri`` match a registered client. ``scopes`` are
-    request-supplied text when the client does not restrict scopes, so
-    HTML-escape every field before interpolating it into markup.
+    The OAuth router validates the client and redirect URI before invoking the
+    renderer. ``scopes`` can contain request-supplied text. HTML-escape field
+    values when inserting them into HTML text or quoted attributes.
     """
 
     client_id: str
