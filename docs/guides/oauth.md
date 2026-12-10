@@ -72,6 +72,13 @@ its secret, callback URIs, and `allow_client_credentials` setting. Device
 authorization requires `DEVICE_GRANT` from `semblance.oauth` in both lists
 and a configured device router. See [device fixture setup](security.md#sign-in-and-exercise-credential-failures).
 
+With an `OIDCProvider`, a successful device-code exchange includes an `id_token`
+when the approved grant includes `openid`. The ID token identifies the approved
+user, uses the requesting client's ID as its audience, and has the configured
+access-token lifetime. Device ID tokens omit the `nonce` claim. Verify the token
+with the issuing provider and the requesting client ID. Device exchanges
+without `openid` and OAuth-only issuers omit the ID token.
+
 Set `OAuthPolicy.client_authentication_methods` to choose the authentication
 methods accepted by the issuer: `client_secret_basic`, `client_secret_post`,
 and `none`. A registration can narrow that list with its own
