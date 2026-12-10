@@ -173,6 +173,23 @@ class TestExportPutPatchDelete:
 
 
 class TestOpenAPIResponses:
+    def test_stateful_get_list_keeps_default_validation_response(self):
+        api = SemblanceAPI(stateful=True)
+        api.get("/users", input=UserQuery, output=list[User])(lambda: None)
+        api.post("/users", input=UserQuery, output=list[User])(lambda: None)
+
+        path = api.as_fastapi().openapi()["paths"]["/users"]
+        stored_list_response = path["get"]["responses"]["422"]
+        generated_list_response = path["post"]["responses"]["422"]
+
+        assert stored_list_response["description"] == "Validation Error"
+        assert stored_list_response["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/HTTPValidationError"
+        }
+        assert (
+            generated_list_response["description"] == "List generation limit exceeded"
+        )
+
     def test_openapi_includes_429_when_rate_limit_set(self):
         api = SemblanceAPI()
         api.get(

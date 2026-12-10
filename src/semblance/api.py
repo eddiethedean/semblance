@@ -869,7 +869,9 @@ class SemblanceAPI:
         except ListGenerationLimitError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    def _openapi_responses(self, spec: EndpointSpec) -> dict[int, dict[str, Any]]:
+    def _openapi_responses(
+        self, spec: EndpointSpec, *, serves_stored_list: bool = False
+    ) -> dict[int, dict[str, Any]]:
         """Build OpenAPI response descriptions for rate limit and simulated errors."""
         responses: dict[int, dict[str, Any]] = {}
         if spec.rate_limit is not None and spec.rate_limit > 0:
@@ -889,7 +891,8 @@ class SemblanceAPI:
         if spec.page_table is not None:
             responses[400] = {"description": "Invalid page token"}
         if (
-            spec.page_table is None
+            not serves_stored_list
+            and spec.page_table is None
             and spec.output_annotation is not None
             and (
                 get_origin(spec.output_annotation) is list
@@ -917,9 +920,11 @@ class SemblanceAPI:
             }
         return responses
 
-    def _route_kwargs(self, spec: EndpointSpec) -> dict[str, Any]:
+    def _route_kwargs(
+        self, spec: EndpointSpec, *, serves_stored_list: bool = False
+    ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
-        extra = self._openapi_responses(spec)
+        extra = self._openapi_responses(spec, serves_stored_list=serves_stored_list)
         if extra:
             kwargs["responses"] = extra
         path_params = [
@@ -950,6 +955,11 @@ class SemblanceAPI:
         list_count = spec.list_count
         filter_by = spec.filter_by
         store = self._store
+        list_store = (
+            store
+            if spec.page_table is None and get_origin(output_annotation) is list
+            else None
+        )
         path = spec.path
 
         async def handler(
@@ -959,12 +969,8 @@ class SemblanceAPI:
             assert output_annotation is not None
             merged, seed = await self._run_preamble(spec, request, query)
             response: BaseModel | list[BaseModel]
-            if (
-                store is not None
-                and spec.page_table is None
-                and get_origin(output_annotation) is list
-            ):
-                response = store.get_all(path)
+            if list_store is not None:
+                response = list_store.get_all(path)
                 if filter_by:
                     target = merged.model_dump().get(filter_by)
                     response = [
@@ -1012,7 +1018,7 @@ class SemblanceAPI:
 
         kwargs: dict[str, Any] = {
             "response_model": output_annotation,
-            **self._route_kwargs(spec),
+            **self._route_kwargs(spec, serves_stored_list=list_store is not None),
         }
         app.get(spec.path, **kwargs)(handler)
 

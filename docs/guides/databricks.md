@@ -58,9 +58,10 @@ supplies its `/oidc` issuer path and workspace scopes. The mock supports the
 `all-apis` scope with an access token lifetime of one hour by default. The SDK
 uses client credentials to obtain a new token after expiry.
 
-Mutating REST routes require `Content-Type: application/json`. Request bodies
-are streamed with an 8 MiB limit by default; set `max_json_body_bytes` on
-`DatabricksMockConfig` to choose a different positive limit.
+REST routes that parse JSON require `Content-Type: application/json`. The mock
+streams these request bodies with an 8 MiB limit by default. Set
+`max_json_body_bytes` on `DatabricksMockConfig` to choose a different positive
+limit. Bodyless operations such as deleting a warehouse can omit the header.
 
 Databricks uses the shared engine with one-hour access tokens, ten-minute
 authorization codes, seven-day refresh-token idle lifetime, and

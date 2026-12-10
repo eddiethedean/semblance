@@ -6,8 +6,8 @@ All notable changes to `semblance-databricks` are documented in this file.
 
 ### Changed
 
-- Require `application/json` for mutating REST requests and stream request bodies
-  under the configurable `max_json_body_bytes` limit.
+- Require `application/json` on REST routes that parse JSON and stream those
+  request bodies under the configurable `max_json_body_bytes` limit.
 
 ### Fixed
 
