@@ -3,6 +3,7 @@
 from urllib.parse import quote_plus
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from semblance_databricks import (
@@ -175,6 +176,33 @@ def test_oauth_discovery_includes_proxy_prefix_once() -> None:
         data={"grant_type": "client_credentials"},
     )
     assert token.status_code == 200
+
+
+def test_oauth_discovery_includes_proxy_prefix_once_for_mounted_workspace() -> None:
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            auth="strict",
+            oauth_clients=(
+                OAuthClientCredentials("service-principal", "service-secret"),
+            ),
+        )
+    )
+    app = FastAPI()
+    app.mount("/workspace", mock.as_fastapi())
+
+    with TestClient(app, root_path="/gateway") as client:
+        root = "/gateway/workspace"
+        discovery = client.get(f"{root}{_DISCOVERY_PATH}")
+        assert discovery.status_code == 200
+        metadata = discovery.json()
+        assert metadata["issuer"] == f"http://testserver{root}/oidc"
+        assert metadata["token_endpoint"] == f"http://testserver{root}{_TOKEN_PATH}"
+        token = client.post(
+            metadata["token_endpoint"],
+            auth=("service-principal", "service-secret"),
+            data={"grant_type": "client_credentials"},
+        )
+        assert token.status_code == 200
 
 
 def test_oauth_config_preserves_positional_error_rate() -> None:
