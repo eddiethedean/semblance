@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
 from pathlib import Path
 
 import pytest
@@ -171,6 +172,111 @@ def test_quota_and_proxy_boundary() -> None:
             ).status_code
             == 204
         )
+
+
+@pytest.mark.parametrize(
+    ("allow", "deny"),
+    [
+        ("192.0.2.0/24", "192.0.2.5/32"),
+        ("::ffff:192.0.2.0/120", "::ffff:192.0.2.5/128"),
+    ],
+    ids=["ipv4-cidrs", "mapped-cidrs"],
+)
+def test_ip_policy_normalizes_mapped_ipv4_peers(allow: str, deny: str) -> None:
+    controls = ControlsRuntime(
+        Controls(ip_allow=(allow, "2001:db8::/32"), ip_deny=(deny, "2001:db8::5"))
+    )
+    app = FastAPI()
+
+    @app.get("/")
+    async def status(request: Request) -> Response:
+        try:
+            await controls.guard(request, "GET /")
+        except ControlDenied as exc:
+            return Response(status_code=exc.status)
+        return Response(status_code=204)
+
+    for peer, expected in (
+        ("192.0.2.6", 204),
+        ("::ffff:192.0.2.6", 204),
+        ("192.0.2.5", 403),
+        ("::ffff:c000:205", 403),
+        ("::ffff:198.51.100.6", 403),
+        ("2001:db8::6", 204),
+        ("2001:db8::5", 403),
+    ):
+        with TestClient(app, client=(peer, 30)) as client:
+            assert client.get("/").status_code == expected, peer
+
+
+@pytest.mark.parametrize(
+    "proxy_cidr", ["127.0.0.0/8", "::ffff:127.0.0.0/104"], ids=["ipv4", "mapped"]
+)
+@pytest.mark.parametrize("before_authentication", [True, False], ids=["early", "late"])
+def test_direct_and_forwarded_mapped_peers_share_ip_quota(
+    proxy_cidr: str, before_authentication: bool
+) -> None:
+    controls = ControlsRuntime(
+        Controls(
+            ip_allow=("192.0.2.0/24", "2001:db8::/32"),
+            proxy=TrustedProxy((proxy_cidr,)),
+            quotas=(
+                Quota(
+                    2, window=10, key="ip", before_authentication=before_authentication
+                ),
+            ),
+        ),
+        clock=Clock(),
+    )
+    app = FastAPI()
+
+    @app.get("/")
+    async def status(request: Request) -> Response:
+        try:
+            await controls.guard(request, "GET /")
+            controls.throttle(request, "GET /")
+        except ControlDenied as exc:
+            return Response(status_code=exc.status, headers=exc.headers)
+        return Response(status_code=204)
+
+    with TestClient(app, client=("192.0.2.6", 30)) as direct:
+        assert direct.get("/").status_code == 204
+    with TestClient(app, client=("::ffff:127.0.0.1", 31)) as trusted:
+        assert (
+            trusted.get(
+                "/", headers={"X-Forwarded-For": "::ffff:192.0.2.6, 127.0.0.7"}
+            ).status_code
+            == 204
+        )
+    with TestClient(app, client=("127.0.0.1", 32)) as trusted:
+        limited = trusted.get(
+            "/", headers={"X-Forwarded-For": "192.0.2.6, ::ffff:127.0.0.7"}
+        )
+        assert limited.status_code == 429
+        assert limited.headers["retry-after"] == "10"
+    with TestClient(app, client=("::ffff:192.0.2.6", 33)) as direct:
+        assert direct.get("/").status_code == 429
+    with TestClient(app, client=("::ffff:198.51.100.3", 34)) as untrusted:
+        assert (
+            untrusted.get("/", headers={"X-Forwarded-For": "192.0.2.7"}).status_code
+            == 403
+        )
+    with TestClient(app, client=("::ffff:192.0.2.7", 35)) as other_ipv4:
+        assert other_ipv4.get("/").status_code == 204
+    with TestClient(app, client=("2001:db8::6", 36)) as native_ipv6:
+        assert native_ipv6.get("/").status_code == 204
+
+
+def test_trusted_proxy_keeps_native_ipv6_and_ipv4_cidrs_separate() -> None:
+    native = TrustedProxy(("::/0",))
+    assert native.accepts(ip_address("2001:db8::1"))
+    assert not native.accepts(ip_address("192.0.2.6"))
+    assert not native.accepts(ip_address("::ffff:192.0.2.6"))
+
+    mapped = TrustedProxy(("::ffff:0:0/96",))
+    assert mapped.accepts(ip_address("192.0.2.6"))
+    assert mapped.accepts(ip_address("::ffff:192.0.2.6"))
+    assert not mapped.accepts(ip_address("2001:db8::1"))
 
 
 def test_opaque_session_requires_csrf_and_expires() -> None:
