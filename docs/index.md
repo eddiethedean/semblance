@@ -81,6 +81,7 @@ The decorated function registers the route. Its body is a placeholder; Semblance
 | Keep created resources between requests | [Stateful mode](guides/stateful-mode.md) |
 | Test retries, errors, latency, or rate limits | [Simulation options](guides/simulation-options.md) |
 | Issue local OAuth tokens or test browser sign-in | [OAuth simulation](guides/oauth.md), [custom provider example](examples/custom_oauth_provider.md) |
+| Test fixture identities, permissions, and field visibility | [API security profiles](guides/security.md) |
 | Test a client without starting a server | [Testing](guides/testing.md) |
 | Browse working requests and responses | [Examples](examples/README.md) |
 | Look up an option | [API reference](api/index.md), [CLI](guides/cli.md) |

@@ -2,7 +2,7 @@
 
 Unofficial local HTTP simulation of selected [Palantir Foundry API v2](https://www.palantir.com/docs/foundry/api/v2) ontology-read operations, shipped as the independently versioned `semblance-foundry` package.
 
-This adapter is **not affiliated with, endorsed by, or equivalent to Palantir**. It does not implement Foundry's ontology engine, permissions, or compute. It is a test double for client development and CI.
+This adapter is **not affiliated with, endorsed by, or equivalent to Palantir**. It simulates ontology reads and representative access policies with local fixtures for client development and CI.
 
 Install it separately from core Semblance:
 
@@ -19,7 +19,7 @@ adapter together from the repository root.
 python -m pip install -e . -e "packages/semblance-foundry[test]"
 ```
 
-Foundry adapter 0.3.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`. The ontology operations were checked against public API v2 documentation dated **2026-08-18**.
+Foundry adapter 0.4.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`. The ontology operations were checked against public API v2 documentation dated **2026-08-18**.
 
 ## Quick start
 
@@ -87,6 +87,15 @@ for the shared policy, client, discovery, consent, and response-format options.
 See the [same-origin OSDK browser example](https://github.com/eddiethedean/semblance/tree/main/examples/foundry_browser_oauth)
 for a runnable app that signs in, reads fixture data, refreshes, and signs out.
 
+### Security profiles
+
+Set `FoundryMockConfig(security=profile)` to exercise operation scopes, row and
+property visibility, and permissions on relationships and queries. Leave
+`auth` at its default when supplying a profile. Use `security_projects` with
+`FoundryProject` entries to simulate separate ontology view and query roles,
+and use `oauth_login` to enable Multipass sign-in as a fixture user.
+[API security profiles](security.md)
+
 ### Browser origins
 
 Use the same origin for the frontend and the mock, or proxy both `/api` and
@@ -126,11 +135,23 @@ The live compatibility table is also served at `/.well-known/foundry-mock-compat
 
 ## Fixtures
 
-YAML/JSON version 1. Extra fields are rejected. Fixtures are data only — no expressions are evaluated. Register query callbacks in Python:
+YAML/JSON version 1. Extra fields are rejected. Fixtures are data only.
+
+### Query callbacks
+
+Register query callbacks in Python.
 
 ```python
 foundry.register_query("employeesByOffice", lambda params, state: {"data": []})
 ```
+
+When using a security profile, the callback receives the objects, properties,
+and relationships the query request can read. A response projection on
+`POST /api/v2/ontologies/{ontology}/queries/{queryApiName}/execute` then shapes
+the returned result before serialization. For a callback returning
+`{"count": 2, "data": ["hq", "lab"]}`, use a projection model with both
+`count` and `data` to retain those fields.
+[Foundry query authorization](security.md#foundry-query-authorization)
 
 ## Pagination
 

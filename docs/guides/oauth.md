@@ -41,8 +41,10 @@ curl -H "Authorization: Bearer <access_token>" http://127.0.0.1:8000/items
 
 Routes also accept `bearer_tokens` for static test tokens. If a route sets
 both options, either credential works. Routes with neither option stay open.
-Configured scopes describe issued tokens. Use application logic to simulate
-scope-dependent resource permissions.
+Configured scopes describe issued tokens. Add a security profile to exercise
+scope-dependent operation and resource permissions. Pass `login` to the
+OAuth router to simulate signing in as a fixture user.
+[API security profiles](security.md)
 
 ## Router configuration
 
