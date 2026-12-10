@@ -10,7 +10,9 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
+from semblance import SemblanceAPI
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
 from semblance.oauth_device import DEVICE_GRANT
 from semblance.oauth_http import (
@@ -20,6 +22,14 @@ from semblance.oauth_http import (
     create_oauth_router,
 )
 from semblance.oidc import OIDCProvider
+from semblance.security import (
+    CredentialScheme,
+    Principal,
+    SecurityPolicy,
+    SecurityProfile,
+    oauth_verifier,
+)
+from semblance.security_controls import Controls, Quota
 
 _CALLBACK = "http://testserver/callback"
 _VERIFIER = "verifier" * 8
@@ -82,14 +92,18 @@ def _begin(client: TestClient, *, scope: str = "read offline_access") -> str:
 
 
 def _approve(
-    client: TestClient, transaction: str, password: str = _TEST_PASSWORD
+    client: TestClient,
+    transaction: str,
+    password: str = _TEST_PASSWORD,
+    *,
+    subject: str = "alice",
 ) -> str:
     decision = client.post(
         "/oauth/consent",
         data={
             "transaction": transaction,
             "decision": "allow",
-            "subject": "alice",
+            "subject": subject,
             "password": password,
         },
     )
@@ -112,6 +126,36 @@ def _exchange(client: TestClient, code: str) -> dict[str, str]:
     )
     assert token.status_code == 200, token.text
     return token.json()
+
+
+def test_each_browser_token_has_its_own_credential_quota() -> None:
+    class Record(BaseModel):
+        pass
+
+    engine = OAuthEngine(_CLIENTS, _POLICY)
+    profile = SecurityProfile(
+        principals={name: Principal(name) for name in ("alice", "bob")},
+        schemes={"bearer": CredentialScheme("oauth", verifier=oauth_verifier(engine))},
+        default=SecurityPolicy(requirements=(("bearer",),)),
+        controls=Controls(quotas=(Quota(1, window=60, key="credential"),)),
+        clock=lambda: 0.0,
+    )
+    api = SemblanceAPI(security_profile=profile)
+    api.get("/record", input=Record, output=Record)(lambda: None)
+    app = api.as_fastapi()
+    app.include_router(create_oauth_router(engine, login=_LOGIN))
+    with TestClient(app, follow_redirects=False) as client:
+        alice_token = _exchange(client, _approve(client, _begin(client)))[
+            "access_token"
+        ]
+        bob_code = _approve(client, _begin(client), "other-fixture", subject="bob")
+        bob_token = _exchange(client, bob_code)["access_token"]
+        alice = {"Authorization": f"Bearer {alice_token}"}
+        bob = {"Authorization": f"Bearer {bob_token}"}
+        assert client.get("/record", headers=alice).status_code == 200
+        assert client.get("/record", headers=alice).status_code == 429
+        assert client.get("/record", headers=bob).status_code == 200
+        assert app.state.security.audit_events[-1].client == "browser"
 
 
 def test_fixture_user_binding_refresh_revocation_and_introspection() -> None:

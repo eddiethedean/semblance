@@ -68,6 +68,9 @@ jobs:
   security-profiles:
     uses: ./.github/workflows/security-profiles.yml
 
+  sdk-compatibility:
+    uses: ./.github/workflows/sdk-compatibility.yml
+
   typing-consumer:
     runs-on: ubuntu-latest
     steps:
@@ -194,7 +197,7 @@ jobs:
 
   build-core:
     if: startsWith(github.ref_name, 'v')
-    needs: [lint, typecheck, typing-consumer, test, security, security-profiles]
+    needs: [lint, typecheck, typing-consumer, test, security, security-profiles, sdk-compatibility]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -271,7 +274,7 @@ jobs:
   build-and-publish-foundry:
     # PyPI Trusted Publisher: workflow filename release.yml, Environment empty.
     if: startsWith(github.ref_name, 'foundry-v')
-    needs: [lint, typecheck, typing-consumer, test, security, security-profiles]
+    needs: [lint, typecheck, typing-consumer, test, security, security-profiles, sdk-compatibility]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -321,7 +324,7 @@ jobs:
   build-and-publish-databricks:
     # PyPI Trusted Publisher: workflow filename release.yml, Environment empty.
     if: startsWith(github.ref_name, 'databricks-v')
-    needs: [lint, typecheck, typing-consumer, test, security, security-profiles]
+    needs: [lint, typecheck, typing-consumer, test, security, security-profiles, sdk-compatibility]
     runs-on: ubuntu-latest
     permissions:
       contents: write

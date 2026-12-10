@@ -7,7 +7,7 @@ import binascii
 import hashlib
 import hmac
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from inspect import isawaitable
 from threading import RLock
 from time import monotonic
@@ -237,6 +237,7 @@ class SecurityContext:
     schemes: tuple[str, ...] = ()
     credential_id: str | None = None
     oauth_client_id: str | None = None
+    requirement: SecurityRequirement | None = None
 
 
 @dataclass(frozen=True)
@@ -453,7 +454,7 @@ def oauth_verifier(issuer: OAuthEngine) -> CredentialVerifier:
         if principal is None or (principal.kind == "user") != token.user_authenticated:
             raise SecurityError(401, "invalid_credential")
         return CredentialEvidence(
-            token.subject, token.client_id, frozenset(token.scopes), token.client_id
+            token.subject, token.credential_id, frozenset(token.scopes), token.client_id
         )
 
     return resolve
@@ -667,6 +668,8 @@ class SecurityRuntime:
             client,
             requirement.schemes,
             subject.credential_id,
+            subject.client_id,
+            requirement,
         ), binding
 
     def _challenge(self, policy: SecurityPolicy) -> dict[str, str]:
@@ -842,6 +845,39 @@ class SecurityRuntime:
             and (policy.resource_check is None or policy.resource_check(ctx, resource))
         )
 
+    def read_context(
+        self, ctx: SecurityContext, operation: str
+    ) -> SecurityContext | None:
+        """Apply another read policy using only the caller's verified proofs."""
+        policy = self.profile.policy_for(operation)
+        reader = replace(ctx, operation=operation, policy=policy)
+        if policy is None:
+            return reader
+        alternatives = policy.alternatives()
+        verified = ctx.requirement
+        subject_schemes = set(ctx.schemes)
+        if verified is not None and verified.client_scheme is not None:
+            subject_schemes.discard(verified.client_scheme)
+        if self._operation_granted(reader, policy):
+            for required in alternatives:
+                if not required.schemes:
+                    continue
+                if required.client_scheme is None:
+                    if subject_schemes.issuperset(required.schemes):
+                        return reader
+                elif (
+                    verified is not None
+                    and required.client_scheme == verified.client_scheme
+                    and required.subject_scheme == verified.subject_scheme
+                    and set(ctx.schemes).issuperset(required.schemes)
+                ):
+                    return reader
+        if any(not required.schemes for required in alternatives):
+            anonymous = SecurityContext(operation, ctx.request_id, policy=policy)
+            if self._operation_granted(anonymous, policy):
+                return anonymous
+        return None
+
     def authorize(
         self,
         ctx: SecurityContext,
@@ -937,7 +973,11 @@ class SecurityRuntime:
             self.reject(ctx, 500, "invalid_response_projection")
 
     def openapi_security(
-        self, app: FastAPI, *, applies_to: Callable[[str, str], bool] | None = None
+        self,
+        app: FastAPI,
+        *,
+        applies_to: Callable[[str, str], bool] | None = None,
+        route_templates: Mapping[tuple[str, str], str] | None = None,
     ) -> None:
         """Generate operation security metadata directly from the installed profile."""
         original = app.openapi
@@ -966,9 +1006,11 @@ class SecurityRuntime:
                         "trace",
                     }:
                         continue
-                    if applies_to is not None and not applies_to(method.upper(), path):
+                    verb = method.upper()
+                    template = (route_templates or {}).get((verb, path), path)
+                    if applies_to is not None and not applies_to(verb, template):
                         continue
-                    policy = self.profile.policy_for(f"{method} {path}")
+                    policy = self.profile.policy_for(f"{verb} {template}")
                     if policy is None:
                         continue
                     alternatives = policy.alternatives()

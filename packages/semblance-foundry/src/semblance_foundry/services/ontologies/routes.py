@@ -9,7 +9,9 @@ from dataclasses import replace
 from typing import Any, cast
 
 from fastapi import APIRouter, Query, Request
+from fastapi.encoders import jsonable_encoder
 
+from semblance.security import SecurityError, SecurityRuntime
 from semblance.security_adapter import (
     SecurityRoute,
     authorize_resource,
@@ -45,6 +47,8 @@ from semblance_foundry.state import (
     OntologyRecord,
     QueryTypeRecord,
 )
+
+_OBJECT_PATH = "/api/v2/ontologies/{ontology}/objects/{objectType}"
 
 
 def _mock(request: Request) -> Any:
@@ -134,23 +138,65 @@ def _object_resource(rec: ObjectRecord) -> dict[str, Any]:
     }
 
 
+def _intersect_properties(value: Any, allowed: Any) -> Any:
+    if isinstance(value, dict) and isinstance(allowed, dict):
+        return {
+            key: _intersect_properties(item, allowed[key])
+            for key, item in value.items()
+            if key in allowed
+        }
+    if isinstance(value, list) and isinstance(allowed, list):
+        if len(value) == len(allowed):
+            return [
+                _intersect_properties(item, permitted)
+                for item, permitted in zip(value, allowed, strict=True)
+            ]
+    elif type(value) is type(allowed) and value == allowed:
+        return value
+    return None
+
+
 def _scoped_query_state(
     request: Request, state: FoundryState, ontology: str
 ) -> FoundryState:
     context = security_context(request)
-    if context is None or context.policy is None:
+    runtime = cast(SecurityRuntime | None, _mock(request).security)
+    if context is None or runtime is None:
         return state
+    readers = (
+        runtime.read_context(context, f"GET {_OBJECT_PATH}"),
+        runtime.read_context(context, f"GET {_OBJECT_PATH}/{{primaryKey}}"),
+    )
     scoped = FoundryState(seed=state.seed)
     scoped.revision = state.revision
     scoped.ontologies[ontology] = deepcopy(state.ontologies[ontology])
-    scoped.objects = {
-        key: replace(
-            rec,
-            properties=deepcopy(project_resource(request, rec.properties, mark=False)),
-        )
-        for key, rec in state.objects.items()
-        if key[0] == ontology and resource_visible(request, _object_resource(rec))
-    }
+    for object_key, rec in state.objects.items():
+        if object_key[0] != ontology:
+            continue
+        resource = _object_resource(rec)
+        if not runtime.visible(context, resource=resource) or any(
+            reader is None or not runtime.visible(reader, resource=resource)
+            for reader in readers
+        ):
+            continue
+        properties = rec.properties
+        try:
+            for reader in (context, *readers):
+                if (
+                    reader is not None
+                    and reader.policy
+                    and reader.policy.response_projections
+                ):
+                    allowed = jsonable_encoder(runtime.project(reader, rec.properties))
+                    properties = _intersect_properties(
+                        jsonable_encoder(properties), allowed
+                    )
+        except SecurityError as exc:
+            if exc.reason != "invalid_response_projection":
+                raise
+            # An ontology may contain types outside a configured projection.
+            continue
+        scoped.objects[object_key] = replace(rec, properties=deepcopy(properties))
     scoped.object_types = {
         key: deepcopy(rec)
         for key, rec in state.object_types.items()
@@ -334,7 +380,7 @@ def create_ontology_router() -> APIRouter:
         return _object_type_v2(rec)
 
     @router.get(
-        "/api/v2/ontologies/{ontology}/objects/{objectType}",
+        _OBJECT_PATH,
         response_model=ListObjectsResponse,
         response_model_exclude_none=True,
     )
@@ -505,7 +551,7 @@ def create_ontology_router() -> APIRouter:
         )
 
     @router.get(
-        "/api/v2/ontologies/{ontology}/objects/{objectType}/{primaryKey}",
+        f"{_OBJECT_PATH}/{{primaryKey}}",
         response_model=None,
     )
     def get_object(

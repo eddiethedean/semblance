@@ -16,21 +16,29 @@ from semblance_databricks.services.deps import mock_from
 
 Access = Literal["read", "use", "write", "manage"]
 
-_MANAGE = {"CAN_MANAGE", "IS_OWNER"}
-_LEVELS: dict[Access, set[str]] = {
-    "read": {
-        "CAN_VIEW",
-        "CAN_READ",
-        "CAN_USE",
-        "CAN_RUN",
-        "CAN_EDIT",
-        "CAN_RESTART",
-        "CAN_ATTACH_TO",
-    }
-    | _MANAGE,
-    "use": {"CAN_USE", "CAN_RUN", "CAN_EDIT", "CAN_RESTART", "CAN_ATTACH_TO"} | _MANAGE,
-    "write": {"CAN_EDIT"} | _MANAGE,
-    "manage": _MANAGE,
+_LEVELS: dict[str, dict[Access, set[str]]] = {
+    "clusters": {
+        "read": {"CAN_VIEW", "CAN_ATTACH_TO", "CAN_RESTART", "CAN_MANAGE"},
+        "use": {"CAN_RESTART", "CAN_MANAGE"},
+        "write": {"CAN_MANAGE"},
+        "manage": {"CAN_MANAGE"},
+    },
+    "jobs": {
+        "read": {"CAN_VIEW", "CAN_MANAGE_RUN", "CAN_EDIT", "CAN_MANAGE", "IS_OWNER"},
+        "use": {"CAN_MANAGE_RUN", "CAN_EDIT", "CAN_MANAGE", "IS_OWNER"},
+        "write": {"CAN_EDIT", "CAN_MANAGE", "IS_OWNER"},
+        "manage": {"CAN_MANAGE", "IS_OWNER"},
+    },
+    "warehouses": {
+        "read": {"CAN_VIEW", "CAN_MONITOR", "CAN_USE", "CAN_MANAGE", "IS_OWNER"},
+        "use": {"CAN_USE", "CAN_MANAGE", "IS_OWNER"},
+        "write": {"CAN_MANAGE", "IS_OWNER"},
+        "manage": {"CAN_MANAGE", "IS_OWNER"},
+    },
+}
+_GENERIC_LEVELS: dict[Access, set[str]] = {
+    "read": {"CAN_VIEW", "CAN_READ", "CAN_MANAGE", "IS_OWNER"},
+    "manage": {"CAN_MANAGE", "IS_OWNER"},
 }
 _ALIASES = {"cluster": "clusters", "job": "jobs", "warehouse": "warehouses"}
 
@@ -64,7 +72,9 @@ def _permits(request: Request, kind: str, key: str, access: Access) -> bool:
     if _is_admin(request):
         return True
     principal = context.principal
-    acl = mock_from(request).state.permissions.get((_ALIASES.get(kind, kind), key), {})
+    kind = _ALIASES.get(kind, kind)
+    permitted = _LEVELS.get(kind, _GENERIC_LEVELS).get(access, set())
+    acl = mock_from(request).state.permissions.get((kind, key), {})
     entries = acl.get("access_control_list", ())
     if not isinstance(entries, (list, tuple)):
         return False
@@ -80,13 +90,13 @@ def _permits(request: Request, kind: str, key: str, access: Access) -> bool:
         ):
             continue
         level = entry.get("permission_level")
-        if isinstance(level, str) and level in _LEVELS[access]:
+        if isinstance(level, str) and level in permitted:
             return True
         levels = entry.get("all_permissions", ())
         if isinstance(levels, (list, tuple)) and any(
             isinstance(item, dict)
             and isinstance(value := item.get("permission_level"), str)
-            and value in _LEVELS[access]
+            and value in permitted
             for item in levels
         ):
             return True

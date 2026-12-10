@@ -78,3 +78,60 @@ def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
             ).status_code
             == 200
         )
+
+
+def test_acl_levels_follow_cluster_and_job_operations() -> None:
+    profile = SecurityProfile(
+        principals={"member": Principal("member")},
+        schemes={"workspace": CredentialScheme("oauth")},
+        default=SecurityPolicy(requirements=(("workspace",),)),
+    )
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            security=profile,
+            enforce_workspace_acls=True,
+            tokens=(TokenGrant("fixture-member", subject="member"),),
+        ),
+    ).load_bundled_fixture()
+    cluster = "0101-acme-0001"
+    cluster_acl = [{"user_name": "member", "permission_level": "CAN_ATTACH_TO"}]
+    mock.state.permissions[("clusters", cluster)] = {"access_control_list": cluster_acl}
+    mock.state.permissions[("jobs", "1001")] = {
+        "access_control_list": [
+            {"user_name": "member", "permission_level": "CAN_MANAGE_RUN"}
+        ],
+    }
+    headers = _bearer("fixture-member")
+    with TestClient(mock.as_fastapi()) as client:
+        restart = "/api/2.1/clusters/restart"
+        original = mock.state.clusters[cluster].state
+        assert (
+            client.post(
+                restart, headers=headers, json={"cluster_id": cluster}
+            ).status_code
+            == 403
+        )
+        assert mock.state.clusters[cluster].state == original
+        cluster_acl[0]["permission_level"] = "CAN_RESTART"
+        assert (
+            client.post(
+                restart, headers=headers, json={"cluster_id": cluster}
+            ).status_code
+            == 200
+        )
+        submitted = client.post(
+            "/api/2.2/jobs/runs/submit", headers=headers, json={"job_id": 1001}
+        )
+        assert submitted.status_code == 200
+        assert (
+            client.post(
+                "/api/2.2/jobs/runs/cancel", headers=headers, json=submitted.json()
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/2.2/jobs/reset", headers=headers, json={"job_id": 1001}
+            ).status_code
+            == 403
+        )

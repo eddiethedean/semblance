@@ -32,6 +32,8 @@ class AccessToken(Protocol):
     def scopes(self) -> tuple[str, ...]: ...
     @property
     def user_authenticated(self) -> bool: ...
+    @property
+    def credential_id(self) -> str: ...
 
 
 class TokenResolver(Protocol):
@@ -104,7 +106,7 @@ def native_verifiers(
             return None
         return CredentialEvidence(
             subject=access.subject,
-            credential_id=access.client_id,
+            credential_id=access.credential_id,
             scopes=frozenset(access.scopes),
             client_id=access.client_id,
         )
