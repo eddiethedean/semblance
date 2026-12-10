@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from sys import maxsize
 from typing import Annotated
 
 import pytest
@@ -19,6 +20,7 @@ from semblance import (
     factory,
 )
 from semblance.security import (
+    AuditEvent,
     CredentialEvidence,
     CredentialScheme,
     FixtureCredential,
@@ -56,6 +58,56 @@ class Invoice(BaseModel):
 class PublicInvoice(BaseModel):
     id: str
     amount: int
+
+
+@pytest.mark.parametrize(
+    ("profile_options", "retained"),
+    [({}, 3), ({"audit_history_limit": 0}, 0), ({"audit_history_limit": 2}, 2)],
+    ids=("default", "callback-only", "bounded"),
+)
+def test_audit_history_retention_and_reset(
+    profile_options: dict[str, int], retained: int
+) -> None:
+    delivered: list[AuditEvent] = []
+    profile = SecurityProfile(audit=delivered.append, **profile_options)
+    api = SemblanceAPI(security_profile=profile)
+    api.get("/records", input=Query, output=PublicInvoice)(lambda: None)
+    first_app = api.as_fastapi()
+    second_app = api.as_fastapi()
+    first_runtime = first_app.state.security
+    second_runtime = second_app.state.security
+
+    with make_client(first_app) as first, make_client(second_app) as second:
+        responses = [first.get("/records") for _ in range(3)]
+        assert all(response.status_code == 200 for response in responses)
+        assert [event.request_id for event in delivered] == [
+            response.headers["X-Request-ID"] for response in responses
+        ]
+        recorded = first_runtime.audit_events
+        assert recorded == tuple(delivered[3 - retained :])
+        assert second_runtime.audit_events == ()
+
+        response = second.get("/records")
+        assert response.status_code == 200
+        assert delivered[3].request_id == response.headers["X-Request-ID"]
+        assert first_runtime.audit_events == recorded
+
+        first_runtime.reset()
+        assert first_runtime.audit_events == ()
+        assert second_runtime.audit_events == ((delivered[3],) if retained else ())
+        assert recorded == tuple(delivered[3 - retained : 3])
+        assert len(delivered) == 4
+
+        response = first.get("/records")
+        assert response.status_code == 200
+        assert delivered[4].request_id == response.headers["X-Request-ID"]
+        assert first_runtime.audit_events == ((delivered[4],) if retained else ())
+
+
+@pytest.mark.parametrize("limit", [-1, True, 1.5, maxsize + 1])
+def test_audit_history_limit_requires_nonnegative_integer(limit: object) -> None:
+    with pytest.raises(ValueError, match="audit_history_limit"):
+        SecurityProfile(audit_history_limit=limit)
 
 
 def test_policy_uses_declared_template_for_path_converters() -> None:

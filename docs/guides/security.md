@@ -117,6 +117,19 @@ to script a selected failure and the runtime's audit events to assert
 decisions. Opaque token minting and credential rotation can be driven by the
 local test harness.
 
+### Retain audit events
+
+Set `SecurityProfile(audit_history_limit=1000)` to keep the newest 1,000 audit
+events per app. The default (`None`) keeps the full history until reset. Set the
+limit to `0` for callback-only delivery with `SecurityProfile(audit=handler,
+audit_history_limit=0)`.
+
+Each `audit_events` read returns a tuple snapshot in recording order, oldest
+first. When the history reaches its limit, the next event evicts the oldest
+entry. Reset clears that runtime's retained history. The `audit` callback
+receives every recorded event at any limit. Callbacks run outside the history
+lock, so delivery order can differ from snapshot order during concurrent requests.
+
 ## Configure the adapter profiles
 
 | Adapter | Configuration | What the native routes can exercise |
