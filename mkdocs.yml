@@ -8,6 +8,8 @@ edit_uri: edit/main/docs/
 theme:
   name: material
   language: en
+  logo: assets/semblance-header.svg
+  favicon: assets/semblance-mark.svg
   features:
     - navigation.tabs
     - navigation.sections
