@@ -1,5 +1,6 @@
 """Security profile contracts for core routes."""
 
+import asyncio
 from typing import Annotated
 
 import pytest
@@ -294,6 +295,43 @@ def test_combined_identity_cannot_borrow_client_scopes_or_tenant() -> None:
     assert events[-1].subject == "alice"
     assert events[-1].client == "red-app"
     assert events[-1].reason == "credential_binding_mismatch"
+
+
+def test_secondary_read_keeps_joint_credential_scope_limits() -> None:
+    runtime = SecurityRuntime(
+        SecurityProfile(
+            principals={"alice": Principal("alice")},
+            schemes={
+                "key": CredentialScheme(
+                    "api_key",
+                    name="X-Key",
+                    credentials=(
+                        FixtureCredential("key", "alice", "key", scopes={"a", "b"}),
+                    ),
+                ),
+                "token": CredentialScheme(
+                    "bearer",
+                    credentials=(
+                        FixtureCredential("token", "alice", "token", scopes={"a"}),
+                    ),
+                ),
+            },
+            operations={
+                "POST /query": SecurityPolicy(requirements=(("key", "token"),)),
+                "GET /objects": SecurityPolicy(requirements=(("key",),)),
+            },
+        )
+    )
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-key", b"key"), (b"authorization", b"Bearer token")],
+        }
+    )
+    context = asyncio.run(runtime.authenticate(request, "POST /query"))
+    reader = runtime.read_context(context, "GET /objects")
+    assert reader is not None
+    assert reader.scopes == context.scopes == {"a"}
 
 
 def test_private_fixture_pages_do_not_emit_a_cursor_for_an_invisible_page() -> None:

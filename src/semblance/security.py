@@ -241,6 +241,9 @@ class SecurityContext:
     verified_credentials: Mapping[str, CredentialEvidence] = field(
         default_factory=lambda: MappingProxyType({}), repr=False
     )
+    _verified_scope_limits: Mapping[SecurityRequirement, frozenset[str]] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False
+    )
 
 
 @dataclass(frozen=True)
@@ -697,6 +700,7 @@ class SecurityRuntime:
             raise SecurityError(401, "ambiguous_credentials", self._challenge(policy))
         evidence_cache: dict[str, CredentialEvidence | SecurityError | None] = {}
         compatible_proofs: dict[str, CredentialEvidence] = {}
+        scope_limits: dict[SecurityRequirement, frozenset[str]] = {}
         valid: list[SecurityContext] = []
         conflicts: list[SecurityContext] = []
         anonymous = False
@@ -733,6 +737,7 @@ class SecurityRuntime:
                 (conflicts if mismatch else valid).append(ctx)
                 if not mismatch:
                     compatible_proofs.update(verified)
+                    scope_limits[requirement] = ctx.scopes
         if valid:
             subjects = {
                 (x.principal.subject, x.client.subject if x.client else None)
@@ -744,7 +749,9 @@ class SecurityRuntime:
                 (ctx for ctx in valid if self._operation_granted(ctx, policy)), valid[0]
             )
             return replace(
-                chosen, verified_credentials=MappingProxyType(compatible_proofs)
+                chosen,
+                verified_credentials=MappingProxyType(compatible_proofs),
+                _verified_scope_limits=MappingProxyType(scope_limits),
             )
         if conflicts:
             # Capture verified identities before reporting a failed binding.
@@ -857,7 +864,7 @@ class SecurityRuntime:
     def read_context(
         self, ctx: SecurityContext, operation: str
     ) -> SecurityContext | None:
-        """Apply another read policy using only the caller's verified proofs."""
+        """Apply a read policy within a verified credential combination's grants."""
         policy = self.profile.policy_for(operation)
         if policy is None:
             return replace(ctx, operation=operation, policy=None)
@@ -879,20 +886,13 @@ class SecurityRuntime:
                 continue
             if reader.client is not None and reader.client != ctx.client:
                 continue
-            if ctx.client is not None and ctx.requirement is not None:
-                client_scheme = ctx.requirement.client_scheme
-                if client_scheme is not None:
-                    reader = replace(
-                        reader,
-                        client=ctx.client,
-                        scopes=_scope_intersection(
-                            reader.scopes,
-                            ctx.client.scopes,
-                            proofs[client_scheme].scopes,
-                        ),
+            for verified, limit in ctx._verified_scope_limits.items():
+                if evidence.keys() <= set(verified.schemes):
+                    limited_reader = replace(
+                        reader, client=ctx.client, scopes=reader.scopes & limit
                     )
-            if self._operation_granted(reader, policy):
-                return reader
+                    if self._operation_granted(limited_reader, policy):
+                        return limited_reader
         if (
             not relevant_proof
             and any(not required.schemes for required in alternatives)
