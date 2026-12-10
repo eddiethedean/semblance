@@ -44,7 +44,7 @@ jobs:
           esac
           "$python" -m pip install "${core[0]}$suffix" \
             "$RUNNER_TEMP"/security-wheels/databricks/*.whl \
-            "$RUNNER_TEMP"/security-wheels/foundry/*.whl pytest 'httpx2>=2.13'
+            "$RUNNER_TEMP"/security-wheels/foundry/*.whl 'pytest==9.2.0' 'httpx2>=2.13'
           "$python" -m pip check
           cd "$RUNNER_TEMP"
           printf '[pytest]\naddopts = --import-mode=importlib\n' > security-test.ini

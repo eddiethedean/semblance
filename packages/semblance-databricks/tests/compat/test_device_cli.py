@@ -28,11 +28,17 @@ def _run_cli(
 ) -> str:
     docker = shutil.which("docker")
     assert docker, "Docker is required when SEMBLANCE_DATABRICKS_CLI is configured"
+    image = os.environ.get("SEMBLANCE_DATABRICKS_CLI_IMAGE")
+    platform_args = []
+    if image is None:
+        image = Path(__file__).with_name("device-cli-image.txt").read_text().strip()
+        platform_args = ["--platform", "linux/amd64"]
     result = subprocess.run(
         [
             docker,
             "run",
             "--rm",
+            *platform_args,
             "--network",
             "host",
             "--mount",
@@ -43,7 +49,7 @@ def _run_cli(
             "DATABRICKS_AUTH_STORAGE=plaintext",
             "--env",
             "DATABRICKS_CONFIG_FILE=/root/.databricks/config",
-            os.environ.get("SEMBLANCE_DATABRICKS_CLI_IMAGE", "ubuntu:24.04"),
+            image,
             "/opt/databricks",
             *args,
         ],

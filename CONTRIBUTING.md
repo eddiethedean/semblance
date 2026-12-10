@@ -52,6 +52,12 @@ Before submitting a pull request, ensure the following pass:
   pip-audit
   ```
 
+The Databricks device CLI compatibility job pulls the Ubuntu 24.04 `linux/amd64`
+image pinned in `packages/semblance-databricks/tests/compat/device-cli-image.txt`.
+Update that digest to refresh the image used by CI and the local compatibility
+test. Update the shared pytest pin for all four installed security profiles in
+`.github/workflows/security-profiles.yml`.
+
 ## Building documentation
 
 Documentation is built with MkDocs and hosted on [Read the Docs](https://semblance.readthedocs.io/). To build locally:
