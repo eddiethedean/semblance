@@ -1046,17 +1046,27 @@ class SecurityRuntime:
                     if policy is None:
                         continue
                     alternatives = policy.alternatives()
-                    operation["security"] = [
-                        {
-                            name: sorted(policy.scopes)
-                            if schemas[name].get("type") in {"oauth2", "openIdConnect"}
-                            else []
-                            for name in alternative.schemes
-                        }
-                        for alternative in alternatives
-                        if all(name in schemas for name in alternative.schemes)
-                    ]
-                    operation["x-semblance-security"] = {
+                    requirements: list[dict[str, list[str]]] = []
+                    unrepresentable: list[list[str]] = []
+                    for alternative in alternatives:
+                        if any(name not in schemas for name in alternative.schemes):
+                            unrepresentable.append(list(alternative.schemes))
+                            continue
+                        requirements.append(
+                            {
+                                name: sorted(policy.scopes)
+                                if schemas[name].get("type")
+                                in {"oauth2", "openIdConnect"}
+                                else []
+                                for name in alternative.schemes
+                            }
+                        )
+                    if requirements:
+                        operation["security"] = requirements
+                    else:
+                        # An empty array would clear inherited OpenAPI security.
+                        operation.pop("security", None)
+                    metadata: dict[str, Any] = {
                         "alternatives": [
                             list(requirement.schemes) for requirement in alternatives
                         ],
@@ -1076,6 +1086,24 @@ class SecurityRuntime:
                             for projection in policy.response_projections
                         ],
                     }
+                    operation["x-semblance-security"] = metadata
+                    if not alternatives:
+                        metadata["denyAll"] = True
+                        note = "The Semblance security policy denies all requests to this operation."
+                    elif unrepresentable:
+                        metadata["unrepresentableAlternatives"] = unrepresentable
+                        note = (
+                            "Semblance enforces the credential alternatives in "
+                            "`x-semblance-security`, including alternatives expressed "
+                            "only in that extension."
+                        )
+                    else:
+                        continue
+                    description = operation.get("description") or ""
+                    if not description.endswith(note):
+                        operation["description"] = (
+                            f"{description}\n\n{note}" if description else note
+                        )
             return schema
 
         app.openapi = openapi  # type: ignore[method-assign]

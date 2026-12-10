@@ -76,6 +76,18 @@ Run the two-tenant example with
 `python -m uvicorn examples.security_profiles.app:app`. See the example
 README for request sequences and credentials.
 
+### OpenAPI security
+
+The operation's OpenAPI `security` field lists credential alternatives it can
+describe in full. An empty object (`{}`) represents an anonymous alternative.
+The `x-semblance-security` extension lists every alternative and marks groups
+that require additional scheme metadata in `unrepresentableAlternatives`.
+
+For deny-all policies, Semblance sets `denyAll` in the extension. If OpenAPI
+can express zero alternatives, Semblance omits the operation's `security` field
+and explains the policy in the operation description. Tools that read only
+standard OpenAPI fields apply any top-level `security` to those operations.
+
 ## Sign in and exercise credential failures
 
 Pass `login=OAuthLoginConfig(...)` to `create_oauth_router`, or use the
