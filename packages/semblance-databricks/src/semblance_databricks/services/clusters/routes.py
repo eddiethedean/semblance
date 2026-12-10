@@ -168,7 +168,7 @@ def create_clusters_router() -> APIRouter:
             request,
             "clusters",
             cid,
-            "manage",
+            "use",
             payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
             fields=tuple(body),
         )

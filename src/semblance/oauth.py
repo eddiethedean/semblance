@@ -256,6 +256,7 @@ class OAuthAccess:
     scopes: tuple[str, ...]
     expires_at: float
     user_authenticated: bool
+    credential_id: str
 
 
 @dataclass(frozen=True)
@@ -297,6 +298,7 @@ class _AccessToken:
     grant: _RefreshGrant | None
     scopes: tuple[str, ...]
     user_authenticated: bool
+    credential_id: str = field(default_factory=lambda: secrets.token_hex(16))
 
 
 class _GrantExpiryQueue:
@@ -922,6 +924,7 @@ class OAuthEngine:
                 access.scopes,
                 access.expires_at,
                 access.user_authenticated,
+                access.credential_id,
             )
 
     @staticmethod

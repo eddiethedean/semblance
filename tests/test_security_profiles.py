@@ -2,10 +2,18 @@
 
 from typing import Annotated
 
+import pytest
 from fastapi import Request
 from pydantic import BaseModel
 
-from semblance import FromInput, PageSlice, PageTable, SemblanceAPI
+from semblance import (
+    FromInput,
+    PageSlice,
+    PageTable,
+    PaginatedResponse,
+    SemblanceAPI,
+    factory,
+)
 from semblance.security import (
     CredentialEvidence,
     CredentialScheme,
@@ -44,6 +52,64 @@ class Invoice(BaseModel):
 class PublicInvoice(BaseModel):
     id: str
     amount: int
+
+
+def test_policy_uses_declared_template_for_path_converters() -> None:
+    profile = SecurityProfile(
+        operations={"GET /orders/{id:int}": SecurityPolicy()},
+    )
+    api = SemblanceAPI(security_profile=profile)
+    api.get("/orders/{id:int}", input=Query, output=PublicInvoice)(lambda: None)
+    app = api.as_fastapi()
+    with make_client(app) as client:
+        assert client.get("/orders/12").status_code == 401
+        assert app.openapi()["paths"]["/orders/{id}"]["get"]["security"] == []
+
+
+def test_post_collection_and_offset_pages_count_visible_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = SecurityProfile(
+        principals={"alice": Principal("alice", tenant="blue")},
+        schemes={
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Test-Key",
+                credentials=(FixtureCredential("a", "alice", "fixture-alice"),),
+            )
+        },
+        default=SecurityPolicy(requirements=(("key",),), tenant_field="tenant"),
+    )
+
+    class Row(BaseModel):
+        tenant: str
+
+    class Page(BaseModel):
+        offset: int = 0
+        limit: int = 1
+
+    rows = iter(("red", "blue", "red", "blue", "red", "blue", "blue"))
+    monkeypatch.setattr(
+        factory, "_build_with_computed", lambda *args: Row(tenant=next(rows))
+    )
+    api = SemblanceAPI(security_profile=profile)
+    api.post("/search", input=Query, output=list[Row], list_count=1)(lambda: None)
+    api.get("/page", input=Page, output=PaginatedResponse[Row])(lambda: None)
+    headers = {"X-Test-Key": "fixture-alice"}
+    with make_client(api.as_fastapi()) as client:
+        search = client.post("/search", headers=headers, json={})
+        assert search.status_code == 200
+        assert search.json() == [{"tenant": "blue"}]
+        page = client.get("/page", headers=headers)
+        assert page.json() == {
+            "items": [{"tenant": "blue"}],
+            "total": 1,
+            "limit": 1,
+            "offset": 0,
+        }
+        second = client.get("/page", headers=headers, params={"offset": 1})
+        assert second.json()["items"] == [{"tenant": "blue"}]
+        assert second.json()["total"] == 2
 
 
 def test_security_profiles_filter_project_and_protect_state() -> None:

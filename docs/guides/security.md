@@ -98,6 +98,11 @@ credential, use an OAuth scheme without a custom verifier, register any static
 profile. The adapter supplies the verifier for its configured personal and
 OAuth tokens.
 
+Foundry query callbacks receive an ontology view constrained by the query policy
+and both object read policies. Use compatible credential requirements across
+those operations so the verified query identity can read permitted objects.
+The callback sees only properties allowed by all applicable projections.
+
 For Databricks device fixtures, set
 `OAuthDeviceConfig(authorization_path="/oidc/v1/device/auth", verification_path="/device/verification", confirmation_required=True)`.
 Configure the Databricks client registration and fixture login before starting

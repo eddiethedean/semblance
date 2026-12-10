@@ -24,6 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ValidationError
+from starlette.routing import compile_path
 
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
@@ -689,7 +690,7 @@ class SemblanceAPI:
                 self,
             ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
                 handler = super().get_route_handler()
-                template = self.path_format
+                template = self.path
 
                 async def secured(request: Request) -> Response:
                     request_id = uuid4().hex
@@ -724,7 +725,13 @@ class SemblanceAPI:
 
         app.router.route_class = ProfileRoute
         runtime.openapi_security(
-            app, applies_to=lambda method, path: f"{method} {path}" in operations
+            app,
+            applies_to=lambda method, path: f"{method} {path}" in operations,
+            route_templates={
+                (method, compile_path(spec.path)[1]): spec.path
+                for spec in self._specs
+                for method in spec.methods
+            },
         )
         if runtime.controls is not None:
 
@@ -1089,13 +1096,20 @@ class SemblanceAPI:
         count = self._resolve_list_count(list_count, merged)
         security = self._security(request)
         visibility: Callable[[BaseModel], bool] | None = None
-        if security is not None and request.method == "GET":
+        if security is not None:
             runtime, context = security
+            policy = context.policy
+            if policy is not None and (
+                policy.owner_field
+                or policy.tenant_field
+                or policy.grant_field
+                or policy.resource_check
+            ):
 
-            def visible(item: BaseModel) -> bool:
-                return runtime.visible(context, resource=item)
+                def visible(item: BaseModel) -> bool:
+                    return runtime.visible(context, resource=item)
 
-            visibility = visible
+                visibility = visible
         try:
             return build_response(
                 output_annotation,

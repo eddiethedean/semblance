@@ -118,6 +118,7 @@ def build_list(
     filter_by: str | None = None,
     request: Request | None = None,
     max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS,
+    item_visible: Callable[[BaseModel], bool] | None = None,
 ) -> list[BaseModel]:
     """Build a list of instances of output_model with dependencies from input_instance."""
     _check_generation_budget(count, filter_by, max_generation_attempts)
@@ -125,18 +126,22 @@ def build_list(
         output_model, input_model, input_instance, seed=seed, request=request
     )
 
-    if filter_by:
-        target_val = input_instance.model_dump().get(filter_by)
-        oversample = count * 5
+    if count <= 0:
+        return []
+    if filter_by or item_visible is not None:
+        target_val = input_instance.model_dump().get(filter_by) if filter_by else None
+        oversample = min(count * 5, max_generation_attempts)
         result: list[BaseModel] = []
         for _ in range(oversample):
             item = _build_with_computed(output_model, overrides, seed)
-            item_val = getattr(item, filter_by, None)
-            if item_val == target_val:
-                result.append(item)
-                if len(result) >= count:
-                    break
-        return result[:count]
+            if filter_by and getattr(item, filter_by, None) != target_val:
+                continue
+            if item_visible is not None and not item_visible(item):
+                continue
+            result.append(item)
+            if len(result) >= count:
+                break
+        return result
 
     return [_build_with_computed(output_model, overrides, seed) for _ in range(count)]
 
@@ -204,9 +209,8 @@ def build_response(
             filter_by=filter_by,
             request=request,
             max_generation_attempts=max_generation_attempts,
+            item_visible=item_visible,
         )
-        if item_visible is not None:
-            all_items = [item for item in all_items if item_visible(item)]
         items = all_items[offset : offset + limit]
         total = len(all_items)
         return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
@@ -220,7 +224,7 @@ def build_response(
                 f"Invalid output type {output_annotation!r}. "
                 "Use list[SomeModel] where SomeModel is a Pydantic BaseModel."
             )
-        items = build_list(
+        return build_list(
             model,
             input_model,
             input_instance,
@@ -229,12 +233,7 @@ def build_response(
             filter_by=filter_by,
             request=request,
             max_generation_attempts=max_generation_attempts,
-        )
-
-        return (
-            items
-            if item_visible is None
-            else [item for item in items if item_visible(item)]
+            item_visible=item_visible,
         )
 
     # Single Model

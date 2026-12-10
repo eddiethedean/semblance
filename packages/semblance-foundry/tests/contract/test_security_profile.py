@@ -72,7 +72,12 @@ def test_filters_objects_before_pagination_and_denies_query_before_callback() ->
 
     def execute(parameters, state):
         invocations.append(parameters)
-        return {"value": len(state.list_objects("acme", "Employee"))}
+        return {
+            "value": [
+                employee.properties
+                for employee in state.list_objects("acme", "Employee")
+            ]
+        }
 
     mock.register_query("employeesByOffice", execute)
     with TestClient(mock.as_fastapi()) as client:
@@ -96,7 +101,7 @@ def test_filters_objects_before_pagination_and_denies_query_before_callback() ->
         assert "X-Request-ID" in denied.headers
         assert invocations == []
         assert client.post(_QUERY, headers=hq, json={"parameters": {}}).json() == {
-            "value": 4
+            "value": [{"employeeId": "1"}, {"employeeId": "2"}]
         }
         assert invocations == [{}]
 
