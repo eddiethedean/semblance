@@ -149,6 +149,9 @@ by item. [Foundry query callbacks](foundry.md#query-callbacks)
 Build `Controls` with `RequestLimits`, `Quota`, `Cors`, and
 `TrustedProxy` as needed. Use a before-authentication operation quota keyed by
 IP for login throttling and an identity quota for protected operations.
+The simulator treats IPv4-mapped IPv6 addresses as IPv4 for IP filters, trusted
+proxies, and IP quotas. A CIDR wholly within `::ffff:0:0/96` matches its
+equivalent IPv4 range. Other IPv6 CIDRs apply to native IPv6 peers.
 `SessionStore` provides cookie lifetime and CSRF verification with
 `session_credential`. Use a local issuer and fixture identities when simulating
 browser sessions.

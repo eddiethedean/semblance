@@ -13,7 +13,14 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from hmac import compare_digest
-from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
+from ipaddress import (
+    IPv4Address,
+    IPv4Network,
+    IPv6Address,
+    IPv6Network,
+    ip_address,
+    ip_network,
+)
 from threading import Lock
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
@@ -155,9 +162,15 @@ class TrustedProxy:
         return forwarded[0]
 
 
+def _canonical_address(address: _Address) -> _Address:
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
 def _address(value: str) -> _Address | None:
     try:
-        return ip_address(value)
+        return _canonical_address(ip_address(value))
     except ValueError:
         return None
 
@@ -166,8 +179,18 @@ def _peer(request: Request) -> _Address | None:
     return _address(request.client.host) if request.client else None
 
 
+def _canonical_network(value: str) -> IPv4Network | IPv6Network:
+    network = ip_network(value)
+    # Only prefixes contained in the mapped range are equivalent to IPv4.
+    if isinstance(network, IPv6Network) and network.prefixlen >= 96:
+        if (mapped := network.network_address.ipv4_mapped) is not None:
+            return IPv4Network((mapped, network.prefixlen - 96))
+    return network
+
+
 def _in_networks(address: _Address, networks: Iterable[str]) -> bool:
-    return any(address in ip_network(network) for network in networks)
+    address = _canonical_address(address)
+    return any(address in _canonical_network(network) for network in networks)
 
 
 def certificate_fingerprint(
