@@ -6,9 +6,11 @@ import base64
 import binascii
 import hashlib
 import hmac
+from collections import deque
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from inspect import isawaitable
+from sys import maxsize
 from threading import RLock
 from time import monotonic
 from types import MappingProxyType
@@ -304,7 +306,11 @@ PostAuthHook = Callable[[Request, SecurityContext], Awaitable[None] | None]
 
 @dataclass(frozen=True)
 class SecurityProfile:
-    """Reusable settings. Each app owns a separate SecurityRuntime."""
+    """Reusable settings. Each app owns a separate SecurityRuntime.
+
+    Set audit_history_limit to retain the newest events in each runtime, or
+    pass zero to disable retention. The default retains the full history.
+    """
 
     principals: Mapping[str, Principal] = field(default_factory=dict)
     schemes: Mapping[str, CredentialScheme] = field(default_factory=dict)
@@ -316,8 +322,14 @@ class SecurityProfile:
     audit: Callable[[AuditEvent], None] | None = field(default=None, repr=False)
     before_auth: PreAuthHook | None = field(default=None, repr=False)
     after_auth: PostAuthHook | None = field(default=None, repr=False)
+    audit_history_limit: int | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        limit = self.audit_history_limit
+        if limit is not None and (type(limit) is not int or not 0 <= limit <= maxsize):
+            raise ValueError(
+                "audit_history_limit must be an integer between 0 and sys.maxsize, or None"
+            )
         principals = dict(self.principals)
         for name, principal in principals.items():
             if name != principal.subject or principal.kind == "anonymous":
@@ -493,7 +505,7 @@ class SecurityRuntime:
             else None
         )
         self._lock = RLock()
-        self._events: list[AuditEvent] = []
+        self._events: deque[AuditEvent] = deque(maxlen=profile.audit_history_limit)
         self._scenario_indices: dict[str, int] = {}
         self._credentials: dict[str, tuple[FixtureCredential, ...]] = {
             name: scheme.credentials for name, scheme in profile.schemes.items()
