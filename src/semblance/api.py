@@ -46,12 +46,25 @@ from semblance.resolver import get_output_model_for_type
 from semblance.security import (
     SecurityContext,
     SecurityError,
+    SecurityPolicy,
     SecurityProfile,
     SecurityRuntime,
 )
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
 from semblance.validation import validate_specs
+
+
+def _has_row_policy(policy: SecurityPolicy | None) -> bool:
+    return policy is not None and any(
+        field is not None
+        for field in (
+            policy.owner_field,
+            policy.tenant_field,
+            policy.grant_field,
+            policy.resource_check,
+        )
+    )
 
 
 def _parse_path_params(path: str) -> list[str]:
@@ -794,6 +807,29 @@ class SemblanceAPI:
         security = self._security(request)
         if security is not None:
             runtime, context = security
+            if (
+                spec.page_table is None
+                and isinstance(value, PageSlice)
+                and _has_row_policy(context.policy)
+            ):
+                items = [
+                    item
+                    for item in value.items
+                    if runtime.visible(context, resource=item)
+                ]
+                if not items or len(items) != len(value.items):
+                    # The generated token has no declared next page to check.
+                    filtered = value.model_copy(
+                        update={"items": items, "next_page_token": None}
+                    )
+                    try:
+                        value = type(value).model_validate(
+                            filtered.model_dump(by_alias=True, round_trip=True)
+                        )
+                    except ValidationError:
+                        runtime.reject(context, 500, "invalid_filtered_page")
+                    if value.items != items or value.next_page_token is not None:
+                        runtime.reject(context, 500, "invalid_filtered_page")
             if context.policy is not None and context.policy.response_projections:
                 try:
                     validate_response(annotation, value)
@@ -1031,15 +1067,7 @@ class SemblanceAPI:
             raise TypeError("page_table requires list[Model] or PageSlice[Model]")
 
         security = self._security(request)
-        policy = security[1].policy if security is not None else None
-        filtered = policy is not None and any(
-            (
-                policy.owner_field,
-                policy.tenant_field,
-                policy.grant_field,
-                policy.resource_check,
-            )
-        )
+        filtered = security is not None and _has_row_policy(security[1].policy)
 
         def items_for(token: str | None) -> list[BaseModel]:
             items = [
@@ -1098,13 +1126,7 @@ class SemblanceAPI:
         visibility: Callable[[BaseModel], bool] | None = None
         if security is not None:
             runtime, context = security
-            policy = context.policy
-            if policy is not None and (
-                policy.owner_field
-                or policy.tenant_field
-                or policy.grant_field
-                or policy.resource_check
-            ):
+            if _has_row_policy(context.policy):
 
                 def visible(item: BaseModel) -> bool:
                     return runtime.visible(context, resource=item)
