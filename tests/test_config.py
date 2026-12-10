@@ -36,6 +36,7 @@ def test_max_generation_attempts_loads_and_can_be_overridden(tmp_path):
 
     assert load_config(config_path).max_generation_attempts == 23
     assert SemblanceAPI(config_path=str(config_path))._max_generation_attempts == 23
+    assert SemblanceAPI.from_config(str(config_path))._max_generation_attempts == 23
     assert (
         SemblanceAPI.from_config(
             str(config_path), max_generation_attempts=17
@@ -169,7 +170,7 @@ def test_semblance_api_from_config_keyword_overrides(tmp_path):
     assert [x["created_at"] for x in r1.json()] == [x["created_at"] for x in r2.json()]
 
 
-def test_from_config_supports_subclass_with_legacy_constructor():
+def test_from_config_supports_subclasses_with_legacy_constructor(tmp_path):
     class LegacyAPI(SemblanceAPI):
         def __init__(
             self,
@@ -191,7 +192,15 @@ def test_from_config_supports_subclass_with_legacy_constructor():
                 list_count=list_count,
             )
 
-    api = LegacyAPI.from_config()
+    class ForwardingAPI(LegacyAPI):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
 
-    assert isinstance(api, LegacyAPI)
-    assert api._max_generation_attempts == SemblanceAPI()._max_generation_attempts
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text("[tool.semblance]\nseed = 42\n", encoding="utf-8")
+
+    for api_type in (LegacyAPI, ForwardingAPI):
+        api = api_type.from_config(str(config_path))
+        assert type(api) is api_type
+        assert api._seed == 42
+        assert api._max_generation_attempts == SemblanceAPI()._max_generation_attempts

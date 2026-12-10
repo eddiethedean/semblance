@@ -5,7 +5,14 @@ from typing import Annotated
 import pytest
 from pydantic import BaseModel
 
-from semblance import FromInput, PageParams, PaginatedResponse, SemblanceAPI
+from semblance import (
+    ErrorCase,
+    FromInput,
+    PageParams,
+    PaginatedResponse,
+    ScenarioStep,
+    SemblanceAPI,
+)
 from semblance.factory import ListGenerationLimitError, build_list, build_response
 from semblance.testing import test_client as make_client
 from tests.example_models import User
@@ -224,3 +231,39 @@ def test_openapi_documents_generation_budget_422_response_shapes():
 
     assert response["description"] == "List generation limit exceeded"
     assert {variant["type"] for variant in detail_variants} == {"array", "string"}
+
+
+@pytest.mark.parametrize(
+    ("options", "description"),
+    [
+        (
+            {"errors": [ErrorCase(lambda query: True, 422, {"code": "mock_error"})]},
+            "Mapped error",
+        ),
+        (
+            {"scenario": [ScenarioStep(422, {"code": "mock_error"})]},
+            "Scenario step",
+        ),
+    ],
+)
+def test_openapi_preserves_configured_422_on_generated_list(options, description):
+    api = SemblanceAPI()
+    api.get("/users", input=UserListQuery, output=list[User], **options)(lambda: None)
+    app = api.as_fastapi()
+
+    response = make_client(app).get("/users")
+    assert response.status_code == 422
+    assert response.json() == {"detail": {"code": "mock_error"}}
+
+    schema = app.openapi()
+    response_doc = schema["paths"]["/users"]["get"]["responses"]["422"]
+    response_schema = response_doc["content"]["application/json"]["schema"]
+    component_name = response_schema["$ref"].rsplit("/", 1)[-1]
+    component = schema["components"]["schemas"][component_name]
+
+    assert (
+        response_doc["description"]
+        == f"{description} or list generation limit exceeded"
+    )
+    assert "detail" in component["required"]
+    assert component["properties"]["detail"] == {"title": "Detail"}

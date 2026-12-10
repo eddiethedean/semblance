@@ -9,7 +9,6 @@ generates responses from schemas and link metadata.
 
 import asyncio
 import hmac
-import inspect
 import random
 import re
 from collections.abc import Callable, Sequence
@@ -75,6 +74,12 @@ class _UnprocessableEntityResponse(BaseModel):
     """List generation and request-validation error response shapes."""
 
     detail: str | list[dict[str, Any]]
+
+
+class _ConfiguredUnprocessableEntityResponse(BaseModel):
+    """A 422 whose detail can also come from a configured error or scenario."""
+
+    detail: Any
 
 
 class EndpointSpec:
@@ -224,17 +229,10 @@ class SemblanceAPI:
     ) -> Self:
         """Build a SemblanceAPI with defaults from config. Keyword args override config."""
         cfg = load_config(config_path)
-        max_generation_attempts_was_overridden = "max_generation_attempts" in kwargs
-        max_generation_attempts = kwargs.pop(
-            "max_generation_attempts", cfg.max_generation_attempts
-        )
-        parameters = inspect.signature(cls).parameters.values()
-        accepts_max_generation_attempts = any(
-            parameter.name == "max_generation_attempts"
-            or parameter.kind is inspect.Parameter.VAR_KEYWORD
-            for parameter in parameters
-        )
-        constructor_kwargs: dict[str, Any] = dict(
+        # Constructors that forward **kwargs may still use the older signature.
+        if cfg.max_generation_attempts != DEFAULT_MAX_GENERATION_ATTEMPTS:
+            kwargs.setdefault("max_generation_attempts", cfg.max_generation_attempts)
+        return cls(
             seed=kwargs.pop("seed", cfg.seed),
             stateful=kwargs.pop("stateful", cfg.stateful),
             validate_responses=kwargs.pop("validate_responses", cfg.validate_responses),
@@ -245,14 +243,8 @@ class SemblanceAPI:
                 "verbose_errors", getattr(cfg, "verbose_errors", False)
             ),
             list_count=kwargs.pop("list_count", cfg.list_count),
+            **kwargs,
         )
-        if (
-            accepts_max_generation_attempts
-            or max_generation_attempts_was_overridden
-            or max_generation_attempts != DEFAULT_MAX_GENERATION_ATTEMPTS
-        ):
-            constructor_kwargs["max_generation_attempts"] = max_generation_attempts
-        return cls(**constructor_kwargs, **kwargs)
 
     def get_endpoint_specs(self) -> list[EndpointSpec]:
         """Return a copy of the registered endpoint specs (for plugins/tooling)."""
@@ -907,9 +899,21 @@ class SemblanceAPI:
                 )
             )
         ):
+            description = "List generation limit exceeded"
+            if 422 in responses:
+                description = (
+                    f"{responses[422]['description']} or list generation limit exceeded"
+                )
+            has_configured_detail = any(
+                case.status == 422 for case in spec.errors or ()
+            ) or any(step.status == 422 for step in spec.scenario or ())
             responses[422] = {
-                "description": "List generation limit exceeded",
-                "model": _UnprocessableEntityResponse,
+                "description": description,
+                "model": (
+                    _ConfiguredUnprocessableEntityResponse
+                    if has_configured_detail
+                    else _UnprocessableEntityResponse
+                ),
             }
         return responses
 
