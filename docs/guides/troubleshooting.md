@@ -29,13 +29,17 @@ See [Stateful Mode](stateful-mode.md).
 
 ## 422 validation errors
 
-**Symptom:** The API returns 422 with a validation error body.
+A 422 from request validation has an array of issues in `detail`. Check the
+query, body, or path parameters against the input model in `/openapi.json`.
+See [Input and output binding](input-output-binding.md).
 
-**Cause:** Query parameters, request body, or path parameters don’t match the endpoint’s **input model** (types, required fields, or field names).
+A generation budget error has a message in `detail` that names the limit.
+Reduce the requested list size or offset, or adjust the
+[generation budget](pagination.md#generation-budget).
 
-**Fix:** Check the input model for that route and send the expected shape. Use the OpenAPI schema (`/openapi.json` or `semblance export openapi app:api`) to see the exact contract. Constrain fields with Pydantic `Field` / `Literal` (see the cookbook). Mapped `ErrorCase` statuses are not 422.
-
-See [Input and Output Binding](input-output-binding.md).
+`ErrorCase` and `ScenarioStep` can also intentionally return 422 with a custom
+`detail` value. Check the route's [simulation options](simulation-options.md)
+if neither message matches.
 
 ## 429 in tests
 

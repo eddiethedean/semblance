@@ -17,7 +17,7 @@ pip install "semblance-databricks[test]"
 The `[test]` extra installs the in-process HTTP client used in the quick start.
 For CLI-only use, `pip install semblance-databricks` is enough.
 
-From a clone of this repository:
+To use the latest source on `main`, install core and the adapter from a clone of this repository:
 
 ```bash
 pip install -e ".[dev]"
@@ -59,6 +59,15 @@ semblance-databricks serve --fixture databricks.yaml --port 8766
 ```
 
 Environment variables for local clients (not Databricks credentials): `SEMBLANCE_DATABRICKS_HOST`, `SEMBLANCE_DATABRICKS_TOKEN`.
+
+## JSON request bodies
+
+Routes that parse JSON require `Content-Type: application/json`. Use
+`json=...` with the test client to set the header automatically. The default
+body limit is 8 MiB and can be changed with
+`DatabricksMockConfig(max_json_body_bytes=...)`. Oversized bodies return HTTP 413
+and unsupported or missing content types on these routes return HTTP 415.
+Bodyless warehouse deletion can omit the header. See the [Databricks guide](https://semblance.readthedocs.io/en/latest/guides/databricks/#json-request-bodies).
 
 ## Auth modes
 
