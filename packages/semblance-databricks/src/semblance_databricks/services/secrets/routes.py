@@ -38,7 +38,7 @@ def create_secrets_router() -> APIRouter:
     @router.post("/api/2.0/secrets/put")
     async def put_secret(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         scope = str(body.get("scope", ""))
         key = str(body.get("key", ""))
         if not scope or not key:

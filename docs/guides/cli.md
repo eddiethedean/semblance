@@ -112,6 +112,7 @@ Use YAML defaults in **`semblance.yaml`**:
 ```yaml
 seed: 42
 list_count: 2
+max_generation_attempts: 1000
 stateful: false
 validate_links: true
 validate_responses: true
@@ -146,6 +147,7 @@ The TOML equivalent is:
 [tool.semblance]
 seed = 42
 list_count = 2
+max_generation_attempts = 1000
 stateful = false
 validate_links = true
 validate_responses = true

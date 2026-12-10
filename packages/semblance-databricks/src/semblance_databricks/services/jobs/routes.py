@@ -68,7 +68,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
     async def create_job(request: Request) -> dict[str, Any]:
         require_fail_stage(request, "before_validate")
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         require_fail_stage(request, "before_write")
         jid = mock.state.allocate_numeric_id(mock.state.jobs, 1000)
         if isinstance(body.get("settings"), dict):
@@ -90,7 +90,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
     @router.post(f"{prefix}/jobs/reset", name=f"reset_job{slug}")
     async def reset_job(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         jid = str(body.get("job_id", ""))
         rec = mock.state.jobs.get(jid)
         if rec is None:
@@ -107,7 +107,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
     @router.post(f"{prefix}/jobs/delete", name=f"delete_job{slug}")
     async def delete_job(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         jid = str(body.get("job_id", ""))
         if jid not in mock.state.jobs:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Job not found")
@@ -119,7 +119,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
     @router.post(f"{prefix}/jobs/runs/submit", name=f"submit_run{slug}")
     async def submit_run(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         rid = mock.state.allocate_numeric_id(mock.state.runs, 2000)
         job_id = str(body["job_id"]) if body.get("job_id") is not None else None
         if job_id is not None and job_id not in mock.state.jobs:
@@ -138,7 +138,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
     @router.post(f"{prefix}/jobs/runs/cancel", name=f"cancel_run{slug}")
     async def cancel_run(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         rid = str(body.get("run_id", ""))
         rec = mock.state.runs.get(rid)
         if rec is None:

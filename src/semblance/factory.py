@@ -12,8 +12,26 @@ from polyfactory.factories.pydantic_factory import ModelFactory
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from semblance.pagination import PaginatedResponse
+from semblance.pagination import DEFAULT_MAX_GENERATION_ATTEMPTS, PaginatedResponse
 from semblance.resolver import get_output_model_for_type, resolve_overrides
+
+
+class ListGenerationLimitError(ValueError):
+    """Raised when a generated list would exceed its configured work budget."""
+
+
+def _check_generation_budget(
+    count: int, filter_by: str | None, max_generation_attempts: int
+) -> None:
+    if type(max_generation_attempts) is not int or max_generation_attempts <= 0:
+        raise ValueError("max_generation_attempts must be a positive integer")
+    attempts = max(0, count) * (5 if filter_by else 1)
+    if attempts > max_generation_attempts:
+        raise ListGenerationLimitError(
+            f"Requested list requires up to {attempts:,} generation attempts; "
+            f"the configured maximum is {max_generation_attempts:,}. Reduce the "
+            "requested list size or increase max_generation_attempts."
+        )
 
 
 def _split_computed(
@@ -98,8 +116,10 @@ def build_list(
     seed: int | None = None,
     filter_by: str | None = None,
     request: Request | None = None,
+    max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS,
 ) -> list[BaseModel]:
     """Build a list of instances of output_model with dependencies from input_instance."""
+    _check_generation_budget(count, filter_by, max_generation_attempts)
     overrides = resolve_overrides(
         output_model, input_model, input_instance, seed=seed, request=request
     )
@@ -150,6 +170,7 @@ def build_response(
     seed: int | None = None,
     filter_by: str | None = None,
     request: Request | None = None,
+    max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS,
 ) -> BaseModel | list[BaseModel]:
     """
     Build the response according to output_annotation.
@@ -180,6 +201,7 @@ def build_response(
             seed=seed,
             filter_by=filter_by,
             request=request,
+            max_generation_attempts=max_generation_attempts,
         )
         items = all_items[offset : offset + limit]
         total = len(all_items)
@@ -202,6 +224,7 @@ def build_response(
             seed=seed,
             filter_by=filter_by,
             request=request,
+            max_generation_attempts=max_generation_attempts,
         )
 
     # Single Model

@@ -85,7 +85,7 @@ def create_clusters_router() -> APIRouter:
     async def create(request: Request) -> dict[str, Any]:
         require_fail_stage(request, "before_validate")
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         require_fail_stage(request, "before_write")
         rec = mock.state.add_cluster(
             str(body.get("cluster_name", "cluster")),
@@ -105,7 +105,7 @@ def create_clusters_router() -> APIRouter:
     @router.post("/api/2.0/clusters/edit")
     async def edit(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         cid = str(body.get("cluster_id", ""))
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
@@ -121,7 +121,7 @@ def create_clusters_router() -> APIRouter:
     @router.post("/api/2.0/clusters/delete")
     async def delete(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         cid = str(body.get("cluster_id", ""))
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
@@ -134,7 +134,7 @@ def create_clusters_router() -> APIRouter:
     @router.post("/api/2.0/clusters/restart")
     async def restart(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         cid = str(body.get("cluster_id", ""))
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
@@ -155,7 +155,7 @@ def create_clusters_router() -> APIRouter:
     @router.post("/api/2.0/clusters/events")
     async def events(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         cid = str(body.get("cluster_id", ""))
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
@@ -165,7 +165,7 @@ def create_clusters_router() -> APIRouter:
     @router.post("/api/2.0/libraries/install")
     async def install(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         cid = str(body.get("cluster_id", ""))
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
@@ -176,7 +176,7 @@ def create_clusters_router() -> APIRouter:
     @router.post("/api/2.0/libraries/uninstall")
     async def uninstall(request: Request) -> dict[str, Any]:
         mock = mock_from(request)
-        body = await json_object(request)
+        body = await json_object(request, mock.config.max_json_body_bytes)
         cid = str(body.get("cluster_id", ""))
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:

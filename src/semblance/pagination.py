@@ -14,6 +14,8 @@ from pydantic import BaseModel
 
 T = TypeVar("T")
 
+DEFAULT_MAX_GENERATION_ATTEMPTS = 1_000
+
 
 class PageParams(BaseModel):
     """Mixin for pagination query/body params: limit and offset."""

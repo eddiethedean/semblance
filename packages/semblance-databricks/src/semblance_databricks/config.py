@@ -76,6 +76,7 @@ class DatabricksMockConfig:
     dbfs_temp_dir: str | None = None
     dbfs_max_files: int = 100
     dbfs_max_bytes: int = 1_048_576
+    max_json_body_bytes: int = 8 * 1024 * 1024
 
     def __post_init__(self) -> None:
         if self.error_codes is None:
@@ -86,6 +87,8 @@ class DatabricksMockConfig:
             )
         if self.clock not in ("virtual", "real"):
             raise ValueError("clock must be 'virtual' or 'real'")
+        if type(self.max_json_body_bytes) is not int or self.max_json_body_bytes <= 0:
+            raise ValueError("max_json_body_bytes must be a positive integer")
         if (
             type(self.oauth_access_token_ttl) is not int
             or self.oauth_access_token_ttl <= 0

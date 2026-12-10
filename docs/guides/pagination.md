@@ -53,6 +53,7 @@ curl "http://127.0.0.1:8000/users?name=alice&limit=3&offset=0"
 
 - `total` is the simulated collection size for the request (items generated before applying `offset`/`limit`).
 - In stateless mode, each request generates fresh data. Use `SemblanceAPI(stateful=True)` if you need persistent collections.
+- Generated lists are limited to 1000 model-generation attempts by default. Requests that exceed the limit return 422 before building any list items. `filter_by` may use up to five attempts per requested item. Set `SemblanceAPI(max_generation_attempts=...)` or the `max_generation_attempts` configuration value to adjust the limit.
 
 ## PageTable and PageSlice
 
