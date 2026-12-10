@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from functools import cache
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -51,6 +52,7 @@ from semblance_foundry.state import (
 
 _OBJECT_PATH = "/api/v2/ontologies/{ontology}/objects/{objectType}"
 _LINK_PATH = f"{_OBJECT_PATH}/{{primaryKey}}/links/{{linkType}}"
+_RecordT = TypeVar("_RecordT")
 
 
 def _mock(request: Request) -> Any:
@@ -86,18 +88,45 @@ def _project_visible(request: Request, ontology: OntologyRecord) -> bool:
     )
 
 
-def _require_ontology(request: Request, ontology: str) -> OntologyRecord:
-    rec = _state(request).resolve_ontology(ontology)
-    if rec is None:
-        raise FoundryError(
-            status_code=404,
-            error_code="NOT_FOUND",
-            error_name="OntologyNotFound",
-            parameters={"ontology": ontology},
-        )
-    if not _project_visible(request, rec):
-        reject_resource(request, 404, "project_visibility")
-    return rec
+def _require_lookup(
+    request: Request,
+    record: _RecordT | None,
+    error_name: str,
+    parameters: dict[str, Any],
+    *,
+    authorize: Callable[[Request, _RecordT], None] = authorize_resource,
+) -> _RecordT:
+    if record is not None:
+        try:
+            authorize(request, record)
+        except SecurityError as exc:
+            # The security runtime has already recorded the reason for denial.
+            if exc.status_code != 404 or exc.reason not in {
+                "project_visibility",
+                "resource_denied",
+            }:
+                raise
+        else:
+            return record
+    raise FoundryError(404, "NOT_FOUND", error_name, parameters)
+
+
+def _require_ontology(
+    request: Request, ontology: str, *, check_resource: bool = False
+) -> OntologyRecord:
+    def authorize(request: Request, record: OntologyRecord) -> None:
+        if not _project_visible(request, record):
+            reject_resource(request, 404, "project_visibility")
+        if check_resource:
+            authorize_resource(request, record)
+
+    return _require_lookup(
+        request,
+        _state(request).resolve_ontology(ontology),
+        "OntologyNotFound",
+        {"ontology": ontology},
+        authorize=authorize,
+    )
 
 
 def _ontology_v2(rec: OntologyRecord) -> OntologyV2:
@@ -138,6 +167,22 @@ def _object_resource(rec: ObjectRecord) -> dict[str, Any]:
         "primary_key": rec.primary_key,
         "resource_kind": "object",
     }
+
+
+def _require_object(
+    request: Request,
+    state: FoundryState,
+    ontology: str,
+    object_type: str,
+    primary_key: str,
+) -> ObjectRecord:
+    return _require_lookup(
+        request,
+        state.get_object(ontology, object_type, primary_key),
+        "ObjectNotFound",
+        {"objectType": object_type, "primaryKey": primary_key},
+        authorize=lambda req, record: authorize_resource(req, _object_resource(record)),
+    )
 
 
 def _intersect_properties(value: Any, allowed: Any) -> Any:
@@ -336,8 +381,7 @@ def create_ontology_router() -> APIRouter:
         response_model=OntologyV2,
     )
     def get_ontology(request: Request, ontology: str) -> OntologyV2:
-        rec = _require_ontology(request, ontology)
-        authorize_resource(request, rec)
+        rec = _require_ontology(request, ontology, check_resource=True)
         return _ontology_v2(rec)
 
     @router.get(
@@ -383,15 +427,12 @@ def create_ontology_router() -> APIRouter:
     ) -> ObjectTypeV2:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        rec = state.get_object_type(ont.api_name, objectType)
-        if rec is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ObjectTypeNotFound",
-                parameters={"ontology": ontology, "objectType": objectType},
-            )
-        authorize_resource(request, rec)
+        rec = _require_lookup(
+            request,
+            state.get_object_type(ont.api_name, objectType),
+            "ObjectTypeNotFound",
+            {"ontology": ontology, "objectType": objectType},
+        )
         return _object_type_v2(rec)
 
     @router.get(
@@ -512,18 +553,7 @@ def create_ontology_router() -> APIRouter:
     ) -> ListObjectsResponse:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        source = state.get_object(ont.api_name, objectType, primaryKey)
-        if source is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ObjectNotFound",
-                parameters={
-                    "objectType": objectType,
-                    "primaryKey": primaryKey,
-                },
-            )
-        authorize_resource(request, _object_resource(source))
+        _require_object(request, state, ont.api_name, objectType, primaryKey)
         lt = state.get_link_type(ont.api_name, linkType)
         if lt is None:
             raise FoundryError(
@@ -586,18 +616,7 @@ def create_ontology_router() -> APIRouter:
                 error_name="ObjectTypeNotFound",
                 parameters={"ontology": ontology, "objectType": objectType},
             )
-        rec = state.get_object(ont.api_name, objectType, primaryKey)
-        if rec is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ObjectNotFound",
-                parameters={
-                    "objectType": objectType,
-                    "primaryKey": primaryKey,
-                },
-            )
-        authorize_resource(request, _object_resource(rec))
+        rec = _require_object(request, state, ont.api_name, objectType, primaryKey)
         return _object_payload(request, rec, ot, select)
 
     @router.get(
@@ -643,15 +662,12 @@ def create_ontology_router() -> APIRouter:
     ) -> ActionTypeV2:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        rec = state.get_action_type(ont.api_name, actionType)
-        if rec is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ActionTypeNotFound",
-                parameters={"actionType": actionType},
-            )
-        authorize_resource(request, rec)
+        rec = _require_lookup(
+            request,
+            state.get_action_type(ont.api_name, actionType),
+            "ActionTypeNotFound",
+            {"actionType": actionType},
+        )
         return _action_v2(rec)
 
     @router.get(
@@ -697,15 +713,12 @@ def create_ontology_router() -> APIRouter:
     ) -> QueryTypeV2:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        rec = state.get_query_type(ont.api_name, queryApiName)
-        if rec is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="QueryTypeNotFound",
-                parameters={"queryApiName": queryApiName},
-            )
-        authorize_resource(request, rec)
+        rec = _require_lookup(
+            request,
+            state.get_query_type(ont.api_name, queryApiName),
+            "QueryTypeNotFound",
+            {"queryApiName": queryApiName},
+        )
         return _query_v2(rec)
 
     @router.post(
@@ -720,15 +733,12 @@ def create_ontology_router() -> APIRouter:
     ) -> Any:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        rec = state.get_query_type(ont.api_name, queryApiName)
-        if rec is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="QueryTypeNotFound",
-                parameters={"queryApiName": queryApiName},
-            )
-        authorize_resource(request, rec)
+        rec = _require_lookup(
+            request,
+            state.get_query_type(ont.api_name, queryApiName),
+            "QueryTypeNotFound",
+            {"queryApiName": queryApiName},
+        )
         project = _project(request, ont)
         context = security_context(request)
         if (
