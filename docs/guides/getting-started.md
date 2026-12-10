@@ -12,6 +12,8 @@ pip install semblance
 
 The package provides the `semblance` command and installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
 
+These docs follow `main`, which can be ahead of PyPI. To try the latest source, run `python -m pip install -e .` from a clone of the repository.
+
 ## Describe the request and response
 
 Save this as **`app.py`**:

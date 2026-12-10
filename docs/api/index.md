@@ -28,9 +28,12 @@ api = SemblanceAPI(
 | `verbose_errors` | `False` | Include collection and ID details in stateful 404 responses |
 | `config_path` | `None` | Load defaults from a configuration file |
 | `list_count` | `None` | Default list size; falls back to configuration or 5 |
-| `max_generation_attempts` | `1000` | Maximum model-generation attempts for a list response; requests over the limit return 422 |
+| `max_generation_attempts` | `None` | Positive budget for a generated list response. Uses the configured value or defaults to 1,000. Over-budget requests return HTTP 422. |
 
 `SemblanceAPI.from_config(config_path=None, **kwargs)` discovers or loads configuration and applies explicit keyword overrides. See [CLI and configuration](../guides/cli.md#configuration).
+
+See the [generation budget](../guides/pagination.md#generation-budget) for how
+list size, offsets, and filtering count toward the limit.
 
 ### Register a route
 
