@@ -8,9 +8,10 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import pytest
+from fastapi import BackgroundTasks
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from pydantic import BaseModel, Field
 
 from semblance.oauth_http import OAuthLoginConfig, OAuthTestUser
@@ -41,9 +42,19 @@ class PublicEmployee(BaseModel):
     employee_id: str = Field(alias="employeeId")
 
 
-@pytest.mark.parametrize("result_type", ["dict", "pydantic", "dataclass", "response"])
+@pytest.mark.parametrize(
+    ("result_type", "cache_control"),
+    [
+        ("dict", None),
+        ("pydantic", None),
+        ("dataclass", None),
+        ("response", None),
+        ("response", "private, max-age=30"),
+    ],
+)
 def test_query_projection_shapes_the_result_instead_of_its_input(
     result_type: str,
+    cache_control: str | None,
 ) -> None:
     class Report(BaseModel):
         count: int
@@ -67,6 +78,7 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
         },
     )
     mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    background_calls: list[str] = []
 
     def report(parameters, state):
         employees = state.list_objects("acme", "Employee")
@@ -80,11 +92,20 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
         if result_type == "dataclass":
             return CallbackRecord(**result)
         if result_type == "response":
-            return JSONResponse(
+            headers = {"x-fixture": "callback"}
+            if cache_control is not None:
+                headers["cache-control"] = cache_control
+            background = BackgroundTasks()
+            background.add_task(background_calls.append, "completed")
+            response = JSONResponse(
                 {**result, "internal": "fixture"},
                 status_code=201,
-                headers={"x-fixture": "callback"},
+                headers=headers,
+                background=background,
             )
+            response.set_cookie("first", "one")
+            response.set_cookie("second", "two")
+            return response
         return result
 
     mock.register_query("employeesByOffice", report)
@@ -92,9 +113,23 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
         response = client.post(_QUERY, json={"parameters": {}})
         assert response.status_code == (201 if result_type == "response" else 200)
         assert response.json() == {"count": 4, "data": ["1", "2", "3", "4"]}
-        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["cache-control"] == (
+            cache_control or "private, no-store"
+        )
         if result_type == "response":
-            assert response.headers["x-fixture"] == "callback"
+            assert [
+                (name, value)
+                for name, value in response.headers.raw
+                if name in {b"x-fixture", b"set-cookie"}
+            ] == [
+                (b"x-fixture", b"callback"),
+                (b"set-cookie", b"first=one; Path=/; SameSite=lax"),
+                (b"set-cookie", b"second=two; Path=/; SameSite=lax"),
+            ]
+            assert response.headers.get_list("content-length") == [
+                str(len(response.content))
+            ]
+            assert background_calls == ["completed"]
 
 
 @pytest.mark.parametrize(
