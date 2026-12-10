@@ -9,7 +9,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import ceil
 from threading import Lock
 from time import monotonic
@@ -767,28 +767,15 @@ class OAuthEngine:
                 )
             del self._codes[code]
 
-            tokens = self._issue_delegated(
+            return self._issue_delegated(
                 client.client_id,
                 pending.subject,
                 request.scopes,
                 now,
                 request.allow_refresh,
                 user_authenticated=pending.user_authenticated,
+                nonce=request.nonce,
             )
-            if self.oidc is not None and "openid" in request.scopes:
-                return TokenSet(
-                    tokens.access_token,
-                    tokens.expires_in,
-                    tokens.scopes,
-                    tokens.refresh_token,
-                    self.oidc.issue_identity(
-                        pending.subject,
-                        client.client_id,
-                        self._policy.access_token_ttl,
-                        request.nonce,
-                    ),
-                )
-            return tokens
 
     def _client_subject(self, client_id: str) -> str:
         return self._client_subjects.get(client_id, client_id)
@@ -852,6 +839,7 @@ class OAuthEngine:
         allow_refresh: bool,
         *,
         user_authenticated: bool,
+        nonce: str | None = None,
     ) -> TokenSet:
         if allow_refresh:
             absolute_ttl = self._policy.refresh_absolute_ttl
@@ -865,15 +853,23 @@ class OAuthEngine:
                 else now + absolute_ttl,
             )
             self._rotate(grant, now)
-            return self._refresh_result(grant, now, scopes)
-        token = self._issue(
-            client_id,
-            now,
-            scopes,
-            subject=subject,
-            user_authenticated=user_authenticated,
-        )
-        return TokenSet(token, self._policy.access_token_ttl, scopes)
+            tokens = self._refresh_result(grant, now, scopes)
+        else:
+            token = self._issue(
+                client_id,
+                now,
+                scopes,
+                subject=subject,
+                user_authenticated=user_authenticated,
+            )
+            tokens = TokenSet(token, self._policy.access_token_ttl, scopes)
+
+        if self.oidc is not None and "openid" in scopes:
+            identity = self.oidc.issue_identity(
+                subject, client_id, self._policy.access_token_ttl, nonce
+            )
+            return replace(tokens, id_token=identity)
+        return tokens
 
     def issue_client_credentials(
         self, handle: AuthenticatedClient, requested_scopes: tuple[str, ...]

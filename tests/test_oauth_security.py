@@ -324,6 +324,84 @@ def test_oauth_and_oidc_clocks_share_expiry_boundary() -> None:
     assert engine.resolve_access_token(token) is None
 
 
+@pytest.mark.parametrize("scope", ["read", "openid read", "openid read offline_access"])
+def test_device_exchange_returns_id_token_for_granted_openid_scope(scope: str) -> None:
+    pytest.importorskip("jwt")
+    pytest.importorskip("cryptography")
+    issued_at = 1_700_000_000
+    provider = OIDCProvider("http://testserver", "fixture-api", clock=lambda: issued_at)
+    device_client = replace(
+        _CLIENTS[0], redirect_uris=(), grant_types=(DEVICE_GRANT, "refresh_token")
+    )
+    policy = replace(_POLICY, grant_types=(DEVICE_GRANT, "refresh_token"))
+    engine = OAuthEngine(
+        (device_client, _CLIENTS[1]), policy, oidc=provider, clock=lambda: 0.0
+    )
+    login = OAuthLoginConfig((OAuthTestUser("alice"),), mode="picker")
+    device = OAuthDeviceConfig()
+
+    with _client(engine, login, device) as client:
+        discovery = client.get("/.well-known/openid-configuration").json()
+        assert DEVICE_GRANT in discovery["grant_types_supported"]
+        assert "openid" in discovery["scopes_supported"]
+        assert discovery["device_authorization_endpoint"].endswith(
+            device.authorization_path
+        )
+        assert discovery["id_token_signing_alg_values_supported"] == ["RS256"]
+        openapi = client.get("/openapi.json").json()
+        token_response = openapi["paths"]["/oauth/token"]["post"]["responses"]["200"]
+        schema_name = token_response["content"]["application/json"]["schema"][
+            "$ref"
+        ].rsplit("/", 1)[-1]
+        schema = openapi["components"]["schemas"][schema_name]
+        assert "id_token" in schema["properties"]
+        assert "id_token" not in schema["required"]
+
+        start = client.post(
+            device.authorization_path,
+            data={"client_id": device_client.client_id, "scope": scope},
+        )
+        assert start.status_code == 200, start.text
+        details = start.json()
+        verify = client.get(details["verification_uri_complete"])
+        approval = client.post(
+            device.verification_path,
+            data={
+                "user_code": details["user_code"],
+                "decision": "allow",
+                "subject": "alice",
+                "transaction": _transaction(verify.text),
+            },
+        )
+        assert approval.status_code == 200, approval.text
+        response = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": DEVICE_GRANT,
+                "client_id": device_client.client_id,
+                "device_code": details["device_code"],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    granted_scopes = scope.split()
+    assert body["scope"].split() == granted_scopes
+    assert ("refresh_token" in body) == ("offline_access" in granted_scopes)
+    assert ("id_token" in body) == ("openid" in granted_scopes)
+    access = engine.resolve_access_token(body["access_token"])
+    assert access and access.subject == "alice" and access.user_authenticated
+    if "id_token" in body:
+        claims = provider.verify_identity(body["id_token"], device_client.client_id)
+        assert claims is not None
+        assert claims["iss"] == provider.issuer
+        assert claims["aud"] == device_client.client_id
+        assert claims["sub"] == "alice"
+        assert claims["iat"] == issued_at
+        assert claims["exp"] == issued_at + body["expires_in"]
+        assert "nonce" not in claims
+
+
 @pytest.mark.parametrize("confirmation_required", [False, True])
 @pytest.mark.parametrize(
     ("issuer_refresh", "client_refresh"), [(True, True), (True, False), (False, True)]
@@ -411,6 +489,7 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
         assert success.status_code == 200, success.text
         body = success.json()
         assert ("refresh_token" in body) is allow_refresh
+        assert "id_token" not in body
         access = engine.resolve_access_token(body["access_token"])
         assert access and access.subject == "alice" and access.user_authenticated
         if allow_refresh:
