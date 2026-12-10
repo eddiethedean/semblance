@@ -610,7 +610,8 @@ an interactive consent step and makes the whole flow easy to try locally.
 3. Document a runnable same-origin example using the pinned `@osdk/oauth`
    client. The example signs in, reads the bundled ontology, refreshes after
    access token expiry, and signs out. Fixture user selection and per-user
-   permissions are separate follow-ups.
+   permissions are planned for Foundry 0.4.0 in
+   [Phase 0.12](api_security_simulation_plan.md#foundry-040).
 
 **Acceptance:** Extend the Chromium SDK test to exercise both consent choices,
 verify token rotation after expiry, and confirm sign-out invalidates the session.
