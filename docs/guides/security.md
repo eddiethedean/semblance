@@ -200,10 +200,25 @@ and body sizes, plus allowed media types for requests with a body. When `Cors`
 is configured, preflight requests end before they reach the bounds middleware.
 
 Use a before-authentication operation quota keyed by IP for login throttling and
-an identity quota for protected operations.
-The simulator treats IPv4-mapped IPv6 addresses as IPv4 for IP filters, trusted
-proxies, and IP quotas. A CIDR wholly within `::ffff:0:0/96` matches its
-equivalent IPv4 range. Other IPv6 CIDRs apply to native IPv6 peers.
+an identity quota for protected operations. Each quota definition in an app
+keeps its own buckets. Requests with a missing key share one bucket for that
+quota. Requests with the same supplied value share a bucket for that value,
+including when a fixture supplies an empty string.
+
+| Quota key | Phase | How requests are grouped |
+|---|---|---|
+| `route` | Before or after authentication | By operation. Every matched operation has a key. |
+| `ip` | Before or after authentication | By resolved client IP. Requests without a usable peer IP share the missing-key bucket. |
+| `subject` | After authentication | By authenticated subject. Anonymous requests share the missing-key bucket. |
+| `tenant` | After authentication | By the principal's tenant. Requests without a tenant share the missing-key bucket. |
+| `credential` | After authentication | By the credential ID. Requests without a credential ID share the missing-key bucket. |
+
+A full bucket returns HTTP 429. With `response_headers=True` the response
+includes `Retry-After` and rate-limit headers. The simulator treats IPv4-mapped
+IPv6 addresses as IPv4 for IP filters, trusted proxies, and IP quotas. A CIDR
+wholly within `::ffff:0:0/96` matches its equivalent IPv4 range. Other IPv6
+CIDRs apply to native IPv6 peers.
+
 `SessionStore` provides cookie lifetime and CSRF verification with
 `session_credential`. Use a local issuer and fixture identities when simulating
 browser sessions.

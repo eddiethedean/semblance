@@ -323,7 +323,7 @@ _QuotaKey = Literal["route", "subject", "tenant", "credential", "ip"]
 
 @dataclass(frozen=True)
 class Quota:
-    """A sliding window or a token bucket when a burst capacity is supplied."""
+    """A sliding window or token bucket with a shared bucket for missing keys."""
 
     limit: int
     window: float = 1.0
@@ -547,8 +547,8 @@ class ControlsRuntime:
             SessionStore(config.session, clock=clock) if config.session else None
         )
         self._clock = clock
-        self._windows: dict[tuple[int, str], deque[float]] = defaultdict(deque)
-        self._buckets: dict[tuple[int, str], _Bucket] = {}
+        self._windows: dict[tuple[int, str | None], deque[float]] = defaultdict(deque)
+        self._buckets: dict[tuple[int, str | None], _Bucket] = {}
         self._lock = Lock()
         self._next_cleanup = 0.0
         self._early_operations = frozenset(
@@ -689,11 +689,11 @@ class ControlsRuntime:
                     quota.operations and operation not in quota.operations
                 ):
                     continue
-                key_value = (
-                    str(self.client_ip(request))
-                    if quota.key == "ip"
-                    else (values[quota.key] or "")
-                )
+                if quota.key == "ip":
+                    ip = self.client_ip(request)
+                    key_value = str(ip) if ip is not None else None
+                else:
+                    key_value = values[quota.key]
                 retry = self._consume(index, key_value, quota, now)
                 if retry is not None:
                     seconds = str(max(1, math.ceil(retry)))
@@ -710,7 +710,7 @@ class ControlsRuntime:
                     raise ControlDenied(429, "quota_exceeded", headers)
 
     def _consume(
-        self, index: int, value: str, quota: Quota, now: float
+        self, index: int, value: str | None, quota: Quota, now: float
     ) -> float | None:
         key = (index, value)
         if quota.burst is not None:
