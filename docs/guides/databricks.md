@@ -156,6 +156,16 @@ request. Field-level write rules still check every submitted field name.
 Later cluster policy checks use the stored creator and the configured workspace
 tenant. Clusters loaded from fixtures have no recorded creator.
 
+Enable `jobs_in_folders_preview=True` alongside `enforce_workspace_acls=True`
+to test the Jobs & Pipelines in folders preview. Mark eligible jobs in the
+fixture with `in_workspace_folder: true`. The mock evaluates the job's fixture
+eligibility and ACL entries. Configure the desired job grants directly because
+the mock skips folder ACL inheritance. A user with only `CAN_EDIT` can reset
+settings on an eligible job while keeping its run-as setting. When the current
+settings explicitly set `run_as`, the replacement must carry the same value.
+Changing or clearing it requires `CAN_MANAGE`, `IS_OWNER`, or workspace admin
+access. [Databricks job ACLs](https://docs.databricks.com/aws/en/security/auth/access-control/#job-acls)
+
 ## Workspace REST API coverage
 
 Phases A–D from the [Databricks package plan](../semblance_databricks_plan.md): cluster/job/run reads, writes and virtual-clock lifecycle, warehouses, secrets **metadata only**, DBFS stubs, libraries/events, permissions, SQL statement chunks (no Spark).

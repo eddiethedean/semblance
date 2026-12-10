@@ -100,8 +100,15 @@ operations:
     path: /api/2.2/jobs/reset
     supportLevel: representative
     docsUrl: https://docs.databricks.com/api/workspace/jobs/reset
+    notes: >-
+      With workspace ACL enforcement, CAN_EDIT applies only when jobs_in_folders_preview
+      is enabled and the job fixture marks in_workspace_folder. Reset replaces settings.
+      Changing or removing an explicit run-as setting requires CAN_MANAGE, IS_OWNER,
+      or workspace admin access.
     tests:
       - tests/contract/test_jobs.py::test_reset_job
+      - tests/contract/test_security_profile.py::test_job_acl_levels_follow_folders_preview
+      - tests/contract/test_security_profile.py::test_job_editor_reset_preserves_run_as
   - operationId: DeleteJob
     method: POST
     path: /api/2.2/jobs/delete

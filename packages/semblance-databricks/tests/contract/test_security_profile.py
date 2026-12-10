@@ -1,6 +1,7 @@
 """Workspace authorization through the shared profile and native ACLs."""
 
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -82,6 +83,138 @@ def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
             ).status_code
             == 200
         )
+
+
+def _job_acl_mock(
+    tmp_path: Path, *, preview_enabled: bool, permission: str
+) -> DatabricksMock:
+    fixture = tmp_path / "jobs.yaml"
+    fixture.write_text(
+        """
+version: 1
+jobs:
+  - {job_id: "1001", name: ordinary, creator_user_name: owner}
+  - {job_id: "1002", name: folder, creator_user_name: owner, in_workspace_folder: true}
+""",
+        encoding="utf-8",
+    )
+    profile = SecurityProfile(
+        principals={name: Principal(name) for name in ("owner", "member")},
+        schemes={"workspace": CredentialScheme("oauth")},
+        default=SecurityPolicy(requirements=(("workspace",),)),
+    )
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            security=profile,
+            enforce_workspace_acls=True,
+            jobs_in_folders_preview=preview_enabled,
+            tokens=(
+                TokenGrant("fixture-owner", subject="owner"),
+                TokenGrant("fixture-member", subject="member"),
+            ),
+        )
+    ).load_fixture(fixture)
+    for job_id in mock.state.jobs:
+        mock.state.permissions[("jobs", job_id)]["access_control_list"].append(
+            {"user_name": "member", "permission_level": permission}
+        )
+    return mock
+
+
+@pytest.mark.parametrize("preview_enabled", [False, True])
+@pytest.mark.parametrize("job_id", ["1001", "1002"], ids=["ordinary", "folder"])
+@pytest.mark.parametrize(
+    "permission", ["CAN_VIEW", "CAN_EDIT", "CAN_MANAGE", "IS_OWNER"]
+)
+def test_job_acl_levels_follow_folders_preview(
+    tmp_path: Path, preview_enabled: bool, job_id: str, permission: str
+) -> None:
+    mock = _job_acl_mock(
+        tmp_path, preview_enabled=preview_enabled, permission=permission
+    )
+    eligible_editor = permission == "CAN_EDIT" and preview_enabled and job_id == "1002"
+    can_manage = permission in {"CAN_MANAGE", "IS_OWNER"}
+    can_read = eligible_editor or permission != "CAN_EDIT"
+    expected_settings: dict[str, object] = {"name": "updated"}
+    if can_manage:
+        expected_settings["run_as"] = {"user_name": "member"}
+    params = {"job_id": job_id}
+    headers = _bearer("fixture-member")
+    with TestClient(mock.as_fastapi()) as client:
+        response = client.get("/api/2.2/jobs/get", headers=headers, params=params)
+        assert response.status_code == (200 if can_read else 403)
+        before = client.get(
+            "/api/2.2/jobs/get", headers=_bearer("fixture-owner"), params=params
+        ).json()
+        revision = mock.state.revision
+        response = client.post(
+            "/api/2.2/jobs/reset",
+            headers=headers,
+            json={**params, "new_settings": expected_settings},
+        )
+        after = client.get(
+            "/api/2.2/jobs/get", headers=_bearer("fixture-owner"), params=params
+        ).json()
+        if eligible_editor or can_manage:
+            assert response.status_code == 200
+            assert after["settings"] == expected_settings
+        else:
+            assert response.status_code == 403
+            assert response.json()["error_code"] == "PERMISSION_DENIED"
+            assert after == before
+            assert mock.state.revision == revision
+
+
+@pytest.mark.parametrize(
+    "version,settings_field", [("2.2", "new_settings"), ("2.1", "settings")]
+)
+def test_job_editor_reset_preserves_run_as(
+    tmp_path: Path, version: str, settings_field: str
+) -> None:
+    mock = _job_acl_mock(tmp_path, preview_enabled=True, permission="CAN_EDIT")
+    params = {"job_id": "1002"}
+    owner_settings = {
+        "name": "folder",
+        "run_as": {"service_principal_name": "job-runner"},
+    }
+    editor = _bearer("fixture-member")
+    reset = f"/api/{version}/jobs/reset"
+    with TestClient(mock.as_fastapi()) as client:
+        assert (
+            client.post(
+                reset,
+                headers=_bearer("fixture-owner"),
+                json={**params, settings_field: owner_settings},
+            ).status_code
+            == 200
+        )
+        replacement = {**owner_settings, "name": "updated"}
+        assert (
+            client.post(
+                reset, headers=editor, json={**params, settings_field: replacement}
+            ).status_code
+            == 200
+        )
+        before = client.get(f"/api/{version}/jobs/get", headers=editor, params=params)
+        assert before.status_code == 200
+        assert before.json()["settings"] == replacement
+        revision = mock.state.revision
+        for denied_settings in (
+            {"name": "denied", "run_as": {"user_name": "member"}},
+            {"name": "denied"},
+            {"name": "denied", "run_as": None},
+        ):
+            denied = client.post(
+                reset, headers=editor, json={**params, settings_field: denied_settings}
+            )
+            assert denied.status_code == 403
+            assert denied.json()["error_code"] == "PERMISSION_DENIED"
+            after = client.get(
+                f"/api/{version}/jobs/get", headers=editor, params=params
+            )
+            assert after.status_code == 200
+            assert after.json() == before.json()
+            assert mock.state.revision == revision
 
 
 def test_acl_levels_follow_cluster_job_and_warehouse_operations() -> None:
