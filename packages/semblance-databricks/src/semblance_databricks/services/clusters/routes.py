@@ -6,18 +6,13 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from semblance.security_adapter import (
-    SecurityRoute,
-    authorize_resource,
-    reject_resource,
-    security_context,
-    security_page,
-)
+from semblance.security_adapter import SecurityRoute, security_page
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object, require_int
 from semblance_databricks.pagination import paginate
 from semblance_databricks.security import (
     actor,
+    authorize_cluster_create,
     creator_acl,
     require_workspace,
     resource_key,
@@ -28,28 +23,6 @@ from semblance_databricks.services.deps import (
     require_fail_stage,
     stub_unimplemented,
 )
-
-
-def _authorize_create(
-    request: Request, settings: dict[str, Any], submitted_fields: tuple[str, ...]
-) -> None:
-    context = security_context(request)
-    if context is None or context.policy is None:
-        return
-    policy = context.policy
-    owner = actor(request)
-    tenant = request.app.state.security_tenant
-    resource = {
-        **settings,
-        "resource_kind": "clusters",
-        "owner": owner,
-        "tenant": tenant,
-    }
-    for field, value in ((policy.owner_field, owner), (policy.tenant_field, tenant)):
-        if field is not None and resource.setdefault(field, value) != value:
-            # A policy field cannot describe conflicting cluster attributes.
-            reject_resource(request, 404 if policy.conceal else 403, "resource_denied")
-    authorize_resource(request, resource, fields=submitted_fields)
 
 
 def create_clusters_router() -> APIRouter:
@@ -146,7 +119,8 @@ def create_clusters_router() -> APIRouter:
         startup_failure = bool(body.get("startup_failure", False))
         num_workers = require_int(body.get("num_workers"), 1, "num_workers")
         initial_state = "PENDING"
-        _authorize_create(
+        owner = actor(request)
+        authorize_cluster_create(
             request,
             {
                 "cluster_name": cluster_name,
@@ -157,7 +131,8 @@ def create_clusters_router() -> APIRouter:
                 "num_workers": num_workers,
                 "state": initial_state,
             },
-            tuple(body),
+            owner=owner,
+            fields=tuple(body),
         )
         require_fail_stage(request, "before_write")
         rec = mock.state.add_cluster(
@@ -168,6 +143,7 @@ def create_clusters_router() -> APIRouter:
             ticks_remaining=startup_delay,
             fail_after=startup_failure,
             num_workers=num_workers,
+            security_owner=owner,
         )
         acl = creator_acl(request)
         if acl:

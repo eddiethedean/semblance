@@ -168,6 +168,7 @@ def test_cluster_create_uses_validated_settings_and_verified_identity(
         principals={
             "member": Principal("member", tenant="acme"),
             "outsider": Principal("outsider", tenant="other"),
+            "peer": Principal("peer", tenant="acme"),
         },
         schemes={"workspace": CredentialScheme("oauth")},
         default=SecurityPolicy(
@@ -186,6 +187,7 @@ def test_cluster_create_uses_validated_settings_and_verified_identity(
             tokens=(
                 TokenGrant("fixture-member", subject="member"),
                 TokenGrant("fixture-outsider", subject="outsider"),
+                TokenGrant("fixture-peer", subject="peer"),
             ),
         )
     ).load_bundled_fixture()
@@ -232,8 +234,59 @@ def test_cluster_create_uses_validated_settings_and_verified_identity(
         created = client.post(path, headers=_bearer("fixture-member"), json=settings)
         assert created.status_code == 200
         cluster_id = created.json()["cluster_id"]
+        record = deepcopy(mock.state.clusters[cluster_id])
+        create_resource = seen[-1]
+        cluster_params = {"cluster_id": cluster_id}
+        creator = _bearer("fixture-member")
+        detail_path = f"/api/{api_version}/clusters/get"
+        detail = client.get(detail_path, headers=creator, params=cluster_params)
+        assert detail.status_code == 200
+        listed = client.get(f"/api/{api_version}/clusters/list", headers=creator)
+        assert listed.status_code == 200
+        assert listed.json()["clusters"] == [detail.json()]
+        assert "owner" not in detail.json()
+        assert "workspace_id" not in detail.json()
+        assert (
+            client.post(
+                f"/api/{api_version}/clusters/restart",
+                headers=creator,
+                json=cluster_params,
+            ).status_code
+            == 200
+        )
 
-    assert seen[-1] == {
+        acl_path = f"/api/2.0/permissions/clusters/{cluster_id}"
+        permissions = client.get(acl_path, headers=creator)
+        assert permissions.status_code == 200
+        creator_grants = permissions.json()["access_control_list"]
+        assert creator_grants == [
+            {
+                "user_name": "member",
+                "all_permissions": [{"permission_level": "CAN_MANAGE"}],
+            }
+        ]
+        assert (
+            client.patch(
+                acl_path,
+                headers=creator,
+                json={
+                    "access_control_list": [
+                        *creator_grants,
+                        {"user_name": "peer", "permission_level": "CAN_MANAGE"},
+                    ]
+                },
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                detail_path, headers=_bearer("fixture-peer"), params=cluster_params
+            ).status_code
+            == 403
+        )
+        assert mock.security.audit_events[-1].reason == "resource_denied"
+
+    assert create_resource == {
         "cluster_name": "policy-cluster",
         "spark_version": "13.3.x-scala2.12",
         "node_type_id": "i3.xlarge",
@@ -247,15 +300,12 @@ def test_cluster_create_uses_validated_settings_and_verified_identity(
         "tenant": "acme",
         "workspace_id": "acme",
     }
-    record = mock.state.clusters[cluster_id]
     assert (record.num_workers, record.ticks_remaining, record.state) == (
         2,
         3,
         "PENDING",
     )
-    assert mock.state.permissions[("clusters", cluster_id)]["access_control_list"] == [
-        {"user_name": "member", "all_permissions": [{"permission_level": "CAN_MANAGE"}]}
-    ]
+    assert record.security_owner == "member"
 
 
 def test_cluster_create_tenant_policy_requires_configured_workspace_tenant() -> None:
@@ -277,7 +327,7 @@ def test_cluster_create_tenant_policy_requires_configured_workspace_tenant() -> 
         denied = client.post(
             "/api/2.1/clusters/create",
             headers=_bearer("fixture-member"),
-            json={"cluster_name": "policy-cluster"},
+            json={"cluster_name": "policy-cluster", "workspace_id": "acme"},
         )
     assert denied.status_code == 403
     assert mock.security.audit_events[-1].reason == "resource_denied"

@@ -153,6 +153,8 @@ comes from `security_tenant`. The operation policy's `owner_field` and
 `tenant_field` use those same values. Without a configured workspace tenant,
 cluster creation provides no tenant and a tenant-scoped policy denies the
 request. Field-level write rules still check every submitted field name.
+Later cluster policy checks use the stored creator and the configured workspace
+tenant. Clusters loaded from fixtures have no recorded creator.
 
 ## Workspace REST API coverage
 
