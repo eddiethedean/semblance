@@ -11,6 +11,11 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
+from semblance.security_adapter import (
+    SecurityRoute,
+    authorize_resource,
+    resource_visible,
+)
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object
 from semblance_databricks.services.deps import mock_from, stub_unimplemented
@@ -90,7 +95,7 @@ def _write_temp(root: str, dbfs_path: str, data: bytes) -> None:
 
 
 def create_dbfs_router() -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=SecurityRoute)
 
     @router.get("/api/2.0/dbfs/list")
     def list_dbfs(request: Request, path: str | None = None) -> dict[str, Any]:
@@ -98,11 +103,17 @@ def create_dbfs_router() -> APIRouter:
         if not path:
             raise DatabricksError(400, "INVALID_PARAMETER_VALUE", "path required")
         prefix = _normalize(path)
+        authorize_resource(
+            request, {"resource_kind": "dbfs", "path": prefix, "is_dir": True}
+        )
         files: list[dict[str, Any]] = []
         for node in mock.state.dbfs.values():
             parent = _parent(node.path)
             if parent == prefix:
-                if node.path == prefix:
+                if node.path == prefix or not resource_visible(
+                    request,
+                    {"resource_kind": "dbfs", "path": node.path, "is_dir": node.is_dir},
+                ):
                     continue
                 files.append(
                     {
@@ -128,6 +139,9 @@ def create_dbfs_router() -> APIRouter:
         node = mock.state.dbfs.get(_normalize(path))
         if node is None or node.is_dir:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "File not found")
+        authorize_resource(
+            request, {"resource_kind": "dbfs", "path": node.path, "is_dir": False}
+        )
         if offset < 0 or length < 0:
             raise DatabricksError(
                 400, "INVALID_PARAMETER_VALUE", "offset and length must be >= 0"
@@ -150,6 +164,11 @@ def create_dbfs_router() -> APIRouter:
         path = _normalize(str(body.get("path", "")))
         if not path or path == "/":
             raise DatabricksError(400, "INVALID_PARAMETER_VALUE", "path required")
+        authorize_resource(
+            request,
+            {"resource_kind": "dbfs", "path": path, "is_dir": False},
+            fields=tuple(body),
+        )
         replacing = path in mock.state.dbfs
         if not replacing and len(mock.state.dbfs) >= mock.config.dbfs_max_files:
             raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS file cap")

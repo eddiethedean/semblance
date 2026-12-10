@@ -21,7 +21,9 @@ operations:
     path: /api/2.2/jobs/list
     supportLevel: exact
     docsUrl: https://docs.databricks.com/api/workspace/jobs/list
+    notes: Workspace ACL filtering before pagination (representative, verified 2026-12-10).
     tests:
+      - tests/contract/test_security_profile.py::test_workspace_pat_and_acl_update_change_visible_jobs
       - tests/contract/test_jobs.py::test_list_jobs
   - operationId: GetJob
     method: GET
@@ -231,7 +233,9 @@ operations:
     path: /api/2.0/permissions/{object_type}/{object_id}
     supportLevel: representative
     docsUrl: https://docs.databricks.com/api/workspace/permissions/
+    notes: Optional workspace ACL enforcement checks CAN_MANAGE or workspace admins (representative, verified 2026-12-10).
     tests:
+      - tests/contract/test_security_profile.py::test_workspace_pat_and_acl_update_change_visible_jobs
       - tests/contract/test_permissions.py::test_patch_permissions
   - operationId: ExecuteStatement
     method: POST

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import urlsplit
+
+from semblance.oauth_http import OAuthLoginConfig
+from semblance.oidc import OIDCProvider
+from semblance.security import SecurityProfile
 
 AuthMode = Literal["disabled", "optional", "strict"]
 OAuthConsentMode = Literal["automatic", "interactive"]
@@ -16,6 +21,7 @@ class TokenGrant:
 
     token: str = field(repr=False)
     scopes: tuple[str, ...] = ()
+    subject: str | None = None
 
 
 @dataclass(frozen=True)
@@ -26,6 +32,7 @@ class OAuthClientCredentials:
     client_secret: str = field(repr=False)
     scopes: tuple[str, ...] | None = None
     redirect_uris: tuple[str, ...] = ()
+    subject: str | None = None
 
     def __post_init__(self) -> None:
         if not self.client_id or not self.client_secret:
@@ -40,6 +47,7 @@ class OAuthPublicClient:
     client_id: str
     redirect_uris: tuple[str, ...]
     scopes: tuple[str, ...] | None = None
+    subject: str | None = None
 
     def __post_init__(self) -> None:
         if not self.client_id or not self.redirect_uris:
@@ -88,7 +96,23 @@ class FoundryMockConfig:
     oauth_auto_approve: bool = True
     oauth_consent_mode: OAuthConsentMode = "automatic"
 
+    security: SecurityProfile | None = field(default=None, kw_only=True)
+    security_tenant: str | None = field(default=None, kw_only=True)
+    oauth_login: OAuthLoginConfig | None = field(default=None, kw_only=True)
+    oauth_oidc: OIDCProvider | None = field(default=None, kw_only=True)
+    oauth_clock: Callable[[], float] | None = field(
+        default=None, repr=False, kw_only=True
+    )
+
     def __post_init__(self) -> None:
+        if self.security is not None and self.auth != "optional":
+            raise ValueError(
+                "security profiles replace auth modes on vendor operations"
+            )
+        if self.security_tenant is not None and self.security is None:
+            raise ValueError("security_tenant requires a security profile")
+        if (self.oauth_login or self.oauth_oidc) and not self.oauth_clients:
+            raise ValueError("OAuth features require configured OAuth clients")
         if self.error_codes is None:
             self.error_codes = [500]
         if self.auth not in ("disabled", "optional", "strict"):

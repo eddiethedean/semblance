@@ -36,6 +36,8 @@ try {
     await crossOriginConsent(browser);
   } else if (mode === "--refresh-race") {
     await signOutWaitsForScheduledRefresh(browser, mockOrigin);
+  } else if (mode === "--fixture-login") {
+    await sdkFlow(browser, mockOrigin, true);
   } else {
     await sdkFlow(browser, mode);
   }
@@ -197,7 +199,7 @@ async function crossOriginConsent(browser) {
   }
 }
 
-async function sdkFlow(browser, origin) {
+async function sdkFlow(browser, origin, fixtureLogin = false) {
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
   const errors = [];
@@ -239,6 +241,16 @@ async function sdkFlow(browser, origin) {
     authorization.searchParams.get("state"),
     deniedRequest.searchParams.get("state"),
   );
+  if (fixtureLogin) {
+    await page.getByRole("heading", { name: "Simulated sign-in" }).waitFor();
+    const transaction = await page.locator('input[name="transaction"]').inputValue();
+    const rejected = await page.request.post(`${origin}/multipass/api/oauth2/consent`, {
+      form: { transaction, decision: "allow", subject: "alice", password: "wrong" },
+    });
+    assert.equal(rejected.status(), 400);
+    await page.getByLabel("Test username").fill("alice");
+    await page.getByLabel("Test password").fill("local-test-password");
+  }
   const allowedNavigation = waitForCallback();
   await button("Allow").click();
   const callback = new URL((await allowedNavigation).url());

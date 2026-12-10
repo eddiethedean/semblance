@@ -6,9 +6,16 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
+from semblance.security_adapter import SecurityRoute, authorize_resource, security_page
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object, require_int
 from semblance_databricks.pagination import paginate
+from semblance_databricks.security import (
+    creator_acl,
+    require_workspace,
+    resource_key,
+    workspace_visible,
+)
 from semblance_databricks.services.deps import (
     mock_from,
     require_fail_stage,
@@ -17,7 +24,7 @@ from semblance_databricks.services.deps import (
 
 
 def create_clusters_router() -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=SecurityRoute)
 
     def _list(
         request: Request, page_size: int | None, page_token: str | None
@@ -25,15 +32,22 @@ def create_clusters_router() -> APIRouter:
         mock = mock_from(request)
         mock.state.maybe_tick_real(mock.config.clock)
         items = [
-            mock.state.cluster_json(c)
+            item
             for c in sorted(mock.state.clusters.values(), key=lambda r: r.cluster_id)
             if not c.deleted
+            for item in (mock.state.cluster_json(c),)
+            if workspace_visible(
+                request,
+                "clusters",
+                c.cluster_id,
+                {**item, **resource_key("clusters", c.cluster_id)},
+            )
         ]
         page, nxt = paginate(
             items,
             page_size=page_size,
             page_token=page_token,
-            resource="clusters",
+            resource=security_page(request, "clusters"),
             codec=mock.page_token_codec,
             revision=mock.state.revision,
             default_page_size=mock.config.default_page_size,
@@ -54,7 +68,15 @@ def create_clusters_router() -> APIRouter:
             raise DatabricksError(
                 404, "RESOURCE_DOES_NOT_EXIST", f"Cluster {cluster_id} not found"
             )
-        return mock.state.cluster_json(rec)
+        item = mock.state.cluster_json(rec)
+        require_workspace(
+            request,
+            "clusters",
+            cluster_id,
+            "read",
+            payload={**item, **resource_key("clusters", cluster_id)},
+        )
+        return item
 
     @router.get("/api/2.1/clusters/list")
     def list_21(
@@ -86,6 +108,9 @@ def create_clusters_router() -> APIRouter:
         require_fail_stage(request, "before_validate")
         mock = mock_from(request)
         body = await json_object(request, mock.config.max_json_body_bytes)
+        authorize_resource(
+            request, {"resource_kind": "clusters", **body}, fields=tuple(body)
+        )
         require_fail_stage(request, "before_write")
         rec = mock.state.add_cluster(
             str(body.get("cluster_name", "cluster")),
@@ -98,6 +123,11 @@ def create_clusters_router() -> APIRouter:
             fail_after=bool(body.get("startup_failure", False)),
             num_workers=require_int(body.get("num_workers"), 1, "num_workers"),
         )
+        acl = creator_acl(request)
+        if acl:
+            mock.state.permissions[("clusters", rec.cluster_id)][
+                "access_control_list"
+            ] = acl
         require_fail_stage(request, "after_write")
         return {"cluster_id": rec.cluster_id}
 
@@ -110,6 +140,14 @@ def create_clusters_router() -> APIRouter:
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Cluster not found")
+        require_workspace(
+            request,
+            "clusters",
+            cid,
+            "write",
+            payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
+            fields=tuple(body),
+        )
         if "cluster_name" in body:
             rec.cluster_name = str(body["cluster_name"])
         if "num_workers" in body:
@@ -126,6 +164,14 @@ def create_clusters_router() -> APIRouter:
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Cluster not found")
+        require_workspace(
+            request,
+            "clusters",
+            cid,
+            "manage",
+            payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
+            fields=tuple(body),
+        )
         rec.state = "TERMINATING"
         mock.state.bump()
         return {}
@@ -139,6 +185,14 @@ def create_clusters_router() -> APIRouter:
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Cluster not found")
+        require_workspace(
+            request,
+            "clusters",
+            cid,
+            "use",
+            payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
+            fields=tuple(body),
+        )
         rec.state = "RESTARTING"
         rec.ticks_remaining = 1
         rec.fail_after = False
@@ -160,6 +214,13 @@ def create_clusters_router() -> APIRouter:
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Cluster not found")
+        require_workspace(
+            request,
+            "clusters",
+            cid,
+            "read",
+            payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
+        )
         return {"events": rec.events, "total_count": len(rec.events)}
 
     @router.post("/api/2.0/libraries/install")
@@ -170,6 +231,14 @@ def create_clusters_router() -> APIRouter:
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Cluster not found")
+        require_workspace(
+            request,
+            "clusters",
+            cid,
+            "manage",
+            payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
+            fields=tuple(body),
+        )
         rec.libraries.extend(list(body.get("libraries") or []))
         return {}
 
@@ -181,6 +250,14 @@ def create_clusters_router() -> APIRouter:
         rec = mock.state.clusters.get(cid)
         if rec is None or rec.deleted:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Cluster not found")
+        require_workspace(
+            request,
+            "clusters",
+            cid,
+            "manage",
+            payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
+            fields=tuple(body),
+        )
         requested = list(body.get("libraries") or [])
         if requested:
             rec.libraries = [lib for lib in rec.libraries if lib not in requested]

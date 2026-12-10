@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
+from semblance.oauth_http import OAuthLoginConfig, OAuthTestUser
 from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthPublicClient, oauth
 
 _HARNESS = Path(__file__).with_name("typescript")
@@ -41,11 +42,15 @@ def chromium_node() -> str:
 
 
 @pytest.mark.sdk
+@pytest.mark.parametrize(
+    "fixture_login", [False, True], ids=["consent", "fixture-login"]
+)
 def test_typescript_osdk_interactive_consent_refresh_and_sign_out(
     serve_foundry: Callable[[Callable[[str], FastAPI]], str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     chromium_node: str,
+    fixture_login: bool,
 ) -> None:
     elapsed = [0.0]
     monkeypatch.setattr(oauth, "monotonic", lambda: elapsed[0])
@@ -58,10 +63,18 @@ def test_typescript_osdk_interactive_consent_refresh_and_sign_out(
             origin,
             bundle_path=bundle,
             test_clock=elapsed,
+            fixture_login=(
+                OAuthLoginConfig((OAuthTestUser("alice", "local-test-password"),))
+                if fixture_login
+                else None
+            ),
         )
 
     host = serve_foundry(create_app)
-    _run(chromium_node, f"http://{host}")
+    if fixture_login:
+        _run(chromium_node, "--fixture-login", f"http://{host}")
+    else:
+        _run(chromium_node, f"http://{host}")
 
 
 @pytest.mark.sdk

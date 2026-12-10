@@ -1,0 +1,316 @@
+"""Security profile contracts for core routes."""
+
+from typing import Annotated
+
+from fastapi import Request
+from pydantic import BaseModel
+
+from semblance import FromInput, PageSlice, PageTable, SemblanceAPI
+from semblance.security import (
+    CredentialEvidence,
+    CredentialScheme,
+    FixtureCredential,
+    Principal,
+    ResponseProjection,
+    SecurityOutcome,
+    SecurityPolicy,
+    SecurityProfile,
+    SecurityRequirement,
+    SecurityRuntime,
+)
+from semblance.testing import test_client as make_client
+
+
+class Query(BaseModel):
+    page_token: str | None = None
+
+
+class InvoiceInput(BaseModel):
+    id: str = ""
+    tenant: str
+    amount: int
+    private_reference: str = "fixture reference"
+    internal_status: str = "fixture status"
+
+
+class Invoice(BaseModel):
+    id: Annotated[str, FromInput("id")]
+    tenant: Annotated[str, FromInput("tenant")]
+    amount: Annotated[int, FromInput("amount")]
+    private_reference: Annotated[str, FromInput("private_reference")]
+    internal_status: Annotated[str, FromInput("internal_status")] = "fixture status"
+
+
+class PublicInvoice(BaseModel):
+    id: str
+    amount: int
+
+
+def test_security_profiles_filter_project_and_protect_state() -> None:
+    alice = Principal("alice", tenant="blue")
+    bob = Principal("bob", tenant="red")
+    admin = Principal("admin", tenant="blue", roles={"admin"})
+    access = CredentialScheme(
+        "api_key",
+        name="X-Test-Key",
+        credentials=(
+            FixtureCredential("a", "alice", "alice-fixture"),
+            FixtureCredential("b", "bob", "bob-fixture"),
+            FixtureCredential("c", "admin", "admin-fixture"),
+        ),
+    )
+    policy = SecurityPolicy(
+        requirements=(("key",),),
+        tenant_field="tenant",
+        conceal=True,
+        write_roles={"private_reference": {"admin"}},
+        response_projections=(
+            ResponseProjection(Invoice, {"admin"}),
+            ResponseProjection(PublicInvoice),
+        ),
+    )
+    profile = SecurityProfile(
+        principals={p.subject: p for p in (alice, bob, admin)},
+        schemes={"key": access},
+        default=policy,
+    )
+    api = SemblanceAPI(stateful=True, security_profile=profile)
+    api.post("/invoices", input=InvoiceInput, output=Invoice)(lambda: None)
+    api.get("/invoices/{id}", input=Query, output=Invoice)(lambda: None)
+    api.get("/invoices", input=Query, output=list[Invoice])(lambda: None)
+    api.patch("/invoices/{id}", input=InvoiceInput, output=Invoice)(lambda: None)
+    app = api.as_fastapi()
+    client = make_client(app)
+
+    def auth(name: str) -> dict[str, str]:
+        return {"X-Test-Key": f"{name}-fixture"}
+
+    assert client.get("/invoices").status_code == 401
+    created = client.post(
+        "/invoices",
+        headers=auth("admin"),
+        json={"id": "blue-invoice", "tenant": "blue", "amount": 37},
+    )
+    assert created.status_code == 200
+    assert created.json()["private_reference"] == "fixture reference"
+    assert created.json()["internal_status"] == "fixture status"
+    red = client.post(
+        "/invoices",
+        headers=auth("bob"),
+        json={"id": "red-invoice", "tenant": "red", "amount": 45},
+    )
+    assert red.status_code == 200
+    assert client.get("/invoices", headers=auth("alice")).json() == [
+        {"id": "blue-invoice", "amount": 37},
+    ]
+    path = "/invoices/blue-invoice"
+    response = client.get(path, headers=auth("alice"))
+    assert response.status_code == 200
+    assert response.json() == {"id": "blue-invoice", "amount": 37}
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert client.get(path, headers=auth("bob")).status_code == 404
+    denied = client.patch(
+        path,
+        headers=auth("alice"),
+        json={"tenant": "blue", "amount": 99, "private_reference": "changed"},
+    )
+    assert denied.status_code == 403
+    assert client.get(path, headers=auth("admin")).json() == created.json()
+    updated = client.patch(
+        path,
+        headers=auth("admin"),
+        json={"tenant": "blue", "amount": 71, "private_reference": "updated"},
+    )
+    assert updated.status_code == 200
+    assert client.get(path, headers=auth("alice")).json() == {
+        "id": "blue-invoice",
+        "amount": 71,
+    }
+    runtime = app.state.security
+    assert any(
+        event.request_id == denied.headers["X-Request-ID"]
+        and event.reason == "write_field_denied"
+        for event in runtime.audit_events
+    )
+    assert "alice-fixture" not in repr(runtime.audit_events)
+    schema = app.openapi()
+    operation = schema["paths"]["/invoices/{id}"]["get"]
+    assert operation["security"] == [{"key": []}]
+    schemas = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert {"$ref": "#/components/schemas/PublicInvoice"} in schemas["anyOf"]
+
+
+def test_combined_identity_cannot_borrow_client_scopes_or_tenant() -> None:
+    user = Principal("alice", tenant="blue")
+    blue_app = Principal(
+        "blue-app",
+        kind="service",
+        tenant="blue",
+        client_ids={"registered-blue-app"},
+        delegated_subjects={"alice"},
+    )
+    red_app = Principal(
+        "red-app",
+        kind="service",
+        tenant="red",
+        client_ids={"registered-red-app"},
+        delegated_subjects={"alice"},
+    )
+    verifiers = {
+        "cert": CredentialScheme(
+            "api_key",
+            name="X-Test-Cert",
+            credentials=(
+                FixtureCredential(
+                    "blue-cert", "blue-app", "blue-fixture", scopes={"read", "write"}
+                ),
+                FixtureCredential(
+                    "red-cert", "red-app", "red-fixture", scopes={"read", "write"}
+                ),
+            ),
+        ),
+        "token": CredentialScheme(
+            "bearer",
+            credentials=(
+                FixtureCredential(
+                    "blue-token",
+                    "alice",
+                    "blue-token-fixture",
+                    scopes={"read"},
+                    client_id="registered-blue-app",
+                ),
+                FixtureCredential(
+                    "red-token",
+                    "alice",
+                    "red-token-fixture",
+                    scopes={"read"},
+                    client_id="registered-red-app",
+                ),
+            ),
+        ),
+    }
+    requirements = (
+        SecurityRequirement(
+            ("cert", "token"), subject_scheme="token", client_scheme="cert"
+        ),
+    )
+    api = SemblanceAPI(
+        security_profile=SecurityProfile(
+            principals={p.subject: p for p in (user, blue_app, red_app)},
+            schemes=verifiers,
+            default=SecurityPolicy(requirements=requirements, scopes={"read"}),
+            operations={
+                "GET /admin": SecurityPolicy(
+                    requirements=requirements, scopes={"write"}
+                )
+            },
+        )
+    )
+    api.get("/records", input=Query, output=Query)(lambda: None)
+    api.get("/admin", input=Query, output=Query)(lambda: None)
+    app = api.as_fastapi()
+    client = make_client(app)
+
+    def request(path: str, color: str, token_color: str):
+        return client.get(
+            path,
+            headers={
+                "X-Test-Cert": f"{color}-fixture",
+                "Authorization": f"Bearer {token_color}-token-fixture",
+            },
+        )
+
+    assert request("/records", "blue", "blue").status_code == 200
+    assert request("/admin", "blue", "blue").status_code == 403
+    assert request("/records", "blue", "red").status_code == 403
+    assert request("/records", "red", "red").status_code == 403
+    events = app.state.security.audit_events
+    assert events[-1].subject == "alice"
+    assert events[-1].client == "red-app"
+    assert events[-1].reason == "credential_binding_mismatch"
+
+
+def test_private_fixture_pages_do_not_emit_a_cursor_for_an_invisible_page() -> None:
+    blue = Principal("alice", tenant="blue")
+    req = SecurityPolicy(
+        requirements=(("key",),),
+        tenant_field="tenant",
+        response_projections=(ResponseProjection(PublicInvoice),),
+    )
+    page_table = PageTable(
+        pages={
+            None: [
+                Invoice(
+                    id="first", amount=1, tenant="blue", private_reference="private"
+                )
+            ],
+            "red": [
+                Invoice(
+                    id="second", amount=2, tenant="red", private_reference="private"
+                )
+            ],
+            "blue": [
+                Invoice(
+                    id="third", amount=3, tenant="blue", private_reference="private"
+                )
+            ],
+        },
+        next_tokens={None: "red", "red": "blue"},
+    )
+    profile = SecurityProfile(
+        principals={"alice": blue},
+        schemes={
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Key",
+                credentials=(FixtureCredential("k", "alice", "fixture"),),
+            )
+        },
+        default=req,
+    )
+    api = SemblanceAPI(security_profile=profile)
+    api.get("/invoices", input=Query, output=PageSlice[Invoice], page_table=page_table)(
+        lambda: None
+    )
+    client = make_client(api.as_fastapi())
+    response = client.get("/invoices", headers={"X-Key": "fixture"})
+    assert response.json() == {
+        "items": [{"id": "first", "amount": 1}],
+        "next_page_token": "blue",
+    }
+    assert (
+        client.get("/invoices?page_token=red", headers={"X-Key": "fixture"}).status_code
+        == 400
+    )
+    assert client.get(
+        "/invoices?page_token=blue", headers={"X-Key": "fixture"}
+    ).json() == {
+        "items": [{"id": "third", "amount": 3}],
+        "next_page_token": None,
+    }
+
+
+def test_verifier_extension_and_scenarios_are_instance_local() -> None:
+    def verify(request: Request, runtime: SecurityRuntime) -> CredentialEvidence | None:
+        return (
+            CredentialEvidence("alice", "test-hook")
+            if request.headers.get("X-Test")
+            else None
+        )
+
+    profile = SecurityProfile(
+        principals={"alice": Principal("alice")},
+        schemes={"fixture": CredentialScheme("custom", verifier=verify)},
+        default=SecurityPolicy(requirements=(("fixture",),)),
+        scenarios={"GET /route": (SecurityOutcome(503), SecurityOutcome(200))},
+    )
+    api = SemblanceAPI(security_profile=profile)
+    api.get("/route", input=Query, output=Query)(lambda: None)
+    first = api.as_fastapi()
+    second = api.as_fastapi()
+    one, two = make_client(first), make_client(second)
+    assert one.get("/route", headers={"X-Test": "fixture"}).status_code == 503
+    assert one.get("/route", headers={"X-Test": "fixture"}).status_code == 200
+    assert two.get("/route", headers={"X-Test": "fixture"}).status_code == 503
+    first.state.security.reset()
+    assert one.get("/route", headers={"X-Test": "fixture"}).status_code == 503

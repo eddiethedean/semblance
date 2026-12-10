@@ -1,0 +1,129 @@
+# API security profiles
+
+Use a security profile to exercise the credentials, policy decisions, and
+failure responses your client expects. Each mock instance owns its profile
+runtime, including audit events, scenarios, and quotas. Define fixture subjects
+and use fixture-only credentials.
+
+## Protect a route
+
+Pass a `SecurityProfile` to `SemblanceAPI(security_profile=profile)`. Each
+operation key is its HTTP method and route template. A default policy applies
+where a route has no override. An empty set of requirements denies access.
+`requirements=((),)` permits anonymous access.
+
+```python
+from pydantic import BaseModel
+
+from semblance import SemblanceAPI
+from semblance.security import (
+    CredentialScheme,
+    FixtureCredential,
+    Principal,
+    SecurityPolicy,
+    SecurityProfile,
+)
+
+class Query(BaseModel):
+    pass
+
+class Record(BaseModel):
+    value: str
+
+profile = SecurityProfile(
+    principals={"alice": Principal("alice", tenant="acme")},
+    schemes={
+        "key": CredentialScheme(
+            "api_key",
+            name="X-Fixture-Key",
+            credentials=(FixtureCredential("alice-key", "alice", "fixture-only"),),
+        )
+    },
+    default=SecurityPolicy(requirements=(("key",),)),
+)
+api = SemblanceAPI(security_profile=profile)
+api.get("/records", input=Query, output=Record)(lambda: None)
+app = api.as_fastapi()
+```
+
+A request supplies `X-Fixture-Key: fixture-only`. The same fixture scheme
+supports header, cookie, or query API keys, and the shared evaluator also
+supports Basic, bearer, OAuth, certificate, and custom schemes. A requirements
+tuple expresses alternatives. Names grouped inside one tuple are required
+together. Use `SecurityRequirement` with a subject scheme and a client scheme
+for a registered client acting for a user. Configure the fixture client and
+tenant relationship before sending a client certificate alongside a user token.
+
+Set operation-level scopes, roles, or groups, plus object owner, tenant, and
+resource grant fields. A `resource_check` callback can evaluate additional
+fixture attributes. Configure `ResponseProjection` models in priority order
+to describe the fields each role can receive. A restricted model omits fields it
+must hide, including required fields from the full model. `write_roles`
+controls which identities may set specific fields.
+
+Run the two-tenant example with
+`python -m uvicorn examples.security_profiles.app:app`. See the example
+README for request sequences and credentials.
+
+## Sign in and exercise credential failures
+
+Use `OAuthLoginConfig` with `OAuthTestUser` and the existing OAuth router. Set
+`mode="credentials"` for a test password or `mode="picker"` for a fixture user
+selection. The browser posts to the authorization server and the client
+exchanges the resulting code with PKCE. The grant keeps the same subject
+through refresh. Register service principal subjects for client credentials.
+The [OAuth guide](oauth.md) describes the original engine and router settings.
+
+A security profile can check OAuth through
+`CredentialScheme("oauth", verifier=oauth_verifier(engine))`. Use an
+`OAuthDeviceConfig` with fixture login for device authorization. Supply a
+clock to drive timeout cases deterministically. Use `SecurityOutcome` sequences
+to script a selected failure and the runtime's audit events to assert
+decisions. Opaque token minting and credential rotation can be driven by the
+local test harness.
+
+## Configure the adapter profiles
+
+| Adapter | Configuration | What the native routes can exercise |
+|---|---|---|
+| Databricks | `DatabricksMockConfig(security=profile, security_tenant="acme", enforce_workspace_acls=True)` | Fixture personal tokens, OAuth users and service principals, workspace tenancy, and representative cluster, job, run, and SQL warehouse ACLs. Set `oauth_login` for browser login and `oauth_device` for optional device login with confirmation. |
+| Foundry | `FoundryMockConfig(security=profile, oauth_login=login)` | Multipass subjects, ontology and property visibility, lists and links, and permission checks before a query callback. Use role and resource policies for fixture-specific project access. |
+
+With a profile, the adapter uses the profile for its native API routes and
+keeps the vendor error envelope and request ID. Leave the legacy `auth` option
+at its default when supplying a profile. Without a profile, the adapter
+continues to use its existing authentication mode. To verify a native bearer
+credential, use an OAuth scheme without a custom verifier, register any static
+`TokenGrant` with a fixture `subject`, and register the same subjects in the
+profile. The adapter supplies the verifier for its configured personal and
+OAuth tokens.
+
+For Databricks device fixtures, set
+`OAuthDeviceConfig(authorization_path="/oidc/v1/device/auth", verification_path="/device/verification", confirmation_required=True)`.
+Configure the Databricks client registration and fixture login before starting
+the emulator. Device login is opt-in in the real platform too. For local revocation tests, set
+`oauth_simulator_revocation=True` to expose `/_semblance/oauth/revoke`.
+[Databricks device authorization](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-device-code)
+
+## Add gateway and signature checks
+
+Build `Controls` with `RequestLimits`, `Quota`, `Cors`, and
+`TrustedProxy` as needed. Use a before-authentication operation quota keyed by
+IP for login throttling and an identity quota for protected operations.
+`SessionStore` provides cookie lifetime and CSRF verification with
+`session_credential`. Use a local issuer and fixture identities when simulating
+browser sessions.
+
+Use `TLSConfig.uvicorn_options()` with supplied PEM files for HTTPS and mutual
+TLS, and `certificate_credential` to resolve the verified client certificate
+to a fixture principal. For a TLS termination proxy, configure its trusted
+network and explicit certificate header. Keep the backend reachable only
+through the configured proxy when using forwarded identity.
+
+Install `semblance[oidc]` for `OIDCProvider`, signed JWTs, and JWKS. Install
+`semblance[signatures]` for `HTTPMessageSignatures`. Install the same core
+extras alongside either adapter to use these simulator profiles. Use
+`WebhookSignatures` and `WebhookQueue` for local delivery, retry and duplicate
+cases, and `SigV4` for the HMAC-based AWS request profile. Signing profiles use
+local `SignatureKeys` and expose a credential verifier for the shared policy.
+These simulator controls can protect vendor routes through an opt-in profile.

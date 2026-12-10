@@ -9,6 +9,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from semblance.security import SecurityError
+from semblance.security_controls import ControlDenied
+
 
 class DatabricksError(Exception):
     """Raised to produce a Databricks-style error response."""
@@ -27,12 +30,43 @@ def databricks_error_body(error_code: str, message: str) -> dict[str, str]:
     return {"error_code": error_code, "message": message}
 
 
+def _security_response(exc: SecurityError) -> JSONResponse:
+    status = exc.status_code
+    code = {
+        400: "INVALID_PARAMETER_VALUE",
+        401: "UNAUTHENTICATED",
+        403: "PERMISSION_DENIED",
+        404: "RESOURCE_DOES_NOT_EXIST",
+        429: "REQUEST_LIMIT_EXCEEDED",
+    }.get(status, "REQUEST_REJECTED")
+    return JSONResponse(
+        status_code=status,
+        content=databricks_error_body(code, exc.detail),
+        headers=exc.headers,
+    )
+
+
+def control_error(request: Request, exc: ControlDenied) -> JSONResponse:
+    response = _security_response(SecurityError(exc.status, exc.reason, exc.headers))
+    response.headers.setdefault(
+        "x-databricks-request-id",
+        getattr(request.state, "request_id", "gateway"),
+    )
+    return response
+
+
 def register_exception_handlers(app: Any) -> None:
     @app.exception_handler(DatabricksError)
     async def databricks_error_handler(
         request: Request, exc: DatabricksError
     ) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content=exc.to_body())
+
+    @app.exception_handler(SecurityError)
+    async def security_error_handler(
+        request: Request, exc: SecurityError
+    ) -> JSONResponse:
+        return _security_response(exc)
 
     @app.exception_handler(RequestValidationError)
     async def validation_handler(

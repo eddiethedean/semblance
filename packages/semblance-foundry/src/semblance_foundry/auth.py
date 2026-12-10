@@ -14,8 +14,13 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from semblance.security_adapter import public_control_error
 from semblance_foundry.config import FoundryMockConfig
-from semblance_foundry.errors import foundry_error_body, next_error_instance_id
+from semblance_foundry.errors import (
+    control_error,
+    foundry_error_body,
+    next_error_instance_id,
+)
 from semblance_foundry.oauth import OAuthTokenIssuer
 
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -97,7 +102,12 @@ class FoundryMiddleware(BaseHTTPMiddleware):
                 response.headers[REQUEST_ID_HEADER] = request_id
                 return response
 
-        auth_error = self._check_auth(request)
+        if self._oauth is not None and self._oauth.handles(request):
+            outcome = await public_control_error(request)
+            if outcome is not None:
+                return control_error(request, outcome)
+        profiled_route = self._config.security is not None
+        auth_error = None if profiled_route else self._check_auth(request)
         if auth_error is not None:
             auth_error.headers[REQUEST_ID_HEADER] = request_id
             return auth_error

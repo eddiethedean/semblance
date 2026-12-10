@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add opt-in API security profiles for fixture identities, operation and resource authorization, response projections, and audited security decisions.
+- Add fixture OAuth login, device authorization, and optional JWT/OIDC and HTTP Message Signatures.
+- Simulate quotas, request and browser controls, mutual TLS, and signed webhook delivery.
+
 ## [0.11.0] - 2026-12-10
 
 ### Added

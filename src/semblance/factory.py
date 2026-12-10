@@ -6,6 +6,7 @@ resolver. Supports single model, list[model], and PaginatedResponse[model]
 outputs. Handles nested models, ComputedFrom, filter_by, and determinism via seed.
 """
 
+from collections.abc import Callable
 from typing import Any, cast, get_origin
 
 from polyfactory.factories.pydantic_factory import ModelFactory
@@ -171,6 +172,7 @@ def build_response(
     filter_by: str | None = None,
     request: Request | None = None,
     max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS,
+    item_visible: Callable[[BaseModel], bool] | None = None,
 ) -> BaseModel | list[BaseModel]:
     """
     Build the response according to output_annotation.
@@ -203,6 +205,8 @@ def build_response(
             request=request,
             max_generation_attempts=max_generation_attempts,
         )
+        if item_visible is not None:
+            all_items = [item for item in all_items if item_visible(item)]
         items = all_items[offset : offset + limit]
         total = len(all_items)
         return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
@@ -216,7 +220,7 @@ def build_response(
                 f"Invalid output type {output_annotation!r}. "
                 "Use list[SomeModel] where SomeModel is a Pydantic BaseModel."
             )
-        return build_list(
+        items = build_list(
             model,
             input_model,
             input_instance,
@@ -225,6 +229,12 @@ def build_response(
             filter_by=filter_by,
             request=request,
             max_generation_attempts=max_generation_attempts,
+        )
+
+        return (
+            items
+            if item_visible is None
+            else [item for item in items if item_visible(item)]
         )
 
     # Single Model

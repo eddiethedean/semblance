@@ -11,10 +11,12 @@ from typing import Any, Self
 
 from fastapi import FastAPI
 
+from semblance.security import SecurityRuntime
+from semblance.security_adapter import native_verifiers
 from semblance_foundry.auth import FoundryMiddleware
 from semblance_foundry.compatibility import manifest_json
 from semblance_foundry.config import FoundryMockConfig
-from semblance_foundry.errors import register_exception_handlers
+from semblance_foundry.errors import control_error, register_exception_handlers
 from semblance_foundry.fixtures.loaders import (
     apply_fixture,
     bundled_acme_path,
@@ -32,7 +34,7 @@ def _distribution_version() -> str:
     try:
         return pkg_version("semblance-foundry")
     except PackageNotFoundError:
-        return "0.3.0"
+        return "0.4.0"
 
 
 class FoundryMock:
@@ -49,11 +51,27 @@ class FoundryMock:
                 self.config.oauth_access_token_ttl,
                 auto_approve=self.config.oauth_auto_approve,
                 consent_mode=self.config.oauth_consent_mode,
+                login=self.config.oauth_login,
+                oidc=self.config.oauth_oidc,
+                clock=self.config.oauth_clock,
             )
             if self.config.oauth_clients
             else None
         )
+        self.security = (
+            SecurityRuntime(self.config.security) if self.config.security else None
+        )
+        self._security_verifiers = native_verifiers(
+            self.config.security, self.config.tokens, self._oauth
+        )
         self.ontologies = OntologyMutations(self.state)
+
+    def reset_security(self) -> None:
+        """Clear local OAuth grants and restore the fixture security profile."""
+        if self.security is not None:
+            self.security.reset()
+        if self._oauth is not None:
+            self._oauth.reset()
 
     def load_fixture(self, path: str | Path) -> Self:
         doc = load_fixture_file(path)
@@ -89,6 +107,9 @@ class FoundryMock:
         )
         app.state.foundry_mock = self
         register_exception_handlers(app, self.config.seed)
+        app.state.security_runtime = self.security
+        app.state.security_verifiers = self._security_verifiers
+        app.state.security_tenant = self.config.security_tenant
         app.add_middleware(
             FoundryMiddleware,
             config=self.config,
@@ -104,4 +125,10 @@ class FoundryMock:
         def compatibility() -> dict[str, Any]:
             return manifest_json()
 
+        if self.security is not None:
+            self.security.openapi_security(
+                app, applies_to=lambda method, path: path.startswith("/api/")
+            )
+            if self.security.controls is not None:
+                self.security.controls.wrap(app, formatter=control_error)
         return app

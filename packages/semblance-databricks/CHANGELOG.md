@@ -4,6 +4,11 @@ All notable changes to `semblance-databricks` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add shared security profiles for fixture PATs and OAuth identities, workspace isolation, resource ACL checks, and protected run and SQL results.
+- Add fixture browser login and opt-in device authorization with confirmation. Requires Semblance 0.12.0.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
