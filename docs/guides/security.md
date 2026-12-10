@@ -167,10 +167,12 @@ operation runs the request guard.
 | Requests recognized by an adapter's configured OAuth provider | The adapter runs the guard before handling the provider request. |
 | An operation explicitly named in a `before_authentication=True` quota | The middleware runs the guard for the configured method and path. This can cover a [separately mounted OAuth router](oauth.md#http-router). |
 | FastAPI docs and OpenAPI routes, and unmatched paths | An explicitly configured operation guard can cover these requests. Ordinary routing leaves them outside the IP checks. |
+| CORS preflight requests when `Cors` is configured | The CORS middleware responds before operation guards run. |
 
 Configured `RequestLimits` apply in middleware before routing, including on
 requests for docs, OpenAPI, and unmatched paths. They cover path, query, header,
-and body sizes, plus allowed media types for requests with a body.
+and body sizes, plus allowed media types for requests with a body. When `Cors`
+is configured, preflight requests end before they reach the bounds middleware.
 
 Use a before-authentication operation quota keyed by IP for login throttling and
 an identity quota for protected operations.
