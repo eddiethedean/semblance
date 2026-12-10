@@ -314,6 +314,9 @@ Unity Catalog (including `GET /api/2.1/unity-catalog/secrets`), Model Serving,
 Spark Declarative Pipelines / DLT, account-level APIs, device flows, and a
 Databricks adapter `1.0.0` stability gate.
 
+Workspace device login and shared security profiles are planned for Databricks
+0.5.0 in [Phase 0.12](api_security_simulation_plan.md#databricks-050).
+
 ## 9. Auth, errors, IDs, pagination, headers
 
 **Auth modes:** `disabled` | `optional` (default) | `strict` (token must be in

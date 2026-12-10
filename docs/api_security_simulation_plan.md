@@ -1,0 +1,174 @@
+# Phase 0.12 API security simulation
+
+**Status:** Planned. This phase ships together as three independently published
+packages.
+
+| Package | Baseline on main | Target | Release tag |
+|---|---:|---:|---|
+| `semblance` | 0.11.0 | **0.12.0** | `v0.12.0` |
+| `semblance-databricks` | 0.4.0 | **0.5.0** | `databricks-v0.5.0` |
+| `semblance-foundry` | 0.3.0 | **0.4.0** | `foundry-v0.4.0` |
+
+The release lets a developer configure test identities and security rules, run
+an API client through the same authentication flow it expects, and reproduce the
+result when credentials, permissions, or gateway conditions change. Every
+supported security family is available in core and selectable in both adapters.
+Each adapter also ships a profile for the documented security behavior of its
+supported vendor operations.
+
+## Starting point
+
+Core already has static bearer credentials, an in-memory OAuth engine with
+client credentials and authorization code with S256 PKCE, browser-bound consent,
+refresh and revocation, optional OAuth discovery, configured pagination limits, and
+route rate limits. The OAuth engine can check token scopes. The standard route
+bearer check is still a pass or fail token check without a principal, action,
+or resource policy. Foundry already has interactive Multipass consent and
+Databricks already supports workspace service principals and browser OAuth with
+refresh. Build on those flows and keep the existing entry points usable. See the
+[OAuth guide](guides/oauth.md), [Foundry guide](guides/foundry.md), and
+[Databricks guide](guides/databricks.md).
+
+## Shared design
+
+- Add a typed security profile that can be passed to `SemblanceAPI`,
+  `DatabricksMockConfig`, and `FoundryMockConfig`. The profile contains
+  fixture principals, credential schemes, operation policies, gateway settings,
+  and scenario controls. It can specify defaults and override them for one
+  operation. Use a shared evaluator through FastAPI integration points so
+  adapters can retain their own routers, response formats, and request IDs.
+- Resolve credentials to a principal with a stable subject, kind (user, service
+  principal, or anonymous), tenant, grants, and credential identity. Represent
+  scopes, roles, groups, and resource relationships separately. Keep secrets
+  out of principal objects, representations, generated docs, and fixture
+  exports. Keep issuer keys, signing keys, and test credentials per mock
+  instance.
+- Run cheap request and connection guards first, authenticate, apply quotas
+  keyed by identity where configured, then authorize the action and resource
+  before reading protected data or changing state. Authorize collection rows
+  before pagination and enforce field rules on reads and writes. Apply the
+  same rules through links, queries, ACL updates, and asynchronous operations
+  that later expose results. Policies declared as protected fail closed.
+- Support anonymous, alternative, and combined requirements at the operation
+  level. Export representable schemes and requirements from the same policy
+  to OpenAPI. Within one requirement object all schemes are required. Across
+  objects any one suffices. Document object and field rules with explicit
+  extensions or prose. Keep runtime enforcement authoritative.
+  [OpenAPI Security Requirement Object](https://spec.openapis.org/oas/v3.2#security-requirement-object)
+- Provide two ways to exercise a rule. Protocol mode validates real credentials,
+  signatures, or TLS against local test material. Scenario mode reproduces a
+  selected result for a client test. Inject a clock into token, session, replay,
+  and quota state and add reset helpers for isolated scenarios. Record policy
+  decisions through an in-memory audit sink or a typed callback.
+- Enabling a profile is explicit. Existing `bearer_tokens=`, `oauth=`,
+  `rate_limit=`, adapter `disabled` / `optional` / `strict` modes, and
+  default OAuth approval retain their behavior when a profile is absent.
+  Define precedence and startup errors for conflicting legacy and profile
+  settings. Keep fixture token minting in the local test harness by default.
+  An explicitly enabled HTTP test endpoint belongs under a simulator
+  namespace and requires a local listener or an authenticated control plane.
+
+## Core capabilities
+
+| Work package | Required behavior for 0.12.0 |
+|---|---|
+| **A. Credentials and authentication** | Register fixture users and service principals. Verify API keys in configurable headers, query parameters, or cookies, HTTP Basic, static and opaque bearer tokens, signed JWT access tokens, and cookie sessions. Support credential rotation and revocation. Exercise missing, malformed, wrong, expired, revoked, and ambiguous credentials, with configurable provider responses. Use test-only keys and redact all credential locations. |
+| **B. Authorization and filtering** | Enforce scope, role, group, owner, tenant, operation, object, and field rules. Provide allow, deny, conceal, and response filtering decisions. Exclude forbidden rows before pagination and prevent unauthorized writes. Use typed hooks for application-specific rules. Support `401` with the applicable challenge, `403` for insufficient permission, and configurable `404` concealment. [OWASP authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) · [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html#section-3.1) |
+| **C. Login and token lifecycle** | Extend existing consent transactions to require either fixture credentials or user selection when configured. Keep sign-in on the authorization server. Bind the test user to the single-use code, S256 exchange, token grant, and refresh chain. Exercise cancel, denial, invalid credentials, replay, expiry, logout, and session timeout. Add signed JWT access tokens and an opt-in OIDC profile with discovery, ID tokens, JWKS and key rotation, token type, issuer, audience, nonce and time checks, plus userinfo and opaque token introspection where enabled. Keep client credentials and opaque issuance usable. Add an opt-in device flow with pending, denial, expiry and polling limits for clients that require it. [OAuth security guidance](https://www.rfc-editor.org/rfc/rfc9700.html) · [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) · [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) · [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628.html) · [JWT best practices](https://www.rfc-editor.org/rfc/rfc8725.html) |
+| **D. Quotas, validation, and gateway rules** | Extend request limits with route and identity keys for requests per user, credential, tenant, or trusted client IP, plus windows, bursts, login throttles, and sensitive workflow budgets. Return configurable `429` with retry and quota metadata. Exercise oversized bodies, unsupported content types, invalid fields, IP allow/deny, and simulated gateway or upstream denial. Reuse existing request and pagination bounds where available. Add configurable header, path, query, and body limits. [OWASP API Security Top 10](https://api-security.owasp.org/editions/2023/en/0x11-t10/) · [NIST SP 800-228](https://csrc.nist.gov/pubs/sp/800/228/upd1/final) |
+| **E. Browser and transport** | Configure CORS preflight and origin rules, Secure, HttpOnly and SameSite cookie attributes, session expiry, and CSRF enforcement for cookie-authenticated writes. Provide a documented local HTTPS and mTLS runner using test certificate authorities and client certificates. Exercise missing, untrusted, and expired certificates at the handshake and map a verified client certificate to a fixture principal where configured. Treat forwarded certs and IPs as verified only at an explicitly trusted proxy boundary. [OWASP CORS](https://cheatsheetseries.owasp.org/cheatsheets/CORS_Security_Cheat_Sheet.html) · [OWASP CSRF](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) |
+| **F. Signed requests and webhooks** | Provide a signer and verifier for HTTP Message Signatures, an HMAC webhook profile that signs exact bounded body bytes, and configurable timestamp, replay, and key rotation rules. Add representative Stripe and GitHub webhook fixtures and an AWS SigV4 adapter for mock requests that need that wire format. Cover inbound verification and outbound signed deliveries, including invalid payloads, duplicate events, retry, and out-of-order delivery. Keep partner-specific signing behind a typed extension point. [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421.html) · [Stripe webhooks](https://docs.stripe.com/webhooks) · [GitHub webhooks](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks) · [AWS SigV4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv.html) |
+| **G. Audit, contracts, and tooling** | Emit structured security events with request ID, principal, action, resource, result, reason, and simulated time. Expose test assertions and reset without disclosing secrets. Document challenges, status codes, headers, and request and response shapes. Add typed hooks for credential verification, resource authorization, signing, gateway decisions, and audit. Document a runnable multi-tenant example, protocol versus scenario mode, migration from legacy flags, and adding a vendor profile. [OWASP logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html) |
+
+## Databricks 0.5.0
+
+- Extend the existing workspace OAuth routes and discovery profile. Support
+  fixture-backed PATs, OAuth service principals, and user-to-machine login with
+  S256 PKCE and refresh. Set the user or service principal on each grant and
+  apply workspace permissions even when the token has `all-apis`. Add opt-in
+  workspace device login using the documented Databricks confirmation step.
+  Pin the SDK or CLI version that exercises each claimed flow and verify its
+  local discovery and refresh behavior.
+  [Databricks workspace authentication](https://docs.databricks.com/aws/en/security/auth/)
+  · [User OAuth](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-u2m)
+  · [Device code](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-device-code)
+- Project fixture groups, workspace membership, and object ACLs into shared
+  policies. Cover implemented clusters, jobs and runs, warehouses, SQL
+  statements and results, secret scopes, DBFS, and permission endpoints.
+  Reads and edits enforce the appropriate operation grant. Updating a mock ACL
+  changes subsequent access, and running a job or statement never makes its
+  result available to an unauthorized identity. Keep Databricks error codes,
+  envelopes, and request IDs.
+- Demonstrate shared API key and Basic policies, browser controls, mTLS,
+  signed requests and webhooks, quotas, and audit in an opt-in simulation
+  profile. Put wire behaviors that have no documented Databricks equivalent
+  on simulator routes or gateway configuration and identify them in the
+  compatibility inventory.
+
+## Foundry 0.4.0
+
+- Extend the existing Multipass consent flow so a developer can pick a fixture
+  user or require configured test credentials before **Allow** or **Deny**.
+  Attach a user or service principal to the grant and retain the documented
+  Multipass paths, scopes, `offline_access` refresh rotation, and sign-out.
+  Keep the current automatic and interactive consent modes usable.
+  [Foundry OAuth clients](https://www.palantir.com/docs/foundry/platform-security-third-party/writing-oauth2-clients)
+- Model fixture roles, projects, and ontology object and property permissions.
+  Check object reads, lists, links, queries, and writes where currently
+  supported. Filter data before pagination or query output can reveal an
+  inaccessible object or property. Return the Foundry error envelope and
+  request ID. Specify the representative policies and defaults in the
+  compatibility inventory.
+  [Ontology permissions](https://www.palantir.com/docs/foundry/object-permissioning/ontology-permissions)
+  · [Object and property security](https://www.palantir.com/docs/foundry/object-permissioning/managing-object-security)
+- Demonstrate shared API key and Basic policies, browser controls, mTLS,
+  signed requests and webhooks, quotas, and audit using the same simulator
+  profile as core. Offer supplemental OIDC, JWT, or device features through
+  simulator configuration and endpoints where Multipass parity is
+  unverified.
+
+## Implementation order
+
+| Milestone | Deliverable | Ready when |
+|---|---|---|
+| **1. Policy foundation** | Core A and B, OpenAPI requirements and audit event shape from G, adapter integration points | A core route and one native route in each adapter use the same profile. Compatibility checks cover callers with no profile. |
+| **2. User and service flows** | Core C and provider-specific OAuth and fixture principal integrations | Browser login, service credentials, expiry, refresh, denial, and revocation pass loopback tests for both adapters. Databricks device login passes its workspace contract and pinned client check. |
+| **3. Resource enforcement** | Apply shared policies to all supported native operation families in both adapters | Two identities and tenants exercise read, list, field, permission, and write boundaries. Unauthorized writes leave fixture state intact. |
+| **4. Gateway and signed traffic** | Core D through F, complete the opt-in profiles in both adapters, finish G | Each control has end-to-end coverage in core and a shared integration suite that runs against both adapter factories. TLS and signatures have real protocol checks in addition to scripted outcomes. |
+| **5. Release preparation** | Guides, runnable examples, per-operation compatibility inventory, release notes, builds, and installed-package checks | All acceptance and release gates below pass for the three target versions. |
+
+## Acceptance and release gates
+
+- **Shared end to end scenario.** Run a two-tenant invoices API. Alice signs in
+  through PKCE, reads her invoice, and sees private fields omitted for a
+  read-only role. Her valid token is denied a cross-tenant read and an admin
+  write. The client refreshes after expiry, handles revocation and the
+  configured `429` retry, and can correlate the results with redacted audit
+  events. Run equivalents against Databricks jobs or SQL and Foundry ontology
+  objects and links. Cover anonymous, valid, invalid, insufficient, and
+  combined scheme cases.
+- **Contract and SDK gates.** Run core unit and HTTP tests and both adapters'
+  unit, golden and contract suites. Preserve the existing
+  `databricks-sdk==0.57.0`, `foundry-platform-sdk==1.101.0`, and
+  `@osdk/oauth@1.16.0` regression checks unless an intentional upgrade is
+  documented. Add a pinned Databricks device-capable client or CLI and Foundry
+  Chromium fixture-login coverage. Run against loopback with deterministic
+  fixtures and clocks. Contract mismatches and missing required SDK coverage
+  block release. Audit secrets tests cover headers, bodies, query strings,
+  cookies, exceptions, and fixture export.
+- **Document the security boundary.** Ship guides, runnable examples, and an
+  inventory with upstream source, verification date, and contract test for
+  each native compatibility claim. Label simulator controls and scripted
+  responses so users can distinguish them from verification using a real
+  protocol. Use local test keys, test certificates, and fixtures throughout.
+- **Prepare all three artifacts.** Update the three versions and changelogs,
+  and set both adapters to `semblance>=0.12.0,<1.0`. Run the supported Python
+  matrix, lint and type checks, strict docs build, security checks, wheel and
+  sdist validation, and clean installations from built artifacts. Confirm the
+  final adapter wheels resolve and work with the exact 0.12.0 core wheel.
+- **Publish core first.** Once the implementation and release metadata are on
+  `main` and CI is green, publish `v0.12.0` and verify the core wheel is
+  installable from PyPI. Then publish `databricks-v0.5.0` and
+  `foundry-v0.4.0`. Verify each package from PyPI in a clean environment,
+  confirm its GitHub release, and update the roadmap status. Follow the
+  [publishing checklist](publishing.md).
