@@ -23,6 +23,7 @@ class ClusterRecord:
     libraries: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
     deleted: bool = False
+    security_owner: str | None = None
 
 
 @dataclass
@@ -193,6 +194,7 @@ class DatabricksState:
         ticks_remaining: int = 0,
         fail_after: bool = False,
         num_workers: int = 1,
+        security_owner: str | None = None,
     ) -> ClusterRecord:
         cid = cluster_id or make_id(
             "cluster", f"{cluster_name}:{self.next_seq()}", self.seed
@@ -208,6 +210,7 @@ class DatabricksState:
             ticks_remaining=ticks_remaining,
             fail_after=fail_after,
             num_workers=num_workers,
+            security_owner=security_owner,
         )
         rec.events.append({"type": state, "message": f"Cluster {state}"})
         self.clusters[cid] = rec

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from fastapi import Request
@@ -103,8 +104,68 @@ def _permits(request: Request, kind: str, key: str, access: Access) -> bool:
     return False
 
 
+def _cluster_policy_resource(
+    request: Request, payload: Mapping[str, Any], owner: str | None
+) -> dict[str, Any] | None:
+    context = security_context(request)
+    if context is None or context.policy is None:
+        return dict(payload)
+    policy = context.policy
+    tenant = request.app.state.security_tenant
+    resource = {
+        **payload,
+        "resource_kind": "clusters",
+        "owner": owner,
+        "tenant": tenant,
+    }
+    for field, value in ((policy.owner_field, owner), (policy.tenant_field, tenant)):
+        if field is None:
+            continue
+        if field in resource and resource[field] != value:
+            # A policy field cannot describe conflicting cluster attributes.
+            return None
+        resource[field] = value
+    return resource
+
+
+def _reject_policy_resource(request: Request) -> None:
+    context = security_context(request)
+    conceal = (
+        context is not None and context.policy is not None and context.policy.conceal
+    )
+    reject_resource(request, 404 if conceal else 403, "resource_denied")
+
+
+def authorize_cluster_create(
+    request: Request,
+    settings: Mapping[str, Any],
+    *,
+    owner: str | None,
+    fields: tuple[str, ...],
+) -> None:
+    resource = _cluster_policy_resource(request, settings, owner)
+    if resource is None:
+        _reject_policy_resource(request)
+    authorize_resource(request, resource, fields=fields)
+
+
+def _workspace_policy_resource(
+    request: Request, kind: str, key: str, payload: object
+) -> object | None:
+    if _ALIASES.get(kind, kind) == "clusters" and isinstance(payload, Mapping):
+        cluster = mock_from(request).state.clusters.get(key)
+        if cluster is not None:
+            return _cluster_policy_resource(request, payload, cluster.security_owner)
+    return payload
+
+
 def workspace_visible(request: Request, kind: str, key: str, payload: object) -> bool:
-    return resource_visible(request, payload) and _permits(request, kind, key, "read")
+    resource = _workspace_policy_resource(request, kind, key, payload)
+    return (
+        resource is not None
+        and resource_visible(request, resource)
+        and _permits(request, kind, key, "read")
+    )
 
 
 def require_workspace(
@@ -116,9 +177,12 @@ def require_workspace(
     payload: object | None = None,
     fields: tuple[str, ...] = (),
 ) -> None:
-    authorize_resource(
-        request, resource_key(kind, key) if payload is None else payload, fields=fields
+    resource = _workspace_policy_resource(
+        request, kind, key, resource_key(kind, key) if payload is None else payload
     )
+    if resource is None:
+        _reject_policy_resource(request)
+    authorize_resource(request, resource, fields=fields)
     if not _permits(request, kind, key, access):
         reject_resource(request, 403, "workspace_acl", key)
 
