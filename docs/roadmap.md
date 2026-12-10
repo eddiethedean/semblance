@@ -1,14 +1,17 @@
 # Roadmap
 
-## Phase 0.13 — Route models from function signatures
+## Phase 0.13 — Route models and security from function signatures
 
 **Target release:** Semblance 0.13.0.
 **Status:** Planned.
 
 - Let `SemblanceAPI` infer request and response models from a typed function
   signature. Keep `input=` and `output=` available for explicit registration.
-- Use the same request validation, response simulation, OAuth protection,
-  and OpenAPI generation for both declaration styles.
+- Declare OAuth protection and 0.12 operation policies with FastAPI's
+  `Annotated`, `Depends`, and `Security`. Reuse those dependencies on native
+  FastAPI routes and share the same policy enforcement and OpenAPI contract.
+- Keep existing decorator and profile configuration available for routes and
+  app-wide controls.
 
 See the [route signature plan](route_signature_plan.md) for inference rules,
 compatibility cases, and release checks.
