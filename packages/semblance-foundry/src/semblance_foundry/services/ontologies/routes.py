@@ -14,10 +14,12 @@ from semblance.security_adapter import (
     SecurityRoute,
     authorize_resource,
     project_resource,
+    reject_resource,
     resource_visible,
     security_context,
     security_page,
 )
+from semblance_foundry.config import FoundryProject
 from semblance_foundry.errors import FoundryError
 from semblance_foundry.ids import PageTokenCodec
 from semblance_foundry.models import (
@@ -62,8 +64,24 @@ def _page_defaults(request: Request) -> tuple[int, int]:
     return cfg.default_page_size, cfg.max_page_size
 
 
-def _require_ontology(state: FoundryState, ontology: str) -> OntologyRecord:
-    rec = state.resolve_ontology(ontology)
+def _project(request: Request, ontology: OntologyRecord) -> FoundryProject | None:
+    projects: tuple[FoundryProject, ...] = _mock(request).config.security_projects
+    return next(
+        (project for project in projects if ontology.api_name in project.ontologies),
+        None,
+    )
+
+
+def _project_visible(request: Request, ontology: OntologyRecord) -> bool:
+    project = _project(request, ontology)
+    context = security_context(request)
+    return project is None or (
+        context is not None and bool(project.view_roles & context.principal.roles)
+    )
+
+
+def _require_ontology(request: Request, ontology: str) -> OntologyRecord:
+    rec = _state(request).resolve_ontology(ontology)
     if rec is None:
         raise FoundryError(
             status_code=404,
@@ -71,6 +89,8 @@ def _require_ontology(state: FoundryState, ontology: str) -> OntologyRecord:
             error_name="OntologyNotFound",
             parameters={"ontology": ontology},
         )
+    if not _project_visible(request, rec):
+        reject_resource(request, 404, "project_visibility")
     return rec
 
 
@@ -246,7 +266,7 @@ def create_ontology_router() -> APIRouter:
         data = [
             _ontology_v2(o)
             for o in state.list_ontologies()
-            if resource_visible(request, o)
+            if _project_visible(request, o) and resource_visible(request, o)
         ]
         return ListOntologiesResponse(data=data)
 
@@ -255,7 +275,7 @@ def create_ontology_router() -> APIRouter:
         response_model=OntologyV2,
     )
     def get_ontology(request: Request, ontology: str) -> OntologyV2:
-        rec = _require_ontology(_state(request), ontology)
+        rec = _require_ontology(request, ontology)
         authorize_resource(request, rec)
         return _ontology_v2(rec)
 
@@ -271,7 +291,7 @@ def create_ontology_router() -> APIRouter:
         page_token: str | None = Query(default=None, alias="pageToken"),
     ) -> ListObjectTypesResponse:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         items = [
             item
             for item in state.list_object_types(ont.api_name)
@@ -301,7 +321,7 @@ def create_ontology_router() -> APIRouter:
         request: Request, ontology: str, objectType: str
     ) -> ObjectTypeV2:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         rec = state.get_object_type(ont.api_name, objectType)
         if rec is None:
             raise FoundryError(
@@ -327,7 +347,7 @@ def create_ontology_router() -> APIRouter:
         select: list[str] | None = Query(default=None),
     ) -> ListObjectsResponse:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         ot = state.get_object_type(ont.api_name, objectType)
         if ot is None:
             raise FoundryError(
@@ -369,7 +389,7 @@ def create_ontology_router() -> APIRouter:
         body: SearchObjectsRequest,
     ) -> ListObjectsResponse:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         ot = state.get_object_type(ont.api_name, objectType)
         if ot is None:
             raise FoundryError(
@@ -430,7 +450,7 @@ def create_ontology_router() -> APIRouter:
         select: list[str] | None = Query(default=None),
     ) -> ListObjectsResponse:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         source = state.get_object(ont.api_name, objectType, primaryKey)
         if source is None:
             raise FoundryError(
@@ -496,7 +516,7 @@ def create_ontology_router() -> APIRouter:
         select: list[str] | None = Query(default=None),
     ) -> dict[str, Any]:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         ot = state.get_object_type(ont.api_name, objectType)
         if ot is None:
             raise FoundryError(
@@ -531,7 +551,7 @@ def create_ontology_router() -> APIRouter:
         page_token: str | None = Query(default=None, alias="pageToken"),
     ) -> ListActionTypesResponse:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         items = [
             item
             for item in state.list_action_types(ont.api_name)
@@ -561,7 +581,7 @@ def create_ontology_router() -> APIRouter:
         request: Request, ontology: str, actionType: str
     ) -> ActionTypeV2:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         rec = state.get_action_type(ont.api_name, actionType)
         if rec is None:
             raise FoundryError(
@@ -585,7 +605,7 @@ def create_ontology_router() -> APIRouter:
         page_token: str | None = Query(default=None, alias="pageToken"),
     ) -> ListQueryTypesResponse:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         items = [
             item
             for item in state.list_query_types(ont.api_name)
@@ -615,7 +635,7 @@ def create_ontology_router() -> APIRouter:
         request: Request, ontology: str, queryApiName: str
     ) -> QueryTypeV2:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         rec = state.get_query_type(ont.api_name, queryApiName)
         if rec is None:
             raise FoundryError(
@@ -637,7 +657,7 @@ def create_ontology_router() -> APIRouter:
         body: ExecuteQueryRequest,
     ) -> Any:
         state = _state(request)
-        ont = _require_ontology(state, ontology)
+        ont = _require_ontology(request, ontology)
         rec = state.get_query_type(ont.api_name, queryApiName)
         if rec is None:
             raise FoundryError(
@@ -647,6 +667,14 @@ def create_ontology_router() -> APIRouter:
                 parameters={"queryApiName": queryApiName},
             )
         authorize_resource(request, rec)
+        project = _project(request, ont)
+        context = security_context(request)
+        if (
+            project is not None
+            and project.query_roles is not None
+            and (context is None or not (project.query_roles & context.principal.roles))
+        ):
+            reject_resource(request, 403, "project_query_grant")
         callback = state.query_callbacks.get(queryApiName)
         if callback is not None:
             return callback(
@@ -660,14 +688,14 @@ def create_ontology_router() -> APIRouter:
         "/api/v2/ontologies/{ontology}/actions/{actionType}/apply",
     )
     def apply_action(request: Request, ontology: str, actionType: str) -> None:
-        _require_ontology(_state(request), ontology)
+        _require_ontology(request, ontology)
         _unsupported(request, "ApplyAction")
 
     @router.post(
         "/api/v2/ontologies/{ontology}/actions/{actionType}/applyBatch",
     )
     def apply_action_batch(request: Request, ontology: str, actionType: str) -> None:
-        _require_ontology(_state(request), ontology)
+        _require_ontology(request, ontology)
         _unsupported(request, "ApplyActionBatch")
 
     return router

@@ -7,6 +7,7 @@ Not affiliated with, endorsed by, or equivalent to Palantir Foundry.
 from semblance_foundry.app import FoundryMock
 from semblance_foundry.config import (
     FoundryMockConfig,
+    FoundryProject,
     OAuthClientCredentials,
     OAuthPublicClient,
     TokenGrant,
@@ -17,6 +18,7 @@ __all__ = [
     "FoundryMock",
     "FoundryMockConfig",
     "FoundryMockContext",
+    "FoundryProject",
     "OAuthClientCredentials",
     "OAuthPublicClient",
     "TokenGrant",

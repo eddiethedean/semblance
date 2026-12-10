@@ -19,7 +19,12 @@ from semblance.security import (
     SecurityPolicy,
     SecurityProfile,
 )
-from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthPublicClient
+from semblance_foundry import (
+    FoundryMock,
+    FoundryMockConfig,
+    FoundryProject,
+    OAuthPublicClient,
+)
 
 _QUERY = "/api/v2/ontologies/acme/queries/employeesByOffice/execute"
 _OBJECTS = "/api/v2/ontologies/acme/objects/Employee"
@@ -37,14 +42,19 @@ def test_filters_objects_before_pagination_and_denies_query_before_callback() ->
         credentials=(
             FixtureCredential("a", "alice", "fixture-alice"),
             FixtureCredential("b", "bob", "fixture-bob"),
+            FixtureCredential("c", "outside", "fixture-outside"),
         ),
     )
     mock = FoundryMock(
         FoundryMockConfig(
+            security_projects=(
+                FoundryProject("demo-project", {"acme"}, {"reader"}, {"query"}),
+            ),
             security=SecurityProfile(
                 principals={
-                    "alice": Principal("alice", tenant="hq", roles={"query"}),
-                    "bob": Principal("bob", tenant="lab"),
+                    "alice": Principal("alice", tenant="hq", roles={"reader", "query"}),
+                    "bob": Principal("bob", tenant="lab", roles={"reader"}),
+                    "outside": Principal("outside", tenant="lab"),
                 },
                 schemes={"fixture": fixture_scheme},
                 default=SecurityPolicy(requirements=(("fixture",),)),
@@ -54,12 +64,8 @@ def test_filters_objects_before_pagination_and_denies_query_before_callback() ->
                         tenant_field="officeId",
                         response_projections=(ResponseProjection(PublicEmployee),),
                     ),
-                    "POST /api/v2/ontologies/{ontology}/queries/{queryApiName}/execute": SecurityPolicy(
-                        requirements=(("fixture",),),
-                        roles={"query"},
-                    ),
                 },
-            )
+            ),
         )
     ).load_bundled_fixture()
     invocations = []
@@ -81,6 +87,9 @@ def test_filters_objects_before_pagination_and_denies_query_before_callback() ->
             client.get(_OBJECTS, headers=hq, params={"pageToken": cursor}).status_code
             == 400
         )
+        outside = {"X-Fixture-Key": "fixture-outside"}
+        assert client.get("/api/v2/ontologies/acme", headers=outside).status_code == 404
+        assert client.get("/api/v2/ontologies", headers=outside).json()["data"] == []
         denied = client.post(_QUERY, headers=lab, json={"parameters": {}})
         assert denied.status_code == 403
         assert denied.json()["errorCode"] == "PERMISSION_DENIED"

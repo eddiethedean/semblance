@@ -76,6 +76,15 @@ class _OIDCTokenResponse(_OAuthTokenResponse):
     id_token: str | None = None
 
 
+class _DeviceAuthorizationResponse(BaseModel):
+    device_code: str
+    user_code: str
+    verification_uri: str
+    verification_uri_complete: str
+    expires_in: int
+    interval: int
+
+
 class _OAuthErrorResponse(BaseModel):
     error: str
     error_description: str
@@ -1235,6 +1244,7 @@ def create_oauth_router(
             realm,
             error_formatter,
             basic_auth_form_encoded=basic_auth_form_encoded,
+            endpoint_base_url=discovery.endpoint_base_url if discovery else None,
         )
     _add_identity_routes(
         router,
@@ -1501,10 +1511,26 @@ def _add_device_routes(
     error_formatter: OAuthResponseFormatter[OAuthError],
     *,
     basic_auth_form_encoded: bool,
+    endpoint_base_url: str | None,
 ) -> None:
     config = store.config
+    methods = store.engine.client_authentication_methods
 
-    @router.post(config.authorization_path)
+    @router.post(
+        config.authorization_path,
+        response_model=_DeviceAuthorizationResponse,
+        responses=_error_responses(error_formatter),
+        description=_authentication_description(methods),
+        openapi_extra=_form_openapi(
+            {
+                "type": "object",
+                "properties": {
+                    **_client_form_fields(methods),
+                    "scope": {"type": "string"},
+                },
+            }
+        ),
+    )
     async def device_authorization(request: Request) -> JSONResponse:
         try:
             form = await _read_form(request)
@@ -1519,7 +1545,7 @@ def _add_device_routes(
                 request,
                 config.verification_path,
                 route_prefix=_route_prefix(request, config.authorization_path),
-                endpoint_base_url=None,
+                endpoint_base_url=endpoint_base_url,
             )
             return JSONResponse(
                 {
@@ -1536,9 +1562,11 @@ def _add_device_routes(
             return _error_response(request, exc, realm, error_formatter)
 
     @router.get(config.verification_path, response_class=HTMLResponse)
-    async def device_verification(request: Request) -> HTMLResponse:
+    async def device_verification(
+        request: Request, user_code: str = ""
+    ) -> HTMLResponse:
         transaction = secrets.token_urlsafe(24)
-        code = html_escape(request.query_params.get("user_code", ""), quote=True)
+        code = html_escape(user_code, quote=True)
         path = urlsplit(str(request.url)).path
         result = _oauth_form_page(
             "Simulated device sign-in",

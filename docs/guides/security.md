@@ -87,7 +87,7 @@ local test harness.
 | Adapter | Configuration | What the native routes can exercise |
 |---|---|---|
 | Databricks | `DatabricksMockConfig(security=profile, security_tenant="acme", enforce_workspace_acls=True)` | Fixture personal tokens, OAuth users and service principals, workspace tenancy, and representative cluster, job, run, and SQL warehouse ACLs. Set `oauth_login` for browser login and `oauth_device` for optional device login with confirmation. |
-| Foundry | `FoundryMockConfig(security=profile, oauth_login=login)` | Multipass subjects, ontology and property visibility, lists and links, and permission checks before a query callback. Use role and resource policies for fixture-specific project access. |
+| Foundry | `FoundryMockConfig(security=profile, oauth_login=login)` | Multipass subjects, ontology and property visibility, lists and links, and permission checks before a query callback. Supply `FoundryProject` entries through `security_projects` for ontology membership and separate view and query roles. |
 
 With a profile, the adapter uses the profile for its native API routes and
 keeps the vendor error envelope and request ID. Leave the legacy `auth` option

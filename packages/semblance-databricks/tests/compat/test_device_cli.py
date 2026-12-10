@@ -22,7 +22,9 @@ _CLUSTERS = "/api/2.1/clusters/list"
 _CLI_VERSION = "Databricks CLI v1.29.0"
 
 
-def _run_cli(binary: Path, cache: Path, *args: str) -> str:
+def _run_cli(
+    binary: Path, cache: Path, *args: str, include_stderr: bool = False
+) -> str:
     docker = shutil.which("docker")
     assert docker, "Docker is required when SEMBLANCE_DATABRICKS_CLI is configured"
     result = subprocess.run(
@@ -51,7 +53,7 @@ def _run_cli(binary: Path, cache: Path, *args: str) -> str:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    return result.stdout
+    return result.stdout + result.stderr if include_stderr else result.stdout
 
 
 @pytest.mark.sdk
@@ -101,7 +103,7 @@ def test_cli_device_sign_in_reaches_protected_workspace(
         "--timeout",
         "12s",
     )
-    started = _run_cli(binary, cache, *login)
+    started = _run_cli(binary, cache, *login, include_stderr=True)
     assert origin + _VERIFY in started
     user_code = re.search(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b", started)
     assert user_code

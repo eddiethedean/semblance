@@ -79,7 +79,7 @@ class OAuthLoginConfig:
             )
             return f'<label>Test user <select name="subject">{options}</select></label>'
         return (
-            '<label>Test username <input name="subject" autocomplete="username"></label>'
+            '<label>Test username <input name="subject" autocomplete="username" required></label>'
             '<label>Test password <input type="password" name="password" '
-            'autocomplete="current-password"></label>'
+            'autocomplete="current-password" required></label>'
         )
