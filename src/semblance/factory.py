@@ -130,7 +130,7 @@ def build_list(
         return []
     if filter_by or item_visible is not None:
         target_val = input_instance.model_dump().get(filter_by) if filter_by else None
-        oversample = min(count * 5, max_generation_attempts)
+        oversample = max_generation_attempts if item_visible is not None else count * 5
         result: list[BaseModel] = []
         for _ in range(oversample):
             item = _build_with_computed(output_model, overrides, seed)

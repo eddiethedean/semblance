@@ -99,9 +99,10 @@ profile. The adapter supplies the verifier for its configured personal and
 OAuth tokens.
 
 Foundry query callbacks receive an ontology view constrained by the query policy
-and both object read policies. Use compatible credential requirements across
-those operations so the verified query identity can read permitted objects.
-The callback sees only properties allowed by all applicable projections.
+and the object and link read policies. Use compatible credential requirements
+across those operations so the verified query identity can read permitted
+objects and relationships. Object read projections shape the callback's input.
+The query response projection shapes the result returned to the client.
 
 For Databricks device fixtures, set
 `OAuthDeviceConfig(authorization_path="/oidc/v1/device/auth", verification_path="/device/verification", confirmation_required=True)`.

@@ -28,11 +28,169 @@ from semblance_foundry import (
 
 _QUERY = "/api/v2/ontologies/acme/queries/employeesByOffice/execute"
 _OBJECTS = "/api/v2/ontologies/acme/objects/Employee"
+_QUERY_POLICY = "POST /api/v2/ontologies/{ontology}/queries/{queryApiName}/execute"
+_OBJECT_POLICY = "GET /api/v2/ontologies/{ontology}/objects/{objectType}"
 _OAUTH = "/multipass/api/oauth2"
 
 
 class PublicEmployee(BaseModel):
     employee_id: str = Field(alias="employeeId")
+
+
+def test_query_projection_shapes_the_result_instead_of_its_input() -> None:
+    class Report(BaseModel):
+        count: int
+        data: list[str]
+
+    profile = SecurityProfile(
+        operations={
+            _QUERY_POLICY: SecurityPolicy(
+                requirements=((),), response_projections=(ResponseProjection(Report),)
+            ),
+        },
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+
+    def report(parameters, state):
+        employees = state.list_objects("acme", "Employee")
+        return {
+            "count": len(employees),
+            "data": [employee.primary_key for employee in employees],
+            "internal": "fixture",
+        }
+
+    mock.register_query("employeesByOffice", report)
+    with TestClient(mock.as_fastapi()) as client:
+        response = client.post(_QUERY, json={"parameters": {}})
+        assert response.status_code == 200
+        assert response.json() == {"count": 4, "data": ["1", "2", "3", "4"]}
+        assert response.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.parametrize(
+    "query_requirements", [(("first",), ("read",)), (("read",), ("first",))]
+)
+def test_query_reads_choose_a_verified_credential_and_keep_validated_properties(
+    query_requirements: tuple[tuple[str, ...], ...],
+) -> None:
+    class Metadata(BaseModel):
+        code: int
+        team: str
+
+    class DetailMetadata(BaseModel):
+        code: int
+        title: str
+
+    class Employee(BaseModel):
+        employee_id: int = Field(alias="employeeId")
+        metadata: Metadata
+
+    class EmployeeDetail(BaseModel):
+        employee_id: int = Field(alias="employeeId")
+        metadata: DetailMetadata
+        name: str
+
+    profile = SecurityProfile(
+        principals={"reader": Principal("reader")},
+        schemes={
+            name: CredentialScheme(
+                "api_key",
+                name=f"X-{name}",
+                credentials=(FixtureCredential(name, "reader", name, scopes=scopes),),
+            )
+            for name, scopes in (("first", set()), ("read", {"employees"}))
+        },
+        operations={
+            _QUERY_POLICY: SecurityPolicy(requirements=query_requirements),
+            _OBJECT_POLICY: SecurityPolicy(
+                requirements=(("read",),),
+                scopes={"employees"},
+                response_projections=(ResponseProjection(Employee),),
+            ),
+            _OBJECT_POLICY + "/{primaryKey}": SecurityPolicy(
+                requirements=(("read",),),
+                scopes={"employees"},
+                response_projections=(ResponseProjection(EmployeeDetail),),
+            ),
+        },
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    for employee in mock.state.list_objects("acme", "Employee"):
+        employee.properties["metadata"] = {
+            "code": "7",
+            "team": "hq",
+            "title": "engineer",
+        }
+    mock.register_query(
+        "employeesByOffice",
+        lambda parameters, state: {
+            "value": [row.properties for row in state.list_objects("acme", "Employee")]
+        },
+    )
+    with TestClient(mock.as_fastapi(), headers={"X-first": "first"}) as client:
+        response = client.post(
+            _QUERY, headers={"X-read": "read"}, json={"parameters": {}}
+        )
+        assert response.status_code == 200
+        assert response.json() == {
+            "value": [{"employeeId": n, "metadata": {"code": 7}} for n in range(1, 5)]
+        }
+        assert client.post(_QUERY, json={"parameters": {}}).json() == {"value": []}
+
+
+def test_query_links_follow_link_endpoint_operation_and_resource_grants() -> None:
+    scheme = CredentialScheme(
+        "api_key",
+        name="X-Reader",
+        credentials=tuple(
+            FixtureCredential(name, name, name) for name in ("reader", "linked")
+        ),
+    )
+    profile = SecurityProfile(
+        principals={
+            "reader": Principal("reader"),
+            "linked": Principal("linked", roles={"links"}),
+        },
+        schemes={"reader": scheme},
+        default=SecurityPolicy(requirements=(("reader",),)),
+        operations={
+            _OBJECT_POLICY + "/{primaryKey}/links/{linkType}": SecurityPolicy(
+                requirements=(("reader",),),
+                roles={"links"},
+                resource_check=lambda context, obj: obj["primary_key"] != "lab",
+            ),
+        },
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    mock.register_query(
+        "employeesByOffice",
+        lambda parameters, state: {
+            "value": [
+                [member.primary_key, office.primary_key]
+                for member in state.list_objects("acme", "Employee")
+                for office in state.linked_objects(
+                    "acme", "Employee", member.primary_key, "worksAt"
+                )
+            ]
+        },
+    )
+    with TestClient(mock.as_fastapi()) as client:
+        reader = {"X-Reader": "reader"}
+        linked = {"X-Reader": "linked"}
+        assert client.get(_OBJECTS + "/1", headers=reader).status_code == 200
+        assert (
+            client.get(_OBJECTS + "/1/links/worksAt", headers=reader).status_code == 403
+        )
+        assert client.post(_QUERY, headers=reader, json={"parameters": {}}).json() == {
+            "value": [],
+        }
+        assert (
+            client.get(_OBJECTS + "/3/links/worksAt", headers=linked).json()["data"]
+            == []
+        )
+        assert client.post(_QUERY, headers=linked, json={"parameters": {}}).json() == {
+            "value": [["1", "hq"], ["2", "hq"]],
+        }
 
 
 def test_filters_objects_before_pagination_and_denies_query_before_callback() -> None:

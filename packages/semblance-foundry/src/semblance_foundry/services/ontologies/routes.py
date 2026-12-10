@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any, cast
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 
 from semblance.security import SecurityError, SecurityRuntime
@@ -49,6 +50,7 @@ from semblance_foundry.state import (
 )
 
 _OBJECT_PATH = "/api/v2/ontologies/{ontology}/objects/{objectType}"
+_LINK_PATH = f"{_OBJECT_PATH}/{{primaryKey}}/links/{{linkType}}"
 
 
 def _mock(request: Request) -> Any:
@@ -179,39 +181,52 @@ def _scoped_query_state(
             for reader in readers
         ):
             continue
-        properties = rec.properties
+        projected: dict[str, Any] | None = None
         try:
-            for reader in (context, *readers):
+            for reader in readers:
                 if (
                     reader is not None
                     and reader.policy
                     and reader.policy.response_projections
                 ):
                     allowed = jsonable_encoder(runtime.project(reader, rec.properties))
-                    properties = _intersect_properties(
-                        jsonable_encoder(properties), allowed
+                    projected = (
+                        allowed
+                        if projected is None
+                        else _intersect_properties(projected, allowed)
                     )
         except SecurityError as exc:
             if exc.reason != "invalid_response_projection":
                 raise
             # An ontology may contain types outside a configured projection.
             continue
-        scoped.objects[object_key] = replace(rec, properties=deepcopy(properties))
+        scoped.objects[object_key] = replace(
+            rec, properties=deepcopy(rec.properties if projected is None else projected)
+        )
     scoped.object_types = {
         key: deepcopy(rec)
         for key, rec in state.object_types.items()
         if key[0] == ontology and resource_visible(request, rec)
     }
-    for key, link in state.link_types.items():
-        if key[0] != ontology or not resource_visible(request, link):
-            continue
-        pairs = [
-            (src, dst)
-            for src, dst in link.pairs
-            if (ontology, link.from_object_type, src) in scoped.objects
-            and (ontology, link.to_object_type, dst) in scoped.objects
-        ]
-        scoped.link_types[key] = replace(link, pairs=pairs)
+    link_reader = runtime.read_context(context, f"GET {_LINK_PATH}")
+    if link_reader is not None:
+        readable = {
+            key
+            for key in scoped.objects
+            if runtime.visible(
+                link_reader, resource=_object_resource(state.objects[key])
+            )
+        }
+        for key, link in state.link_types.items():
+            if key[0] != ontology or not resource_visible(request, link):
+                continue
+            pairs = [
+                (src, dst)
+                for src, dst in link.pairs
+                if (ontology, link.from_object_type, src) in readable
+                and (ontology, link.to_object_type, dst) in readable
+            ]
+            scoped.link_types[key] = replace(link, pairs=pairs)
     return scoped
 
 
@@ -481,7 +496,7 @@ def create_ontology_router() -> APIRouter:
         )
 
     @router.get(
-        "/api/v2/ontologies/{ontology}/objects/{objectType}/{primaryKey}/links/{linkType}",
+        _LINK_PATH,
         response_model=ListObjectsResponse,
         response_model_exclude_none=True,
     )
@@ -698,6 +713,7 @@ def create_ontology_router() -> APIRouter:
     )
     def execute_query(
         request: Request,
+        response: Response,
         ontology: str,
         queryApiName: str,
         body: ExecuteQueryRequest,
@@ -722,13 +738,22 @@ def create_ontology_router() -> APIRouter:
         ):
             reject_resource(request, 403, "project_query_grant")
         callback = state.query_callbacks.get(queryApiName)
-        if callback is not None:
-            return callback(
-                body.parameters, _scoped_query_state(request, state, ont.api_name)
-            )
-        if rec.static_result is not None:
-            return rec.static_result
-        return {"value": None}
+        result = (
+            callback(body.parameters, _scoped_query_state(request, state, ont.api_name))
+            if callback is not None
+            else rec.static_result
+        )
+        if result is None and callback is None:
+            result = {"value": None}
+        if isinstance(result, Mapping):
+            if (
+                context is not None
+                and context.policy
+                and context.policy.response_projections
+            ):
+                response.headers["cache-control"] = "private, no-store"
+            return project_resource(request, result)
+        return result
 
     @router.post(
         "/api/v2/ontologies/{ontology}/actions/{actionType}/apply",
