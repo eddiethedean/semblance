@@ -111,7 +111,9 @@ def test_client_grant_configuration_is_validated() -> None:
             allow_client_credentials=False,
             grant_types=("client_credentials",),
         )
-    with pytest.raises(ValueError, match="require authorization-code grants"):
+    with pytest.raises(
+        ValueError, match="require authorization-code or device-code grants"
+    ):
         ClientRegistration(
             "browser",
             redirect_uris=(_REDIRECT,),

@@ -68,7 +68,9 @@ lists only enabled grants, and the authorize route is omitted when
 `authorization_code` is disabled. Each `ClientRegistration` can further limit
 its own `grant_types`. The issuer and client lists are intersected. When a
 client leaves `grant_types` unset, its existing capabilities are inferred from
-its secret, callback URIs, and `allow_client_credentials` setting.
+its secret, callback URIs, and `allow_client_credentials` setting. Device
+authorization requires `DEVICE_GRANT` from `semblance.oauth` in both lists
+and a configured device router. See [device fixture setup](security.md#sign-in-and-exercise-credential-failures).
 
 Set `OAuthPolicy.client_authentication_methods` to choose the authentication
 methods accepted by the issuer: `client_secret_basic`, `client_secret_post`,
@@ -182,7 +184,7 @@ authentication methods, and scopes it may use.
 | `rotate_refresh_tokens` | `True` | Replace a refresh token after use. Set `False` to reuse it until its original deadline. |
 | `refresh_absolute_ttl` | `None` | Maximum refresh-session age in seconds; requires rotation and must be at least `refresh_idle_ttl`. |
 | `allow_refresh_scope_in_client_credentials` | `True` | Accept the refresh scope in client-credentials requests (it is removed from the access token). Set `False` to reject it. |
-| `grant_types` | all three supported grants | Issuer grants: `client_credentials`, `authorization_code`, and `refresh_token`. Refresh requires authorization code. |
+| `grant_types` | `client_credentials`, `authorization_code`, and `refresh_token` | Add `DEVICE_GRANT` to enable device authorization. `refresh_token` requires `authorization_code` or `DEVICE_GRANT`. |
 | `client_authentication_methods` | Basic, form, and `none` | Issuer methods: `client_secret_basic`, `client_secret_post`, and `none`. |
 
 The four lifetime arguments are required. The default grant and authentication
@@ -197,7 +199,7 @@ method sets above are intersected with each client's capabilities.
 | `redirect_uris` | `()` | Exact HTTP(S) callback URIs for authorization-code clients. |
 | `scopes` | `None` | Allowed scope list and defaults for authorization requests with no requested scopes. If set, requested resource scopes outside the list are rejected; if omitted, requested scopes are not restricted by the registration. The issuer's configured `refresh_scope` is handled separately and can be requested even when it is absent from this list. |
 | `allow_client_credentials` | `True` | Enables client credentials for a confidential client when `grant_types` is inferred. |
-| `grant_types` | inferred | Optional per-client grant allow-list. Otherwise, a secret enables client credentials when allowed, and a registered callback enables authorization code and refresh. |
+| `grant_types` | inferred | Optional per-client grant allow-list. A secret enables inferred client credentials when allowed, and a registered callback enables inferred authorization code and refresh. Device authorization requires an explicit `DEVICE_GRANT` entry. |
 | `client_authentication_methods` | inferred | Optional per-client method allow-list. Defaults to Basic and form for confidential clients, and `none` for public clients. |
 
 Public clients must use `none`; confidential clients must use a secret

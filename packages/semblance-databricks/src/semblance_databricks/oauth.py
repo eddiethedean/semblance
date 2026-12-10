@@ -8,9 +8,11 @@ from time import monotonic
 from fastapi import APIRouter, Request
 
 from semblance.oauth import (
+    DEVICE_GRANT,
     ClientRegistration,
     OAuthAccess,
     OAuthEngine,
+    OAuthGrantType,
     OAuthPolicy,
 )
 from semblance.oauth_http import (
@@ -66,9 +68,17 @@ class DatabricksOAuth:
                 redirect_uris=client.redirect_uris,
                 scopes=_WORKSPACE_SCOPES,
                 allow_client_credentials=client.allows_client_credentials,
+                grant_types=client.grant_types,
             )
             for client in clients
         )
+        grants: tuple[OAuthGrantType, ...] = (
+            "client_credentials",
+            "authorization_code",
+            "refresh_token",
+        )
+        if device is not None:
+            grants = (*grants, DEVICE_GRANT)
         self._engine = OAuthEngine(
             registrations,
             OAuthPolicy(
@@ -80,6 +90,7 @@ class DatabricksOAuth:
                 rotate_refresh_tokens=refresh_token_rotation,
                 refresh_absolute_ttl=absolute_session_ttl,
                 allow_refresh_scope_in_client_credentials=False,
+                grant_types=grants,
             ),
             clock=clock or monotonic,
             oidc=oidc,

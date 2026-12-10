@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+from dataclasses import replace
 from hashlib import sha256
 from urllib.parse import parse_qs, urlsplit
 
@@ -13,10 +14,17 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from semblance import SemblanceAPI
-from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
+from semblance.oauth import (
+    ClientRegistration,
+    OAuthEngine,
+    OAuthError,
+    OAuthGrantType,
+    OAuthPolicy,
+)
 from semblance.oauth_device import DEVICE_GRANT
 from semblance.oauth_http import (
     OAuthDeviceConfig,
+    OAuthDiscoveryConfig,
     OAuthLoginConfig,
     OAuthTestUser,
     create_oauth_router,
@@ -282,11 +290,26 @@ def test_oidc_discovery_token_type_nonce_and_key_rotation() -> None:
 
 
 @pytest.mark.parametrize("confirmation_required", [False, True])
+@pytest.mark.parametrize(
+    ("issuer_refresh", "client_refresh"), [(True, True), (True, False), (False, True)]
+)
 def test_device_grant_binds_client_subject_and_optional_confirmation(
     confirmation_required: bool,
+    issuer_refresh: bool,
+    client_refresh: bool,
 ) -> None:
     now = [0.0]
-    engine = OAuthEngine(_CLIENTS, _POLICY, clock=lambda: now[0])
+    issuer_grants = (
+        (DEVICE_GRANT, "refresh_token") if issuer_refresh else (DEVICE_GRANT,)
+    )
+    client_grants = (
+        (DEVICE_GRANT, "refresh_token") if client_refresh else (DEVICE_GRANT,)
+    )
+    browser = replace(_CLIENTS[0], redirect_uris=(), grant_types=client_grants)
+    reader = replace(_CLIENTS[1], grant_types=(DEVICE_GRANT,))
+    policy = replace(_POLICY, grant_types=(*issuer_grants, "client_credentials"))
+    allow_refresh = issuer_refresh and client_refresh
+    engine = OAuthEngine((browser, reader), policy, clock=lambda: now[0])
     login = OAuthLoginConfig((OAuthTestUser("alice"),), mode="picker")
     device = OAuthDeviceConfig(confirmation_required=confirmation_required)
     with _client(engine, login, device) as client:
@@ -352,9 +375,19 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
         success = client.post("/oauth/token", data=token_form)
         assert success.status_code == 200, success.text
         body = success.json()
-        assert body["refresh_token"]
+        assert ("refresh_token" in body) is allow_refresh
         access = engine.resolve_access_token(body["access_token"])
         assert access and access.subject == "alice" and access.user_authenticated
+        if allow_refresh:
+            refreshed = client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": "browser",
+                    "refresh_token": body["refresh_token"],
+                },
+            )
+            assert refreshed.status_code == 200, refreshed.text
         assert (
             client.post("/oauth/token", data=token_form).json()["error"]
             == "invalid_grant"
@@ -369,3 +402,83 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
             data={**token_form, "device_code": expiration_details["device_code"]},
         )
         assert expired.json()["error"] == "expired_token"
+
+
+@pytest.mark.parametrize(
+    ("grant_types", "allowlist"),
+    [(None, ()), (("client_credentials",), ("reader",)), ((DEVICE_GRANT,), ("other",))],
+)
+def test_device_endpoints_require_client_grant_and_allowlist(
+    grant_types: tuple[OAuthGrantType, ...] | None,
+    allowlist: tuple[str, ...],
+) -> None:
+    reader = replace(_CLIENTS[1], grant_types=grant_types)
+    policy = replace(_POLICY, grant_types=(DEVICE_GRANT, "client_credentials"))
+    engine = OAuthEngine((reader,), policy)
+    device = OAuthDeviceConfig(allowed_client_ids=allowlist)
+    credentials = {"client_id": reader.client_id, "client_secret": "local-reader"}
+    with _client(engine, device=device) as client:
+        start = client.post(device.authorization_path, data=credentials)
+        assert start.json()["error"] == "unauthorized_client"
+        poll = client.post(
+            "/oauth/token",
+            data={**credentials, "grant_type": DEVICE_GRANT, "device_code": "unknown"},
+        )
+        assert poll.json()["error"] == "unauthorized_client"
+    if DEVICE_GRANT not in (grant_types or ()):
+        handle = engine.authenticate(reader.client_id, credentials["client_secret"])
+        with pytest.raises(OAuthError) as denied:
+            engine.issue_device_token(
+                handle, subject="alice", scopes=("read",), generation=0
+            )
+        assert denied.value.error == "unauthorized_client"
+
+
+@pytest.mark.parametrize(
+    ("grants", "router_enabled"),
+    [
+        (_POLICY.grant_types, True),
+        ((*_POLICY.grant_types, DEVICE_GRANT), False),
+        ((DEVICE_GRANT,), False),
+    ],
+)
+def test_device_discovery_and_token_endpoint_require_issuer_and_router_opt_in(
+    grants: tuple[OAuthGrantType, ...],
+    router_enabled: bool,
+) -> None:
+    reader = replace(_CLIENTS[1], grant_types=(DEVICE_GRANT,))
+    engine = OAuthEngine((reader,), replace(_POLICY, grant_types=grants))
+    device = OAuthDeviceConfig()
+    app = FastAPI()
+    app.include_router(
+        create_oauth_router(
+            engine,
+            login=_LOGIN if router_enabled else None,
+            device=device if router_enabled else None,
+            discovery=OAuthDiscoveryConfig(
+                ("/.well-known/oauth-authorization-server",)
+            ),
+        )
+    )
+    with TestClient(app) as client:
+        discovery = client.get("/.well-known/oauth-authorization-server").json()
+        assert "device_authorization_endpoint" not in discovery
+        assert DEVICE_GRANT not in discovery["grant_types_supported"]
+        assert client.post(device.authorization_path).status_code == 404
+        assert client.get(device.verification_path).status_code == 404
+        schema = app.openapi()["paths"]["/oauth/token"]["post"]["requestBody"][
+            "content"
+        ]["application/x-www-form-urlencoded"]["schema"]
+        assert "device_code" not in schema.get("properties", {})
+        if grants == (DEVICE_GRANT,):
+            assert schema == {"not": {}}
+        token = client.post(
+            "/oauth/token",
+            data={
+                "client_id": reader.client_id,
+                "client_secret": "local-reader",
+                "grant_type": DEVICE_GRANT,
+                "device_code": "unknown",
+            },
+        )
+        assert token.json()["error"] == "unsupported_grant_type"

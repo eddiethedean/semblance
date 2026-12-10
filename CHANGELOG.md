@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add fixture OAuth login, device authorization, and optional JWT/OIDC and HTTP Message Signatures.
 - Simulate quotas, request and browser controls, mutual TLS, and signed webhook delivery.
 
+### Fixed
+
+- Require issuer and client opt-in for device authorization. Existing Databricks
+  device fixtures must list the device grant on the relevant client registration.
+
 ## [0.11.0] - 2026-12-10
 
 ### Added

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from math import ceil
 from threading import Lock
 from time import monotonic
-from typing import Literal
+from typing import Final, Literal
 from urllib.parse import urlsplit
 from weakref import WeakSet
 
@@ -23,6 +23,7 @@ __all__ = [
     "AuthenticatedClient",
     "AuthorizationRequest",
     "ClientRegistration",
+    "DEVICE_GRANT",
     "OAuthAccess",
     "OAuthEngine",
     "OAuthError",
@@ -32,16 +33,24 @@ __all__ = [
     "TokenSet",
 ]
 
-OAuthGrantType = Literal["authorization_code", "client_credentials", "refresh_token"]
+DEVICE_GRANT: Final = "urn:ietf:params:oauth:grant-type:device_code"
+OAuthGrantType = Literal[
+    "authorization_code",
+    "client_credentials",
+    "refresh_token",
+    "urn:ietf:params:oauth:grant-type:device_code",
+]
 OAuthClientAuthenticationMethod = Literal[
     "none", "client_secret_basic", "client_secret_post"
 ]
 
-_OAUTH_GRANT_TYPES: tuple[OAuthGrantType, ...] = (
+_DEFAULT_GRANT_TYPES: tuple[OAuthGrantType, ...] = (
     "client_credentials",
     "authorization_code",
     "refresh_token",
 )
+_OAUTH_GRANT_TYPES = (*_DEFAULT_GRANT_TYPES, DEVICE_GRANT)
+_DELEGATED_GRANT_TYPES = ("authorization_code", DEVICE_GRANT)
 _OAUTH_CLIENT_AUTHENTICATION_METHODS: tuple[OAuthClientAuthenticationMethod, ...] = (
     "client_secret_basic",
     "client_secret_post",
@@ -83,7 +92,7 @@ class OAuthPolicy:
     refresh_absolute_ttl: int | None = field(default=None, kw_only=True)
     allow_refresh_scope_in_client_credentials: bool = field(default=True, kw_only=True)
     grant_types: tuple[OAuthGrantType, ...] = field(
-        default=_OAUTH_GRANT_TYPES, kw_only=True
+        default=_DEFAULT_GRANT_TYPES, kw_only=True
     )
     client_authentication_methods: tuple[OAuthClientAuthenticationMethod, ...] = field(
         default=_OAUTH_CLIENT_AUTHENTICATION_METHODS, kw_only=True
@@ -111,12 +120,11 @@ class OAuthPolicy:
             supported=_OAUTH_GRANT_TYPES,
             allow_empty=False,
         )
-        if (
-            "refresh_token" in self.grant_types
-            and "authorization_code" not in self.grant_types
+        if "refresh_token" in self.grant_types and not any(
+            grant in self.grant_types for grant in _DELEGATED_GRANT_TYPES
         ):
             raise ValueError(
-                "OAuth refresh-token grants require authorization-code grants"
+                "OAuth refresh-token grants require authorization-code or device-code grants"
             )
         _validate_options(
             self.client_authentication_methods,
@@ -173,12 +181,11 @@ class ClientRegistration:
                 raise ValueError(
                     "OAuth client-credentials grant requires a confidential client enabled for the grant"
                 )
-            if (
-                "refresh_token" in self.grant_types
-                and "authorization_code" not in self.grant_types
+            if "refresh_token" in self.grant_types and not any(
+                grant in self.grant_types for grant in _DELEGATED_GRANT_TYPES
             ):
                 raise ValueError(
-                    "OAuth client refresh-token grants require authorization-code grants"
+                    "OAuth client refresh-token grants require authorization-code or device-code grants"
                 )
         if self.client_authentication_methods is not None:
             _validate_options(
@@ -570,6 +577,8 @@ class OAuthEngine:
     ) -> bool:
         if client.grant_types is not None:
             return grant_type in client.grant_types
+        if grant_type == DEVICE_GRANT:
+            return False
         if grant_type == "client_credentials":
             return client.client_secret is not None and client.allow_client_credentials
         if grant_type == "authorization_code":
@@ -784,6 +793,11 @@ class OAuthEngine:
     def _client_subject(self, client_id: str) -> str:
         return self._client_subjects.get(client_id, client_id)
 
+    def _require_device_client(self, handle: AuthenticatedClient) -> ClientRegistration:
+        client = self._require_client(handle)
+        self._require_grant(client, DEVICE_GRANT)
+        return client
+
     def device_scopes(
         self,
         handle: AuthenticatedClient,
@@ -791,8 +805,8 @@ class OAuthEngine:
         *,
         use_defaults: bool = True,
     ) -> tuple[str, ...]:
-        """Validate requested device-code scopes for a registered and authenticated client."""
-        client = self._require_client(handle)
+        """Validate requested device-code scopes for an eligible client."""
+        client = self._require_device_client(handle)
         scopes = self._validate_scopes(client, requested, use_defaults=use_defaults)
         if (
             self.refresh_scope is not None
