@@ -6,11 +6,18 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from semblance.security_adapter import SecurityRoute, authorize_resource, security_page
+from semblance.security_adapter import (
+    SecurityRoute,
+    authorize_resource,
+    reject_resource,
+    security_context,
+    security_page,
+)
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object, require_int
 from semblance_databricks.pagination import paginate
 from semblance_databricks.security import (
+    actor,
     creator_acl,
     require_workspace,
     resource_key,
@@ -21,6 +28,28 @@ from semblance_databricks.services.deps import (
     require_fail_stage,
     stub_unimplemented,
 )
+
+
+def _authorize_create(
+    request: Request, settings: dict[str, Any], submitted_fields: tuple[str, ...]
+) -> None:
+    context = security_context(request)
+    if context is None or context.policy is None:
+        return
+    policy = context.policy
+    owner = actor(request)
+    tenant = request.app.state.security_tenant
+    resource = {
+        **settings,
+        "resource_kind": "clusters",
+        "owner": owner,
+        "tenant": tenant,
+    }
+    for field, value in ((policy.owner_field, owner), (policy.tenant_field, tenant)):
+        if field is not None and resource.setdefault(field, value) != value:
+            # A policy field cannot describe conflicting cluster attributes.
+            reject_resource(request, 404 if policy.conceal else 403, "resource_denied")
+    authorize_resource(request, resource, fields=submitted_fields)
 
 
 def create_clusters_router() -> APIRouter:
@@ -108,20 +137,37 @@ def create_clusters_router() -> APIRouter:
         require_fail_stage(request, "before_validate")
         mock = mock_from(request)
         body = await json_object(request, mock.config.max_json_body_bytes)
-        authorize_resource(
-            request, {"resource_kind": "clusters", **body}, fields=tuple(body)
+        cluster_name = str(body.get("cluster_name", "cluster"))
+        spark_version = str(body.get("spark_version", "13.3.x-scala2.12"))
+        node_type_id = str(body.get("node_type_id", "i3.xlarge"))
+        startup_delay = require_int(
+            body.get("startup_delay_ticks"), 1, "startup_delay_ticks"
+        )
+        startup_failure = bool(body.get("startup_failure", False))
+        num_workers = require_int(body.get("num_workers"), 1, "num_workers")
+        initial_state = "PENDING"
+        _authorize_create(
+            request,
+            {
+                "cluster_name": cluster_name,
+                "spark_version": spark_version,
+                "node_type_id": node_type_id,
+                "startup_delay_ticks": startup_delay,
+                "startup_failure": startup_failure,
+                "num_workers": num_workers,
+                "state": initial_state,
+            },
+            tuple(body),
         )
         require_fail_stage(request, "before_write")
         rec = mock.state.add_cluster(
-            str(body.get("cluster_name", "cluster")),
-            spark_version=str(body.get("spark_version", "13.3.x-scala2.12")),
-            node_type_id=str(body.get("node_type_id", "i3.xlarge")),
-            state="PENDING",
-            ticks_remaining=require_int(
-                body.get("startup_delay_ticks"), 1, "startup_delay_ticks"
-            ),
-            fail_after=bool(body.get("startup_failure", False)),
-            num_workers=require_int(body.get("num_workers"), 1, "num_workers"),
+            cluster_name,
+            spark_version=spark_version,
+            node_type_id=node_type_id,
+            state=initial_state,
+            ticks_remaining=startup_delay,
+            fail_after=startup_failure,
+            num_workers=num_workers,
         )
         acl = creator_acl(request)
         if acl:

@@ -1,10 +1,14 @@
 """Workspace authorization through the shared profile and native ACLs."""
 
+from copy import deepcopy
+
+import pytest
 from fastapi.testclient import TestClient
 
 from semblance.security import (
     CredentialScheme,
     Principal,
+    SecurityContext,
     SecurityPolicy,
     SecurityProfile,
 )
@@ -148,3 +152,134 @@ def test_acl_levels_follow_cluster_job_and_warehouse_operations() -> None:
         result = client.get(f"{sql}/{started.json()['statement_id']}", headers=headers)
         assert result.status_code == 200
         assert result.json()["result"] == started.json()["result"]
+
+
+@pytest.mark.parametrize("api_version", ["2.0", "2.1"])
+def test_cluster_create_uses_validated_settings_and_verified_identity(
+    api_version: str,
+) -> None:
+    seen: list[object] = []
+
+    def inspect_settings(context: SecurityContext, resource: object) -> bool:
+        seen.append(resource)
+        return True
+
+    profile = SecurityProfile(
+        principals={
+            "member": Principal("member", tenant="acme"),
+            "outsider": Principal("outsider", tenant="other"),
+        },
+        schemes={"workspace": CredentialScheme("oauth")},
+        default=SecurityPolicy(
+            requirements=(("workspace",),),
+            owner_field="creator_user_name",
+            tenant_field="workspace_id",
+            resource_check=inspect_settings,
+            write_roles={"owner": {"cluster_admin"}},
+        ),
+    )
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            security=profile,
+            security_tenant="acme",
+            enforce_workspace_acls=True,
+            tokens=(
+                TokenGrant("fixture-member", subject="member"),
+                TokenGrant("fixture-outsider", subject="outsider"),
+            ),
+        )
+    ).load_bundled_fixture()
+    assert mock.security is not None
+    original_clusters = deepcopy(mock.state.clusters)
+    original_permissions = deepcopy(mock.state.permissions)
+    original_revision = mock.state.revision
+    path = f"/api/{api_version}/clusters/create"
+    settings = {
+        "cluster_name": "policy-cluster",
+        "num_workers": "2",
+        "startup_delay_ticks": "3",
+        "creator_user_name": "submitted-owner",
+        "workspace_id": "submitted-workspace",
+        "resource_kind": "submitted-kind",
+        "state": "RUNNING",
+    }
+
+    with TestClient(mock.as_fastapi()) as client:
+        wrong_tenant = client.post(
+            path, headers=_bearer("fixture-outsider"), json=settings
+        )
+        assert wrong_tenant.status_code == 403
+        assert mock.security.audit_events[-1].reason == "workspace_tenant"
+
+        protected_field = client.post(
+            path, headers=_bearer("fixture-member"), json={**settings, "owner": "other"}
+        )
+        assert protected_field.status_code == 403
+        assert mock.security.audit_events[-1].reason == "write_field_denied"
+
+        checks_before_invalid = len(seen)
+        invalid = client.post(
+            path,
+            headers=_bearer("fixture-member"),
+            json={**settings, "num_workers": "bad"},
+        )
+        assert invalid.status_code == 400
+        assert len(seen) == checks_before_invalid
+        assert mock.state.clusters == original_clusters
+        assert mock.state.permissions == original_permissions
+        assert mock.state.revision == original_revision
+
+        created = client.post(path, headers=_bearer("fixture-member"), json=settings)
+        assert created.status_code == 200
+        cluster_id = created.json()["cluster_id"]
+
+    assert seen[-1] == {
+        "cluster_name": "policy-cluster",
+        "spark_version": "13.3.x-scala2.12",
+        "node_type_id": "i3.xlarge",
+        "num_workers": 2,
+        "startup_delay_ticks": 3,
+        "startup_failure": False,
+        "state": "PENDING",
+        "resource_kind": "clusters",
+        "owner": "member",
+        "creator_user_name": "member",
+        "tenant": "acme",
+        "workspace_id": "acme",
+    }
+    record = mock.state.clusters[cluster_id]
+    assert (record.num_workers, record.ticks_remaining, record.state) == (
+        2,
+        3,
+        "PENDING",
+    )
+    assert mock.state.permissions[("clusters", cluster_id)]["access_control_list"] == [
+        {"user_name": "member", "all_permissions": [{"permission_level": "CAN_MANAGE"}]}
+    ]
+
+
+def test_cluster_create_tenant_policy_requires_configured_workspace_tenant() -> None:
+    profile = SecurityProfile(
+        principals={"member": Principal("member", tenant="acme")},
+        schemes={"workspace": CredentialScheme("oauth")},
+        default=SecurityPolicy(
+            requirements=(("workspace",),), tenant_field="workspace_id"
+        ),
+    )
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            security=profile,
+            tokens=(TokenGrant("fixture-member", subject="member"),),
+        )
+    )
+    assert mock.security is not None
+    with TestClient(mock.as_fastapi()) as client:
+        denied = client.post(
+            "/api/2.1/clusters/create",
+            headers=_bearer("fixture-member"),
+            json={"cluster_name": "policy-cluster"},
+        )
+    assert denied.status_code == 403
+    assert mock.security.audit_events[-1].reason == "resource_denied"
+    assert mock.state.clusters == {}
+    assert mock.state.permissions == {}
