@@ -96,6 +96,31 @@ refresh. Build on those flows and keep the existing entry points usable. See the
 | **F. Signed requests and webhooks** | Provide a signer and verifier for HTTP Message Signatures, an HMAC webhook profile that signs exact bounded body bytes, and configurable timestamp, replay, and key rotation rules. Add representative Stripe and GitHub webhook fixtures and an AWS SigV4 adapter for mock requests that need that wire format. Cover inbound verification and outbound signed deliveries, including invalid payloads, duplicate events, retry, and out-of-order delivery. Keep partner-specific signing behind a typed extension point. [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421.html) · [Stripe webhooks](https://docs.stripe.com/webhooks) · [GitHub webhooks](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks) · [AWS SigV4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv.html) |
 | **G. Audit, contracts, and tooling** | Emit structured security events with request ID, principal, action, resource, result, reason, and simulated time. Expose test assertions and reset without disclosing secrets. Document challenges, status codes, headers, and request and response shapes. Add typed hooks for credential verification, resource authorization, signing, gateway decisions, and audit. Document a runnable multi-tenant example, protocol versus scenario mode, migration from legacy flags, and adding a vendor profile. [OWASP logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html) |
 
+## Optional Python dependencies
+
+Keep the base installs of core and both adapters on their existing dependency
+sets apart from the core version upgrade. Add two core extras for the
+protocols that need dedicated libraries.
+
+| Core extra | Dependency | Feature |
+|---|---|---|
+| `semblance[oidc]` | `PyJWT[crypto]` | Asymmetric JWT signing and verification for access tokens and OIDC ID tokens, with public keys exposed through JWKS. [PyJWT installation](https://pyjwt.readthedocs.io/en/stable/installation.html) |
+| `semblance[signatures]` | `http-message-signatures` | RFC 9421 signature header parsing, signing, and verification. [Package documentation](https://pypi.org/project/http-message-signatures/) |
+
+Use the existing stack and Python standard library for fixture login, opaque
+OAuth, API keys, Basic auth, server-side sessions, policy enforcement, quotas,
+audit, HMAC webhooks, and standard AWS SigV4. Use Uvicorn and Python's `ssl`
+with supplied test certificates for HTTPS and mutual TLS. If a helper for
+generating test certificates ships, give it a separate extra that declares
+`cryptography` directly. Keep any AWS SDK interoperability tools in test
+dependencies.
+
+Databricks and Foundry use the same core extras for their optional simulator
+profiles. Document the core extra alongside the adapter install. When a profile
+requires an extra that is absent, fail during configuration with the exact
+install command. Load the optional libraries only when their features are
+enabled.
+
 ## Databricks 0.5.0
 
 - Extend the existing workspace OAuth routes and discovery profile. Support
@@ -196,6 +221,12 @@ refresh. Build on those flows and keep the existing entry points usable. See the
   matrix, lint and type checks, strict docs build, security checks, wheel and
   sdist validation, and clean installations from built artifacts. Confirm the
   final adapter wheels resolve and work with the exact 0.12.0 core wheel.
+- **Verify optional installs.** In clean environments, verify that the base
+  wheels import and run the default flows for all three packages without the
+  optional libraries. Verify each core extra separately and both together
+  against the built wheels. Exercise each optional protocol through core and
+  both adapters, and check that configuring a feature without its extra
+  produces a clear setup error.
 - **Publish core first.** Once the implementation and release metadata are on
   `main` and CI is green, publish `v0.12.0` and verify the core wheel is
   installable from PyPI. Then publish `databricks-v0.5.0` and
