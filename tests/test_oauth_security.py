@@ -565,7 +565,7 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
     allow_refresh = issuer_refresh and client_refresh
     engine = OAuthEngine((browser, reader), policy, clock=lambda: now[0])
     login = OAuthLoginConfig((OAuthTestUser("alice"),), mode="picker")
-    device = OAuthDeviceConfig(confirmation_required=confirmation_required)
+    device = OAuthDeviceConfig(confirmation_required=confirmation_required, interval=4)
     with _client(engine, login, device) as client:
         discovery = client.get("/.well-known/oauth-authorization-server").json()
         assert discovery["device_authorization_endpoint"].endswith(
@@ -587,6 +587,8 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
         )
         assert start.status_code == 200, start.text
         details = start.json()
+        assert details["interval"] == device.interval
+        assert details["expires_in"] == device.expires_in
         token_form = {
             "grant_type": DEVICE_GRANT,
             "client_id": "browser",
@@ -596,12 +598,16 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
             client.post("/oauth/token", data=token_form).json()["error"]
             == "authorization_pending"
         )
-        if not confirmation_required:
-            assert (
-                client.post("/oauth/token", data=token_form).json()["error"]
-                == "slow_down"
-            )
-            now[0] = 10
+        now[0] += device.interval - 1
+        assert (
+            client.post("/oauth/token", data=token_form).json()["error"] == "slow_down"
+        )
+        backoff = device.interval + 5
+        now[0] += backoff
+        assert (
+            client.post("/oauth/token", data=token_form).json()["error"]
+            == "authorization_pending"
+        )
         verify = client.get(details["verification_uri_complete"])
         approved = client.post(
             device.verification_path,
@@ -616,11 +622,27 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
         if confirmation_required:
             assert (
                 client.post("/oauth/token", data=token_form).json()["error"]
+                == "slow_down"
+            )
+            now[0] += backoff + 5
+            assert (
+                client.post("/oauth/token", data=token_form).json()["error"]
                 == "invalid_request"
+            )
+            wrong_confirmation = client.post(
+                "/oauth/token",
+                data={**token_form, "confirmation_code": "wrong"},
+            )
+            assert wrong_confirmation.json()["error"] == "invalid_request"
+            assert (
+                wrong_confirmation.json()["error_description"]
+                == "Invalid confirmation code"
             )
             found = re.search(r"<code>([^<]+)</code>", approved.text)
             assert found
             token_form["confirmation_code"] = found.group(1).lower().replace("-", "")
+        else:
+            now[0] += backoff
         others = client.post(
             "/oauth/token",
             data={**token_form, "client_id": "reader", "client_secret": "local-reader"},
