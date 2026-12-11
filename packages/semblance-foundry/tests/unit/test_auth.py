@@ -10,9 +10,14 @@ def _client(config: FoundryMockConfig) -> TestClient:
     return TestClient(mock.as_fastapi())
 
 
-def test_optional_allows_missing_auth() -> None:
+def test_optional_allows_missing_or_empty_auth() -> None:
     client = _client(FoundryMockConfig(auth="optional", seed=42))
     assert client.get("/api/v2/ontologies").status_code == 200
+    for value in ("", " \t "):
+        headers = {"Authorization": value}
+        assert client.get("/api/v2/ontologies", headers=headers).status_code == 200
+    repeated = [("Authorization", ""), ("Authorization", " \t ")]
+    assert client.get("/api/v2/ontologies", headers=repeated).status_code == 401
 
 
 def test_optional_rejects_malformed_auth() -> None:

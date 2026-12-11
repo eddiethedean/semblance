@@ -18,10 +18,13 @@ def authorization_credential(value: str, expected_scheme: str) -> str | None:
 
 def read_bearer_token(values: list[str]) -> str | None:
     """Read a single Bearer credential for legacy auth, or raise on malformed input."""
-    if not values or values == [""]:
+    if not values:
         return None
     if len(values) == 1:
-        token = authorization_credential(values[0], "bearer")
+        field = values[0].strip(" \t")
+        if not field:
+            return None
+        token = authorization_credential(field, "bearer")
         if token:
             return token
     raise ValueError("Invalid Authorization header")
