@@ -13,7 +13,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.routing import APIRoute
 from starlette.responses import JSONResponse, Response
 
-from semblance._authorization import authorization_credential
+from semblance.authorization import authorization_credential
 from semblance.security import (
     CredentialEvidence,
     SecurityContext,

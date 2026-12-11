@@ -1,4 +1,4 @@
-"""Wire parsing for built-in Basic and Bearer resource credentials."""
+"""Shared wire parsing for built-in Basic and Bearer resource credentials."""
 
 import re
 

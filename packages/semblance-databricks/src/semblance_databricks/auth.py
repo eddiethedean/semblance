@@ -14,7 +14,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from semblance._authorization import read_bearer_token
+from semblance.authorization import read_bearer_token
 from semblance.security_adapter import public_control_error
 from semblance_databricks.config import DatabricksMockConfig
 from semblance_databricks.errors import control_error, databricks_error_body

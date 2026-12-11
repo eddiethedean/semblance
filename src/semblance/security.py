@@ -19,7 +19,7 @@ from typing import Any, Literal, NoReturn
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ValidationError
 
-from semblance._authorization import authorization_credential
+from semblance.authorization import authorization_credential
 from semblance.oauth import OAuthEngine
 from semblance.security_controls import ControlDenied, Controls, ControlsRuntime
 
