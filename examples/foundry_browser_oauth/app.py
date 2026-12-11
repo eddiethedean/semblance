@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 
+from semblance.oauth_http import OAuthLoginConfig
 from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthPublicClient
 
 _HERE = Path(__file__).resolve().parent
@@ -20,6 +21,7 @@ def create_app(
     *,
     bundle_path: Path | None = None,
     test_clock: list[float] | None = None,
+    fixture_login: OAuthLoginConfig | None = None,
 ) -> FastAPI:
     """Build the example server; ``test_clock`` enables a test-only clock hook."""
     client_bundle = bundle_path or _HERE / "dist" / "client.js"
@@ -33,6 +35,7 @@ def create_app(
                 ),
                 oauth_access_token_ttl=300,
                 oauth_consent_mode="interactive",
+                oauth_login=fixture_login,
             )
         )
         .load_bundled_fixture()
@@ -57,7 +60,9 @@ def create_app(
     if test_clock is not None:
 
         @app.post("/__test/advance-clock")
-        def advance_clock(seconds: int = Query(ge=0, le=31_536_000)) -> dict[str, float]:
+        def advance_clock(
+            seconds: int = Query(ge=0, le=31_536_000),
+        ) -> dict[str, float]:
             test_clock[0] += seconds
             return {"now": test_clock[0]}
 

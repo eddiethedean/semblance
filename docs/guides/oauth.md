@@ -41,8 +41,10 @@ curl -H "Authorization: Bearer <access_token>" http://127.0.0.1:8000/items
 
 Routes also accept `bearer_tokens` for static test tokens. If a route sets
 both options, either credential works. Routes with neither option stay open.
-Configured scopes describe issued tokens. Use application logic to simulate
-scope-dependent resource permissions.
+Configured scopes describe issued tokens. Add a security profile to exercise
+scope-dependent operation and resource permissions. Pass `login` to the
+OAuth router to simulate signing in as a fixture user.
+[API security profiles](security.md)
 
 ## Router configuration
 
@@ -66,7 +68,23 @@ lists only enabled grants, and the authorize route is omitted when
 `authorization_code` is disabled. Each `ClientRegistration` can further limit
 its own `grant_types`. The issuer and client lists are intersected. When a
 client leaves `grant_types` unset, its existing capabilities are inferred from
-its secret, callback URIs, and `allow_client_credentials` setting.
+its secret, callback URIs, and `allow_client_credentials` setting. Device
+authorization requires `DEVICE_GRANT` from `semblance.oauth` in both lists
+and a configured device router. See [device fixture setup](security.md#sign-in-and-exercise-credential-failures).
+
+With an `OIDCProvider`, a successful device-code exchange includes an `id_token`
+when the approved grant includes `openid`. The ID token identifies the approved
+user, uses the requesting client's ID as its audience, and has the configured
+access-token lifetime. Device ID tokens omit the `nonce` claim. Verify the token
+with the issuing provider and the requesting client ID. Device exchanges
+without `openid` and OAuth-only issuers omit the ID token.
+
+UserInfo uses the [shared Bearer header grammar](security.md#protect-a-route)
+and requires a user access token with `openid`. A valid user access token
+without that scope gets HTTP 403 `insufficient_scope` with `scope="openid"` in
+the Bearer challenge. Service tokens and expired or unrecognized tokens get
+HTTP 401 `invalid_token`. Requests without a bearer credential get HTTP 401 with
+a bare Bearer challenge. [OpenID Connect UserInfo errors](https://openid.net/specs/openid-connect-core-1_0.html#UserInfoError)
 
 Set `OAuthPolicy.client_authentication_methods` to choose the authentication
 methods accepted by the issuer: `client_secret_basic`, `client_secret_post`,
@@ -149,6 +167,15 @@ token on refresh. Set `refresh_absolute_ttl` with rotation enabled to cap the
 session lifetime even when individual refreshes extend its idle lifetime.
 Serve the browser app and mock from the same origin or configure CORS.
 
+With an `OIDCProvider` and the `openid` scope, `prompt=none` requests silent
+authentication. Fixture login authenticates the user separately for each
+authorization request, so a silent request returns `login_required` without
+showing a form. With `auto_approve=False`, it returns `access_denied`.
+Combining `none` with another prompt value returns `invalid_request`.
+The router sends these errors and the caller's `state` to the validated callback.
+Requests with other prompt values use the configured authorization flow.
+[OpenID Connect authorization requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)
+
 Pass `redirect_uri` on the authorize request when the client has more than one
 distinct registered callback. A client with one distinct callback can omit it.
 
@@ -161,6 +188,47 @@ describes the authorization query parameters and the token and revocation forms.
 
 Use the [Foundry adapter](foundry.md) for Palantir's Multipass paths and
 defaults or the [Databricks adapter](databricks.md) for workspace OAuth.
+
+## Test OAuth and OIDC expiry
+
+Install `semblance[oidc]` to issue signed tokens. By default, `OAuthEngine`
+uses monotonic time for in-memory grant and token lifetimes. `OIDCProvider`
+uses Unix epoch time for JWT timestamps. In a fixture, drive both clocks from
+one elapsed-time value and add a fixed epoch to the provider clock.
+
+```python
+from semblance.oauth import OAuthEngine
+from semblance.oidc import OIDCProvider
+
+elapsed = 0.0
+epoch_start = 1_700_000_000
+
+
+def elapsed_time() -> float:
+    return elapsed
+
+
+def epoch_time() -> float:
+    return epoch_start + elapsed
+
+
+provider = OIDCProvider("http://testserver", "fixture-api", clock=epoch_time)
+engine = OAuthEngine(clients, policy, clock=elapsed_time, oidc=provider)
+```
+
+Use your fixture's client registrations and policy for `clients` and `policy`.
+For `FoundryMockConfig` and `DatabricksMockConfig`, pass `oauth_clock=elapsed_time`
+and `oauth_oidc=provider` alongside the adapter's `oauth_clients`. Issue tokens
+at a whole elapsed second so the engine deadline and JWT expiry align. The
+provider writes `iat` and `exp` as whole epoch seconds. Advance `elapsed` before
+the next request or verification. At the exact expiry deadline, the token is
+expired.
+
+`engine.resolve_access_token()` requires an active in-memory token and a valid
+JWT when OIDC is enabled. If the clocks diverge, the engine rejects the token
+as soon as either check fails. `provider.verify_access()` uses the JWT and the
+provider's clock and signing keys. Exercise grant revocation through the engine
+and signing-key retirement through the provider.
 
 ## Configuration reference
 
@@ -180,7 +248,7 @@ authentication methods, and scopes it may use.
 | `rotate_refresh_tokens` | `True` | Replace a refresh token after use. Set `False` to reuse it until its original deadline. |
 | `refresh_absolute_ttl` | `None` | Maximum refresh-session age in seconds; requires rotation and must be at least `refresh_idle_ttl`. |
 | `allow_refresh_scope_in_client_credentials` | `True` | Accept the refresh scope in client-credentials requests (it is removed from the access token). Set `False` to reject it. |
-| `grant_types` | all three supported grants | Issuer grants: `client_credentials`, `authorization_code`, and `refresh_token`. Refresh requires authorization code. |
+| `grant_types` | `client_credentials`, `authorization_code`, and `refresh_token` | Add `DEVICE_GRANT` to enable device authorization. `refresh_token` requires `authorization_code` or `DEVICE_GRANT`. |
 | `client_authentication_methods` | Basic, form, and `none` | Issuer methods: `client_secret_basic`, `client_secret_post`, and `none`. |
 
 The four lifetime arguments are required. The default grant and authentication
@@ -195,7 +263,7 @@ method sets above are intersected with each client's capabilities.
 | `redirect_uris` | `()` | Exact HTTP(S) callback URIs for authorization-code clients. |
 | `scopes` | `None` | Allowed scope list and defaults for authorization requests with no requested scopes. If set, requested resource scopes outside the list are rejected; if omitted, requested scopes are not restricted by the registration. The issuer's configured `refresh_scope` is handled separately and can be requested even when it is absent from this list. |
 | `allow_client_credentials` | `True` | Enables client credentials for a confidential client when `grant_types` is inferred. |
-| `grant_types` | inferred | Optional per-client grant allow-list. Otherwise, a secret enables client credentials when allowed, and a registered callback enables authorization code and refresh. |
+| `grant_types` | inferred | Optional per-client grant allow-list. A secret enables inferred client credentials when allowed, and a registered callback enables inferred authorization code and refresh. Device authorization requires an explicit `DEVICE_GRANT` entry. |
 | `client_authentication_methods` | inferred | Optional per-client method allow-list. Defaults to Basic and form for confidential clients, and `none` for public clients. |
 
 Public clients must use `none`; confidential clients must use a secret

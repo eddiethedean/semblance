@@ -14,8 +14,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from semblance.authorization import read_bearer_token
+from semblance.security_adapter import public_control_error
 from semblance_databricks.config import DatabricksMockConfig
-from semblance_databricks.errors import databricks_error_body
+from semblance_databricks.errors import control_error, databricks_error_body
 from semblance_databricks.oauth import DatabricksOAuth
 
 REQUEST_ID_HEADER = "x-databricks-request-id"
@@ -39,18 +41,6 @@ class _SlidingWindow:
                 return False
             ts_list.append(now)
         return True
-
-
-def _bearer_token(header: str | None) -> str | None:
-    if header is None or header == "":
-        return None
-    parts = header.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise ValueError("malformed")
-    token = parts[1].strip()
-    if not token:
-        raise ValueError("empty")
-    return token
 
 
 class DatabricksMiddleware(BaseHTTPMiddleware):
@@ -90,7 +80,16 @@ class DatabricksMiddleware(BaseHTTPMiddleware):
                 return response
 
         oauth_request = self._oauth is not None and self._oauth.handles(request)
-        auth_error = None if oauth_request else self._check_auth(request)
+        if oauth_request:
+            outcome = await public_control_error(request)
+            if outcome is not None:
+                response = control_error(request, outcome)
+                self._stamp(response, request_id)
+                return response
+        profiled_route = self._config.security is not None
+        auth_error = (
+            None if oauth_request or profiled_route else self._check_auth(request)
+        )
         if auth_error is not None:
             self._stamp(auth_error, request_id)
             return auth_error
@@ -125,9 +124,8 @@ class DatabricksMiddleware(BaseHTTPMiddleware):
         mode = self._config.auth
         if mode == "disabled":
             return None
-        header = request.headers.get("authorization")
         try:
-            token = _bearer_token(header)
+            token = read_bearer_token(request.headers.getlist("authorization"))
         except ValueError:
             return JSONResponse(
                 status_code=401,

@@ -2,19 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from html import escape
 from time import monotonic
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
-from semblance.oauth import ClientRegistration, OAuthEngine, OAuthError, OAuthPolicy
+from semblance.oauth import (
+    ClientRegistration,
+    OAuthAccess,
+    OAuthEngine,
+    OAuthError,
+    OAuthPolicy,
+)
 from semblance.oauth_http import (
     OAuthConsentRequest,
     OAuthConsentStore,
+    OAuthDiscoveryConfig,
+    OAuthLoginConfig,
     OAuthPaths,
     create_oauth_router,
 )
+from semblance.oidc import OIDCProvider
 from semblance_foundry.config import (
     OAuthClientCredentials,
     OAuthConsentMode,
@@ -24,6 +34,9 @@ from semblance_foundry.config import (
 AUTHORIZE_PATH = "/multipass/api/oauth2/authorize"
 TOKEN_PATH = "/multipass/api/oauth2/token"
 REVOKE_PATH = "/multipass/api/oauth2/revoke_token"
+OIDC_METADATA_PATH = "/_semblance/oidc/.well-known/openid-configuration"
+JWKS_PATH = "/_semblance/oidc/jwks"
+USERINFO_PATH = "/_semblance/oidc/userinfo"
 CONSENT_PATH = "/multipass/api/oauth2/consent"
 _PATHS = OAuthPaths(AUTHORIZE_PATH, TOKEN_PATH, REVOKE_PATH)
 
@@ -68,7 +81,12 @@ class OAuthTokenIssuer:
         *,
         auto_approve: bool,
         consent_mode: OAuthConsentMode = "automatic",
+        login: OAuthLoginConfig | None = None,
+        oidc: OIDCProvider | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
+        self._login = login
+        self._oidc = oidc
         registrations = tuple(
             ClientRegistration(
                 client_id=client.client_id,
@@ -89,7 +107,15 @@ class OAuthTokenIssuer:
             refresh_grace=60,
             refresh_scope="offline_access",
         )
-        self._engine = OAuthEngine(registrations, policy, clock=lambda: monotonic())
+        self._engine = OAuthEngine(
+            registrations,
+            policy,
+            clock=clock or (lambda: monotonic()),
+            oidc=oidc,
+            client_subjects={
+                c.client_id: c.subject for c in clients if c.subject is not None
+            },
+        )
         self._auto_approve = auto_approve
         self._consent_mode = consent_mode
         self._consent_store = OAuthConsentStore()
@@ -98,9 +124,16 @@ class OAuthTokenIssuer:
         """Whether an enabled Multipass route handles its own authentication."""
         root = request.scope.get("root_path", "").rstrip("/")
         path = request.scope["path"]
+        if self._oidc is not None and any(
+            path in (endpoint, root + endpoint)
+            for endpoint in (OIDC_METADATA_PATH, JWKS_PATH, USERINFO_PATH)
+        ):
+            return True
         if request.method == "GET":
             return path in (_PATHS.authorize, root + _PATHS.authorize)
-        consent_route = self._consent_mode == "interactive" and path in (
+        consent_route = (
+            self._login is not None or self._consent_mode == "interactive"
+        ) and path in (
             CONSENT_PATH,
             root + CONSENT_PATH,
         )
@@ -115,6 +148,13 @@ class OAuthTokenIssuer:
             or consent_route
         )
 
+    def resolve_access_token(self, token: str) -> OAuthAccess | None:
+        return self._engine.resolve_access_token(token)
+
+    def reset(self) -> None:
+        self._engine.reset()
+        self._consent_store.reset()
+
     def accepts(self, token: str) -> bool:
         return self._engine.accepts(token)
 
@@ -124,6 +164,12 @@ class OAuthTokenIssuer:
             self._engine,
             paths=_PATHS,
             consent_path=CONSENT_PATH,
+            login=self._login,
+            jwks_path=JWKS_PATH,
+            userinfo_path=USERINFO_PATH,
+            discovery=OAuthDiscoveryConfig(paths=(OIDC_METADATA_PATH,))
+            if self._oidc
+            else None,
             consent_store=self._consent_store,
             auto_approve=self._auto_approve,
             realm="semblance-foundry",

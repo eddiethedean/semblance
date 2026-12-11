@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import urlsplit
+
+from semblance.oauth_http import OAuthLoginConfig
+from semblance.oidc import OIDCProvider
+from semblance.security import SecurityProfile
 
 AuthMode = Literal["disabled", "optional", "strict"]
 OAuthConsentMode = Literal["automatic", "interactive"]
@@ -16,6 +21,7 @@ class TokenGrant:
 
     token: str = field(repr=False)
     scopes: tuple[str, ...] = ()
+    subject: str | None = None
 
 
 @dataclass(frozen=True)
@@ -26,6 +32,7 @@ class OAuthClientCredentials:
     client_secret: str = field(repr=False)
     scopes: tuple[str, ...] | None = None
     redirect_uris: tuple[str, ...] = ()
+    subject: str | None = None
 
     def __post_init__(self) -> None:
         if not self.client_id or not self.client_secret:
@@ -40,6 +47,7 @@ class OAuthPublicClient:
     client_id: str
     redirect_uris: tuple[str, ...]
     scopes: tuple[str, ...] | None = None
+    subject: str | None = None
 
     def __post_init__(self) -> None:
         if not self.client_id or not self.redirect_uris:
@@ -68,6 +76,26 @@ def _validate_redirect_uris(uris: tuple[str, ...]) -> None:
             raise ValueError("OAuth redirect URI contains an invalid port") from None
 
 
+@dataclass(frozen=True)
+class FoundryProject:
+    """Fixture ontology membership and allowed project roles."""
+
+    name: str
+    ontologies: frozenset[str]
+    view_roles: frozenset[str]
+    query_roles: frozenset[str] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.name or not self.ontologies or not all(self.ontologies):
+            raise ValueError(
+                "A Foundry fixture project requires a name and ontology IDs"
+            )
+        object.__setattr__(self, "ontologies", frozenset(self.ontologies))
+        object.__setattr__(self, "view_roles", frozenset(self.view_roles))
+        if self.query_roles is not None:
+            object.__setattr__(self, "query_roles", frozenset(self.query_roles))
+
+
 @dataclass
 class FoundryMockConfig:
     """Runtime options for a Foundry mock server."""
@@ -88,7 +116,36 @@ class FoundryMockConfig:
     oauth_auto_approve: bool = True
     oauth_consent_mode: OAuthConsentMode = "automatic"
 
+    security: SecurityProfile | None = field(default=None, kw_only=True)
+    security_projects: tuple[FoundryProject, ...] = field(default=(), kw_only=True)
+    security_tenant: str | None = field(default=None, kw_only=True)
+    oauth_login: OAuthLoginConfig | None = field(default=None, kw_only=True)
+    oauth_oidc: OIDCProvider | None = field(default=None, kw_only=True)
+    oauth_clock: Callable[[], float] | None = field(
+        default=None, repr=False, kw_only=True
+    )
+
     def __post_init__(self) -> None:
+        if self.security is not None and self.auth != "optional":
+            raise ValueError(
+                "security profiles replace auth modes on vendor operations"
+            )
+        if self.security_projects and self.security is None:
+            raise ValueError("security_projects requires a security profile")
+        names = [project.name for project in self.security_projects]
+        ontologies = [
+            ontology
+            for project in self.security_projects
+            for ontology in project.ontologies
+        ]
+        if len(set(names)) != len(names) or len(set(ontologies)) != len(ontologies):
+            raise ValueError(
+                "Fixture projects and their ontology memberships must be unique"
+            )
+        if self.security_tenant is not None and self.security is None:
+            raise ValueError("security_tenant requires a security profile")
+        if (self.oauth_login or self.oauth_oidc) and not self.oauth_clients:
+            raise ValueError("OAuth features require configured OAuth clients")
         if self.error_codes is None:
             self.error_codes = [500]
         if self.auth not in ("disabled", "optional", "strict"):

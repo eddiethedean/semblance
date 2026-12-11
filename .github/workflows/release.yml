@@ -65,6 +65,12 @@ jobs:
       - name: Mypy
         run: mypy src packages/semblance-foundry/src packages/semblance-databricks/src
 
+  security-profiles:
+    uses: ./.github/workflows/security-profiles.yml
+
+  sdk-compatibility:
+    uses: ./.github/workflows/sdk-compatibility.yml
+
   typing-consumer:
     runs-on: ubuntu-latest
     steps:
@@ -179,7 +185,7 @@ jobs:
       - name: Install project
         run: |
           python -m pip install --upgrade pip setuptools
-          pip install -e ".[dev]"
+          pip install -e ".[dev,oidc,signatures]"
           pip install -e "packages/semblance-foundry[dev]"
           pip install -e "packages/semblance-databricks[dev]"
 
@@ -191,7 +197,7 @@ jobs:
 
   build-core:
     if: startsWith(github.ref_name, 'v')
-    needs: [lint, typecheck, typing-consumer, test, security]
+    needs: [lint, typecheck, typing-consumer, test, security, security-profiles, sdk-compatibility]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -268,7 +274,7 @@ jobs:
   build-and-publish-foundry:
     # PyPI Trusted Publisher: workflow filename release.yml, Environment empty.
     if: startsWith(github.ref_name, 'foundry-v')
-    needs: [lint, typecheck, typing-consumer, test, security]
+    needs: [lint, typecheck, typing-consumer, test, security, security-profiles, sdk-compatibility]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -318,7 +324,7 @@ jobs:
   build-and-publish-databricks:
     # PyPI Trusted Publisher: workflow filename release.yml, Environment empty.
     if: startsWith(github.ref_name, 'databricks-v')
-    needs: [lint, typecheck, typing-consumer, test, security]
+    needs: [lint, typecheck, typing-consumer, test, security, security-profiles, sdk-compatibility]
     runs-on: ubuntu-latest
     permissions:
       contents: write

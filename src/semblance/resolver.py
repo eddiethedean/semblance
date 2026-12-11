@@ -224,7 +224,7 @@ def _to_datetime(value: Any, *, end_of_day: bool = False) -> datetime | None:
     return None
 
 
-def get_output_model_for_type(annotation: type) -> type[BaseModel] | None:
+def get_output_model_for_type(annotation: object) -> type[BaseModel] | None:
     """
     Resolve the concrete output model from an annotation like T or list[T].
     Returns the inner model for list[T], or the type itself for a single model.

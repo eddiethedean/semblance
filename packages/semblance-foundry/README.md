@@ -2,11 +2,11 @@
 
 **Unofficial** local HTTP simulation of selected [Palantir Foundry API v2](https://www.palantir.com/docs/foundry/api/v2) ontology-read operations.
 
-This package is **not affiliated with, endorsed by, or equivalent to Palantir**. It does not implement Foundry's ontology engine, permissions, or compute. It is a test double for client development and CI.
+This package is **not affiliated with, endorsed by, or equivalent to Palantir**. It simulates ontology reads and representative access policies with local fixtures for client development and CI.
 
 Verified against public API v2 documentation dated **2026-08-18**. See `compatibility.yaml` (also served at `/.well-known/foundry-mock-compatibility.json`).
 
-Version 0.3.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`.
+Version 0.4.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`.
 
 ## Install
 
@@ -90,8 +90,8 @@ the form or use HTTP Basic. Use the returned `access_token` as a bearer token
 on ontology requests. Tokens expire after `oauth_access_token_ttl` seconds
 (3600 by default). Repeat the grant to get a new token.
 
-Clients can configure a `scopes` allow-list for issuance. Ontology permissions
-are outside this simulation.
+Clients can configure a `scopes` allow-list for issuance. Use a security profile
+to apply scope and ontology access rules to API requests.
 
 ### OAuth authorization code with PKCE
 
@@ -154,6 +154,14 @@ revocations return HTTP 200.
 See the [runnable same-origin browser example](https://github.com/eddiethedean/semblance/tree/main/examples/foundry_browser_oauth)
 for a pinned `@osdk/oauth` client that signs in, reads fixture data, refreshes,
 and signs out.
+
+### Security profiles
+
+Set `FoundryMockConfig(security=profile)` to apply fixture identity, object,
+link, and query policies. Use `oauth_login` for fixture user sign-in and
+`security_projects` to configure view and query roles. Query callbacks receive
+a filtered ontology view, and a query response projection shapes the result
+before serialization. [API security profiles guide](https://semblance.readthedocs.io/en/latest/guides/security/#foundry-query-authorization)
 
 ## Fixtures
 
