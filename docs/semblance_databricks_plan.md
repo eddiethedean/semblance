@@ -6,7 +6,8 @@
 - **Import package:** `semblance_databricks`
 - **Repository:** developed alongside `semblance` under `packages/semblance-databricks/`,
   independently versioned and publishable
-- **Status:** workspace REST phases A–D and Databricks workspace OAuth are implemented. See the [publishing guide](publishing.md) for the 0.4.0 release order and tag.
+- **Status:** Workspace REST phases A–D and Databricks workspace OAuth are implemented.
+  Databricks 0.5.0 is listed in the [Phase 0.12 release record](publishing.md#phase-012-release-record).
 - **Roadmap mapping:** [Phase 10](roadmap.md#phase-10-external-api-mock-packages-databricks)
   is phases A–D (workspace compute, jobs, artifacts, permissions, SQL statements).
   Unity Catalog, Model Serving, and DLT are post–Phase 10.
@@ -314,8 +315,8 @@ Unity Catalog (including `GET /api/2.1/unity-catalog/secrets`), Model Serving,
 Spark Declarative Pipelines / DLT, account-level APIs, device flows, and a
 Databricks adapter `1.0.0` stability gate.
 
-Workspace device login and shared security profiles are planned for Databricks
-0.5.0 in [Phase 0.12](api_security_simulation_plan.md#databricks-050).
+Databricks 0.5.0 added workspace device login and shared security profiles in
+[Phase 0.12](api_security_simulation_plan.md#databricks-050).
 
 ## 9. Auth, errors, IDs, pagination, headers
 
