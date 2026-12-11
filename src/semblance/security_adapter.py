@@ -13,6 +13,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.routing import APIRoute
 from starlette.responses import JSONResponse, Response
 
+from semblance._authorization import authorization_credential
 from semblance.security import (
     CredentialEvidence,
     SecurityContext,
@@ -83,13 +84,8 @@ def native_verifiers(
         values = request.headers.getlist("authorization")
         if len(values) != 1:
             return None
-        scheme, separator, token = values[0].partition(" ")
-        if (
-            scheme.lower() != "bearer"
-            or not separator
-            or not token
-            or token.split() != [token]
-        ):
+        token = authorization_credential(values[0], "bearer")
+        if not token:
             return None
         for index, grant in local:
             if hmac.compare_digest(grant.token.encode(), token.encode()):

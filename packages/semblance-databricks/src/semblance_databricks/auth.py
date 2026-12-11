@@ -14,6 +14,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from semblance._authorization import read_bearer_token
 from semblance.security_adapter import public_control_error
 from semblance_databricks.config import DatabricksMockConfig
 from semblance_databricks.errors import control_error, databricks_error_body
@@ -40,18 +41,6 @@ class _SlidingWindow:
                 return False
             ts_list.append(now)
         return True
-
-
-def _bearer_token(header: str | None) -> str | None:
-    if header is None or header == "":
-        return None
-    parts = header.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise ValueError("malformed")
-    token = parts[1].strip()
-    if not token:
-        raise ValueError("empty")
-    return token
 
 
 class DatabricksMiddleware(BaseHTTPMiddleware):
@@ -135,9 +124,8 @@ class DatabricksMiddleware(BaseHTTPMiddleware):
         mode = self._config.auth
         if mode == "disabled":
             return None
-        header = request.headers.get("authorization")
         try:
-            token = _bearer_token(header)
+            token = read_bearer_token(request.headers.getlist("authorization"))
         except ValueError:
             return JSONResponse(
                 status_code=401,

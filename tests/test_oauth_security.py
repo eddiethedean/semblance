@@ -161,8 +161,13 @@ def test_each_browser_token_has_its_own_credential_quota() -> None:
         ]
         bob_code = _approve(client, _begin(client), "other-fixture", subject="bob")
         bob_token = _exchange(client, bob_code)["access_token"]
-        alice = {"Authorization": f"Bearer {alice_token}"}
+        alice = {"Authorization": f"bEaReR   {alice_token}"}
         bob = {"Authorization": f"Bearer {bob_token}"}
+        malformed = client.get(
+            "/record", headers={"Authorization": f"Bearer\t{alice_token}"}
+        )
+        assert malformed.status_code == 401
+        assert malformed.headers["www-authenticate"] == 'Bearer error="invalid_token"'
         assert client.get("/record", headers=alice).status_code == 200
         assert client.get("/record", headers=alice).status_code == 429
         assert client.get("/record", headers=bob).status_code == 200
