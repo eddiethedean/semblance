@@ -87,9 +87,33 @@ def test_statement_callback_data_array(rows: list[list[str | None]]) -> None:
     assert fetched.json() == body
 
 
+@pytest.mark.parametrize("result_key", ["data_array", "chunks"])
+def test_statement_callback_stores_snapshot(result_key: str) -> None:
+    mock = DatabricksMock().load_bundled_fixture()
+    cell = {"value": "original"}
+    rows = [[cell]]
+    result = rows if result_key == "data_array" else [rows]
+    mock.register_statement("SELECT n", lambda body, state: {result_key: result})
+    client = TestClient(mock.as_fastapi())
+
+    response = client.post(
+        "/api/2.0/sql/statements",
+        json={"warehouse_id": "wh-acme", "statement": "SELECT n"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+
+    cell["value"] = "updated"
+    rows.append([{"value": "new"}])
+
+    fetched = client.get(f"/api/2.0/sql/statements/{body['statement_id']}")
+    assert fetched.status_code == 200
+    assert fetched.json() == body
+
+
 @pytest.mark.parametrize(
     "payload",
-    [None, {"data_array": None}, {"data_array": [["a"], "b"]}, {"chunks": [["a"]]}],
+    [None, {}, {"data_array": None}, {"data_array": [["a"], "b"]}, {"chunks": [["a"]]}],
 )
 def test_statement_callback_rejects_malformed_results(payload: object) -> None:
     mock = DatabricksMock().load_bundled_fixture()
