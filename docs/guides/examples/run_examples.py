@@ -369,8 +369,8 @@ def example_doc_stateful_crud():
 
     client = test_client(app)
     api.clear_store("/users")
-    r1 = client.post("/users", json={"name": "alice"})
-    r2 = client.post("/users", json={"name": "bob"})
+    r1 = client.post("/users", json={"id": "user-1", "name": "alice"})
+    r2 = client.post("/users", json={"id": "user-2", "name": "bob"})
     uid = r1.json()["id"]
     r3 = client.get(f"/users/{uid}")
     r4 = client.patch(f"/users/{uid}", json={"name": "alice-updated"})

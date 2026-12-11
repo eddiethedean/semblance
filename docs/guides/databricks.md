@@ -198,7 +198,43 @@ Unknown paths return a Databricks-style 404. Known stubs (`permanent-delete`, `d
 
 Jobs primary paths are **2.2**. Optional `/api/2.1/jobs/...` aliases are representative. Secret **values** are never returned on REST.
 
-The live compatibility table is served at `/.well-known/semblance-databricks-compat.json`.
+Browse the [Databricks operation table](databricks-coverage.md) before installing. The live compatibility table is served at `/.well-known/semblance-databricks-compat.json`.
+
+## Point a Python SDK client at the mock
+
+Install the adapter and pinned SDK. Start the server with the bundled
+`acme` workspace and a fixture-only token:
+
+```bash
+python -m pip install "semblance-databricks[sdk]"
+semblance-databricks serve --host 127.0.0.1 --port 8766 --auth strict --token local-static-token
+```
+
+Save this as `check_databricks.py` and run `python check_databricks.py`
+in another terminal in the same environment:
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from databricks.sdk import WorkspaceClient
+
+with TemporaryDirectory() as directory:
+    workspace = WorkspaceClient(
+        host="http://127.0.0.1:8766",
+        token="local-static-token",
+        auth_type="pat",
+        config_file=str(Path(directory) / "databrickscfg"),
+    )
+    names = {cluster.cluster_name for cluster in workspace.clusters.list()}
+
+assert names == {"ingest-1", "ingest-2", "ingest-3", "ingest-4"}
+print(sorted(names))
+```
+
+The SDK's `host` is the loopback URL. The CLI's `--host` is the server's
+bind address. The token is local fixture data. The SDK call exercises cluster
+listing, while cluster compute and cloud execution require Databricks.
 
 ## Testing with the official SDK
 
@@ -212,7 +248,15 @@ python -m pip install -e ".[dev]" -e "packages/semblance-databricks[dev,sdk]"
 python -m pytest packages/semblance-databricks/tests/compat -m sdk
 ```
 
+The device-login test also requires the pinned Linux Databricks CLI 1.29.0
+binary, `SEMBLANCE_DATABRICKS_CLI` pointing to that binary, and Docker with the
+pinned `linux/amd64` image. Without the binary setting the device test skips.
+See the [CI setup](https://github.com/eddiethedean/semblance/blob/main/.github/workflows/sdk-compatibility.yml)
+for the binary checksum and image reference.
+
 ## Further reading
+
+- [Author and validate a fixture](fixtures.md)
 
 - [Databricks package README](https://github.com/eddiethedean/semblance/blob/main/packages/semblance-databricks/README.md)
 - [Databricks package plan](../semblance_databricks_plan.md)

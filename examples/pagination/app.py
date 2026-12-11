@@ -27,7 +27,6 @@ api = SemblanceAPI(seed=42)
     "/users",
     input=UserQuery,
     output=PaginatedResponse[User],
-    list_count="limit",
     summary="List users (paginated)",
 )
 def users():

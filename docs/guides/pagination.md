@@ -101,3 +101,8 @@ class TokenQuery(BaseModel):
 def users():
     pass
 ```
+
+Request the declared pages in order. The first returns
+`{"items":[{"name":"a"}],"next_page_token":"p2"}`. Follow up with
+`GET /users?page_token=p2`. It returns
+`{"items":[{"name":"b"}],"next_page_token":null}`, which tells the client to stop.

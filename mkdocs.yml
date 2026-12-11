@@ -39,23 +39,29 @@ docs_dir: docs
 
 nav:
   - Home: index.md
-  - Guides:
-    - Overview: guides/README.md
+  - Start here:
+    - Install: guides/installation.md
     - Getting started: guides/getting-started.md
     - Concepts: guides/concepts.md
-    - Realistic data with Capper: guides/realistic-data.md
+  - Build a simulator:
+    - Guides: guides/README.md
     - Input and output binding: guides/input-output-binding.md
     - Advanced links: guides/advanced-links.md
+    - Request links: guides/request-links.md
+    - Realistic data with Capper: guides/realistic-data.md
+    - Fixtures: guides/fixtures.md
     - Pagination: guides/pagination.md
     - Stateful mode: guides/stateful-mode.md
     - Simulation options: guides/simulation-options.md
+    - Custom links: guides/plugins.md
+    - Cookbook: guides/cookbook.md
+  - Testing:
+    - Test a client: guides/testing.md
+    - Run in CI: guides/running-in-ci.md
+    - Troubleshooting: guides/troubleshooting.md
+  - Authentication:
     - OAuth simulation: guides/oauth.md
     - API security profiles: guides/security.md
-    - Request links: guides/request-links.md
-    - Custom links: guides/plugins.md
-    - Testing: guides/testing.md
-    - Cookbook: guides/cookbook.md
-    - Troubleshooting: guides/troubleshooting.md
   - Examples:
     - Overview: examples/README.md
     - Basic: examples/basic.md
@@ -71,19 +77,32 @@ nav:
     - Custom OAuth provider: examples/custom_oauth_provider.md
   - Adapters:
     - Foundry: guides/foundry.md
+    - Foundry operation coverage: guides/foundry-coverage.md
     - Databricks: guides/databricks.md
+    - Databricks operation coverage: guides/databricks-coverage.md
   - Reference:
-    - API: api/index.md
-    - CLI: guides/cli.md
+    - Core Python API: api/index.md
+    - Adapter Python API: api/adapters.md
+    - CLI and configuration: guides/cli.md
   - Project:
-    - Roadmap: roadmap.md
-    - Route models and security (0.13): route_signature_plan.md
-    - API security simulation (0.12): api_security_simulation_plan.md
-    - Python 3.11 migration (0.10.0): python_311_migration_plan.md
-    - Foundry package plan: semblance_foundry_plan.md
-    - Databricks package plan: semblance_databricks_plan.md
+    - Supported versions: support.md
+    - Upgrading: upgrading.md
+    - Architecture: architecture.md
+    - Contributing: https://github.com/eddiethedean/semblance/blob/main/CONTRIBUTING.md
+    - Changelogs:
+      - Semblance: https://github.com/eddiethedean/semblance/blob/main/CHANGELOG.md
+      - Foundry: https://github.com/eddiethedean/semblance/blob/main/packages/semblance-foundry/CHANGELOG.md
+      - Databricks: https://github.com/eddiethedean/semblance/blob/main/packages/semblance-databricks/CHANGELOG.md
+    - Security policy: https://github.com/eddiethedean/semblance/security/policy
     - Publishing: publishing.md
-    - Original design: semblance_planning_and_roadmap.md
+    - Roadmap: roadmap.md
+    - Proposals and project history:
+      - Proposed route models and security (0.13): route_signature_plan.md
+      - API security simulation (0.12): api_security_simulation_plan.md
+      - Python 3.11 migration (0.10): python_311_migration_plan.md
+      - Foundry package plan: semblance_foundry_plan.md
+      - Databricks package plan: semblance_databricks_plan.md
+      - Original design: semblance_planning_and_roadmap.md
 
 validation:
   nav:
@@ -102,6 +121,9 @@ markdown_extensions:
   - pymdownx.superfences
   - toc:
       permalink: true
+
+hooks:
+  - scripts/render_compatibility.py
 
 plugins:
   - include-markdown

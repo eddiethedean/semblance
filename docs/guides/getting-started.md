@@ -4,11 +4,7 @@ Build a simulator that returns users whose names and creation dates come from th
 
 ## Install
 
-Use **Python 3.11+**.
-
-```bash
-pip install semblance
-```
+Follow [Install Semblance](installation.md) to create an environment with **Python 3.11 or newer** and install core. Keep that environment active for the steps below.
 
 The package provides the `semblance` command and installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
 
@@ -19,33 +15,7 @@ These docs follow `main`, which can be ahead of PyPI. To try the latest source, 
 Save this as **`app.py`**:
 
 ```python
-from datetime import date, datetime
-from typing import Annotated
-
-from pydantic import BaseModel
-from semblance import DateRangeFrom, FromInput, SemblanceAPI
-
-
-class UserQuery(BaseModel):
-    name: str = "alice"
-    start_date: date = date(2024, 1, 1)
-    end_date: date = date(2024, 12, 31)
-
-
-class User(BaseModel):
-    name: Annotated[str, FromInput("name")]
-    created_at: Annotated[datetime, DateRangeFrom("start_date", "end_date")]
-
-
-api = SemblanceAPI(seed=42)
-
-
-@api.get("/users", input=UserQuery, output=list[User], list_count=2)
-def users():
-    pass
-
-
-app = api.as_fastapi()
+{% include-markdown "../../examples/quickstart/app.py" %}
 ```
 
 `UserQuery` defines the accepted query parameters. `User` defines the response fields. `FromInput("name")` copies the requested name, and `DateRangeFrom(...)` generates timestamps within the requested date range.
@@ -112,13 +82,7 @@ With the same seed, date range, and dependency versions, the generated timestamp
 
 - Open [localhost:8000/docs](http://127.0.0.1:8000/docs) for the interactive API explorer.
 - Fetch `/openapi.json` for the generated schema.
-- Install the optional HTTP client used to sample endpoint responses:
-
-  ```bash
-  pip install httpx2 "fastapi>=0.133.0" "starlette>=1.3.1"
-  ```
-
-- Export it with `semblance export openapi app:api -o openapi.json`.
+- Export it with `semblance export openapi app:api -o openapi.json`. The base install can export the schema. See [exporting live examples](cli.md#export-openapi) to capture responses too.
 
 ## Next steps
 

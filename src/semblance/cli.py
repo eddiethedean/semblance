@@ -184,8 +184,8 @@ def users():
 app = api.as_fastapi()
 '''
 
-INIT_SEMBLANCE_YAML = """# Optional Semblance defaults (used by semblance run when no args override)
-# seed: 42
+INIT_SEMBLANCE_YAML = """# Semblance defaults loaded by app.py. Install PyYAML to read this file.
+seed: 42
 # stateful: false
 # validate_responses: false
 """
@@ -198,12 +198,22 @@ def cmd_init(args: argparse.Namespace) -> None:
     if app_py.exists() and not getattr(args, "force", False):
         print("app.py already exists. Use --force to overwrite.", file=sys.stderr)
         raise SystemExit(1)
-    app_py.write_text(INIT_APP_PY, encoding="utf-8")
+    with_config = getattr(args, "with_config", False)
+    app_source = INIT_APP_PY
+    if with_config:
+        app_source = app_source.replace(
+            "SemblanceAPI(seed=42)",
+            'SemblanceAPI(config_path="semblance.yaml")',
+        )
+    app_py.write_text(app_source, encoding="utf-8")
     print(f"Wrote {app_py}")
-    if getattr(args, "with_config", False):
+    if with_config:
         config_path = cwd / "semblance.yaml"
         config_path.write_text(INIT_SEMBLANCE_YAML, encoding="utf-8")
         print(f"Wrote {config_path}")
+        print(
+            "Install PyYAML to load YAML: python -m pip install pyyaml", file=sys.stderr
+        )
     print("Run: semblance run app:api --port 8000", file=sys.stderr)
 
 
