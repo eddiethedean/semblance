@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from dataclasses import replace
 from functools import cache
@@ -292,39 +292,42 @@ def _object_payload(
     return payload
 
 
-def _match_where(
-    obj: dict[str, Any], where: dict[str, Any] | None, *, filtered: bool = False
-) -> bool:
-    if not where:
-        return True
-    typ = where.get("type")
-    if typ == "eq":
-        field = where.get("field")
-        return (not filtered or str(field) in obj) and obj.get(str(field)) == where.get(
-            "value"
-        )
-    if typ == "and":
-        clauses = where.get("value") or where.get("items") or []
-        if not isinstance(clauses, list):
-            raise FoundryError(
-                status_code=400,
-                error_code="INVALID_ARGUMENT",
-                error_name="InvalidQuery",
-                parameters={"reason": "and.value must be a list"},
-            )
-        if any(not isinstance(clause, dict) for clause in clauses):
-            raise FoundryError(
-                status_code=400,
-                error_code="INVALID_ARGUMENT",
-                error_name="InvalidQuery",
-                parameters={"reason": "and.value must contain filter objects"},
-            )
-        return all(_match_where(obj, clause, filtered=filtered) for clause in clauses)
-    raise FoundryError(
+def _invalid_query(reason: str, **parameters: Any) -> FoundryError:
+    return FoundryError(
         status_code=400,
         error_code="INVALID_ARGUMENT",
         error_name="InvalidQuery",
-        parameters={"type": typ, "reason": "only eq and and are supported"},
+        parameters={**parameters, "reason": reason},
+    )
+
+
+def _where_conditions(where: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    typ = where.get("type")
+    if typ == "eq":
+        field = where.get("field")
+        if not isinstance(field, str) or not field or "value" not in where:
+            raise _invalid_query("eq must contain a field name and a value")
+        yield field, where["value"]
+        return
+    if typ != "and":
+        raise _invalid_query("only eq and and are supported", type=typ)
+    clauses = where.get("value", where.get("items"))
+    if isinstance(clauses, list) and not clauses:
+        clauses = where.get("items", clauses)
+    if not isinstance(clauses, list):
+        raise _invalid_query("and.value must be a list")
+    for clause in clauses:
+        if not isinstance(clause, dict):
+            raise _invalid_query("and.value must contain filter objects")
+        yield from _where_conditions(clause)
+
+
+def _match_where(
+    obj: dict[str, Any], conditions: tuple[tuple[str, Any], ...], *, filtered: bool
+) -> bool:
+    return all(
+        (not filtered or field in obj) and obj.get(field) == value
+        for field, value in conditions
     )
 
 
@@ -502,13 +505,14 @@ def create_ontology_router() -> APIRouter:
             )
         context = security_context(request)
         filtered = context is not None and context.policy is not None
+        conditions = tuple(_where_conditions(body.where)) if body.where else ()
         items = [
             o
             for o in state.list_objects(ont.api_name, objectType)
             if resource_visible(request, _object_resource(o))
             and _match_where(
                 project_resource(request, o.properties, mark=False),
-                body.where,
+                conditions,
                 filtered=filtered,
             )
         ]
