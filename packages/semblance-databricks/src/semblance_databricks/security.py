@@ -64,6 +64,31 @@ def _is_admin(request: Request) -> bool:
     return context is not None and "workspace_admin" in context.principal.roles
 
 
+def _workspace_levels(
+    request: Request, kind: str, key: str, access: Access
+) -> set[str]:
+    kind = _ALIASES.get(kind, kind)
+    permitted = _LEVELS.get(kind, _GENERIC_LEVELS).get(access, set())
+    if kind == "jobs" and "CAN_EDIT" in permitted:
+        mock = mock_from(request)
+        job = mock.state.jobs.get(key)
+        if not (
+            mock.config.jobs_in_folders_preview
+            and job is not None
+            and job.in_workspace_folder
+        ):
+            return permitted - {"CAN_EDIT"}
+    return permitted
+
+
+def workspace_acl_levels(request: Request, kind: str, key: str) -> set[str]:
+    """Return the permission levels modeled for a fixture ACL update."""
+    if _ALIASES.get(kind, kind) not in _LEVELS:
+        return set()
+    # Every supported grant includes read access.
+    return _workspace_levels(request, kind, key, "read")
+
+
 def _permits(request: Request, kind: str, key: str, access: Access) -> bool:
     if not _enabled(request):
         return True
@@ -74,16 +99,8 @@ def _permits(request: Request, kind: str, key: str, access: Access) -> bool:
         return True
     principal = context.principal
     kind = _ALIASES.get(kind, kind)
-    permitted = _LEVELS.get(kind, _GENERIC_LEVELS).get(access, set())
+    permitted = _workspace_levels(request, kind, key, access)
     mock = mock_from(request)
-    if kind == "jobs" and "CAN_EDIT" in permitted:
-        job = mock.state.jobs.get(key)
-        if not (
-            mock.config.jobs_in_folders_preview
-            and job is not None
-            and job.in_workspace_folder
-        ):
-            permitted = permitted - {"CAN_EDIT"}
     acl = mock.state.permissions.get((kind, key), {})
     entries = acl.get("access_control_list", ())
     if not isinstance(entries, (list, tuple)):
@@ -199,6 +216,11 @@ def require_workspace(
 def require_job_run_as_change(request: Request, job_id: str) -> None:
     if not _permits(request, "jobs", job_id, "manage"):
         reject_resource(request, 403, "job_run_as", job_id)
+
+
+def require_job_owner_change(request: Request, job_id: str) -> None:
+    if _enabled(request) and not _is_admin(request):
+        reject_resource(request, 403, "job_owner", job_id)
 
 
 def require_result_owner(request: Request, owner: str | None) -> None:

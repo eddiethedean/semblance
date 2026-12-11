@@ -47,7 +47,6 @@ def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
     job = "/api/2.2/jobs/get"
     update = {
         "access_control_list": [
-            {"user_name": owner, "permission_level": "CAN_MANAGE"},
             {"user_name": "reader", "permission_level": "CAN_VIEW"},
         ]
     }
@@ -60,10 +59,14 @@ def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
         )
         assert invalid.status_code == 401
         assert invalid.headers["www-authenticate"] == 'Bearer error="invalid_token"'
+        before = client.get(acl, headers=_bearer("fixture-owner")).json()
+        revision = mock.state.revision
         denied = client.patch(acl, headers=_bearer("fixture-reader"), json=update)
         assert denied.status_code == 403
         assert denied.json()["error_code"] == "PERMISSION_DENIED"
         assert denied.headers["x-databricks-request-id"]
+        assert client.get(acl, headers=_bearer("fixture-owner")).json() == before
+        assert mock.state.revision == revision
         assert (
             client.get(
                 job, headers=_bearer("fixture-reader"), params={"job_id": "1001"}
@@ -76,9 +79,11 @@ def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
             ).status_code
             == 403
         )
+        changed = client.patch(acl, headers=_bearer("fixture-owner"), json=update)
+        assert changed.status_code == 200
+        assert mock.state.revision == revision + 1
         assert (
-            client.patch(acl, headers=_bearer("fixture-owner"), json=update).status_code
-            == 200
+            client.get(acl, headers=_bearer("fixture-owner")).json() == changed.json()
         )
         visible = client.get("/api/2.2/jobs/list", headers=_bearer("fixture-reader"))
         assert [row["job_id"] for row in visible.json()["jobs"]] == [1001]
@@ -104,7 +109,11 @@ jobs:
         encoding="utf-8",
     )
     profile = SecurityProfile(
-        principals={name: Principal(name) for name in ("owner", "member")},
+        principals={
+            "owner": Principal("owner"),
+            "member": Principal("member"),
+            "admin": Principal("admin", roles=("workspace_admin",)),
+        },
         schemes={"workspace": CredentialScheme("oauth")},
         default=SecurityPolicy(requirements=(("workspace",),)),
     )
@@ -116,6 +125,7 @@ jobs:
             tokens=(
                 TokenGrant("fixture-owner", subject="owner"),
                 TokenGrant("fixture-member", subject="member"),
+                TokenGrant("fixture-admin", subject="admin"),
             ),
         )
     ).load_fixture(fixture)
@@ -124,6 +134,78 @@ jobs:
             {"user_name": "member", "permission_level": permission}
         )
     return mock
+
+
+def test_job_ownership_transfer_requires_admin_and_one_owner(tmp_path: Path) -> None:
+    mock = _job_acl_mock(tmp_path, preview_enabled=False, permission="CAN_MANAGE")
+    acl = mock.state.permissions[("jobs", "1001")]["access_control_list"]
+    acl[0] = {"user_name": "owner", "permission_level": "IS_OWNER"}
+    member = _bearer("fixture-member")
+    admin = _bearer("fixture-admin")
+    url = "/api/2.0/permissions/jobs/1001"
+    demote_owner = {"user_name": "owner", "permission_level": "CAN_VIEW"}
+    promote_member = {"user_name": "member", "permission_level": "IS_OWNER"}
+    transfer = {"access_control_list": [demote_owner, promote_member]}
+
+    with TestClient(mock.as_fastapi()) as client:
+        before = client.get(url, headers=admin).json()
+        revision = mock.state.revision
+        denied = client.patch(url, headers=member, json=transfer)
+        assert denied.status_code == 403
+        assert denied.json()["error_code"] == "PERMISSION_DENIED"
+        assert client.get(url, headers=admin).json() == before
+        assert mock.state.revision == revision
+
+        for entry in (demote_owner, promote_member):
+            invalid = client.patch(
+                url, headers=admin, json={"access_control_list": [entry]}
+            )
+            assert invalid.status_code == 400
+            assert invalid.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+            assert client.get(url, headers=admin).json() == before
+            assert mock.state.revision == revision
+
+        transferred = client.patch(url, headers=admin, json=transfer)
+        assert transferred.status_code == 200
+        assert transferred.json()["access_control_list"] == [
+            {
+                "user_name": "owner",
+                "all_permissions": [{"permission_level": "CAN_VIEW"}],
+            },
+            {
+                "user_name": "member",
+                "all_permissions": [{"permission_level": "IS_OWNER"}],
+            },
+        ]
+        assert client.get(url, headers=member).json() == transferred.json()
+        assert mock.state.revision == revision + 1
+
+        retried = client.patch(url, headers=admin, json=transfer)
+        assert retried.status_code == 200
+        assert retried.json() == transferred.json()
+        assert mock.state.revision == revision + 1
+
+
+@pytest.mark.parametrize("preview_enabled", [False, True])
+def test_patch_job_editor_grant_requires_folder_preview(
+    tmp_path: Path, preview_enabled: bool
+) -> None:
+    mock = _job_acl_mock(
+        tmp_path, preview_enabled=preview_enabled, permission="CAN_VIEW"
+    )
+    headers = _bearer("fixture-owner")
+    update = {
+        "access_control_list": [{"user_name": "member", "permission_level": "CAN_EDIT"}]
+    }
+    with TestClient(mock.as_fastapi()) as client:
+        for job_id in ("1001", "1002"):
+            url = f"/api/2.0/permissions/jobs/{job_id}"
+            revision = mock.state.revision
+            expected = 200 if preview_enabled and job_id == "1002" else 400
+            assert (
+                client.patch(url, headers=headers, json=update).status_code == expected
+            )
+            assert mock.state.revision == revision + (expected == 200)
 
 
 @pytest.mark.parametrize("preview_enabled", [False, True])
