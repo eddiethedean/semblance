@@ -590,6 +590,129 @@ def test_type_policies_compose_with_instance_reads_and_query_visibility() -> Non
             }
 
 
+@pytest.mark.parametrize("include_properties", [False, True])
+def test_object_type_projection_applies_to_detail_list_and_callback(
+    include_properties: bool,
+) -> None:
+    class PublicType(BaseModel):
+        api_name: str = Field(alias="apiName")
+
+    class PublicProperty(BaseModel):
+        display_name: str = Field(alias="displayName")
+
+    class PublicTypeWithProperties(PublicType):
+        properties: dict[str, PublicProperty]
+
+    projection = PublicTypeWithProperties if include_properties else PublicType
+    profile = SecurityProfile(
+        operations={
+            _TYPE_POLICY: SecurityPolicy(
+                requirements=((),),
+                response_projections=(ResponseProjection(projection),),
+            ),
+        }
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+
+    def inspect_type(parameters, state):
+        record = state.get_object_type("acme", "Employee")
+        assert record is not None
+        assert (
+            record.display_name,
+            record.description,
+            record.rid,
+            record.primary_key,
+        ) == (
+            None,
+            None,
+            "",
+            "",
+        )
+        result = {"apiName": record.api_name}
+        if include_properties:
+            assert all(
+                prop.rid == "" and prop.description is None and prop.data_type == {}
+                for prop in record.properties.values()
+            )
+            result["properties"] = {
+                key: {"displayName": prop.display_name}
+                for key, prop in record.properties.items()
+            }
+        else:
+            assert record.properties == {}
+        return result
+
+    mock.register_query("employeesByOffice", inspect_type)
+    expected = {"apiName": "Employee"}
+    if include_properties:
+        expected["properties"] = {
+            "employeeId": {"displayName": "Employee ID"},
+            "name": {"displayName": "Name"},
+            "officeId": {"displayName": "Office ID"},
+        }
+
+    types = "/api/v2/ontologies/acme/objectTypes"
+    with TestClient(mock.as_fastapi()) as client:
+        detail = client.get(f"{types}/Employee")
+        assert detail.status_code == 200
+        assert detail.json() == expected
+
+        first = client.get(types, params={"pageSize": 1})
+        assert first.status_code == 200
+        assert first.json()["data"] == [expected]
+        assert first.json()["nextPageToken"]
+        assert first.headers["cache-control"] == "private, no-store"
+
+        query = client.post(_QUERY, json={"parameters": {}})
+        assert query.status_code == 200
+        assert query.json() == expected
+
+
+def test_dependent_object_type_check_keeps_verified_credential_evidence() -> None:
+    profile = SecurityProfile(
+        principals={"reader": Principal("reader")},
+        schemes={
+            name: CredentialScheme(
+                "api_key",
+                name=f"X-{name}",
+                credentials=(FixtureCredential(name, "reader", name),),
+            )
+            for name in ("fixture", "extra")
+        },
+        default=SecurityPolicy(requirements=(("fixture", "extra"),)),
+        operations={
+            _TYPE_POLICY: SecurityPolicy(
+                requirements=(("fixture",),),
+                resource_check=lambda ctx, record: (
+                    ctx.verified_credentials.keys() == {"fixture"}
+                    and ctx.verified_credentials["fixture"].credential_id == "fixture"
+                ),
+            ),
+        },
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    mock.register_query(
+        "employeesByOffice",
+        lambda parameters, state: {
+            "types": [record.api_name for record in state.list_object_types("acme")]
+        },
+    )
+    types = "/api/v2/ontologies/acme/objectTypes"
+    headers = {"X-fixture": "fixture", "X-extra": "extra"}
+    with TestClient(mock.as_fastapi(), headers=headers) as client:
+        assert client.get(f"{types}/Employee").status_code == 200
+        assert client.get(f"{_OBJECTS}/1").status_code == 200
+        listed = client.get(types)
+        assert listed.status_code == 200
+        assert [record["apiName"] for record in listed.json()["data"]] == [
+            "Employee",
+            "Office",
+        ]
+        query = client.post(_QUERY, json={"parameters": {}})
+        assert query.status_code == 200
+        assert query.json() == {"types": ["Employee", "Office"]}
+
+
 @pytest.mark.parametrize("signed", [False, True], ids=["opaque", "oidc"])
 def test_multipass_fixture_login_binds_user_to_protected_operation(
     signed: bool,

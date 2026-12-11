@@ -12,8 +12,9 @@ from typing import Any, TypeVar, cast
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
+from starlette.responses import JSONResponse
 
-from semblance.security import SecurityError, SecurityRuntime
+from semblance.security import SecurityContext, SecurityError, SecurityRuntime
 from semblance.security_adapter import (
     SecurityRoute,
     authorize_resource,
@@ -47,6 +48,7 @@ from semblance_foundry.state import (
     ObjectRecord,
     ObjectTypeRecord,
     OntologyRecord,
+    PropertyTypeRecord,
     QueryTypeRecord,
 )
 
@@ -197,6 +199,47 @@ def _object_type_v2(rec: ObjectTypeRecord) -> ObjectTypeV2:
     )
 
 
+def _project_object_type(
+    runtime: SecurityRuntime, reader: SecurityContext, record: ObjectTypeRecord
+) -> dict[str, Any]:
+    payload = jsonable_encoder(_object_type_v2(record))
+    return cast(dict[str, Any], jsonable_encoder(runtime.project(reader, payload)))
+
+
+def _projected_type_record(payload: dict[str, Any]) -> ObjectTypeRecord:
+    def value(
+        model: type[ObjectTypeV2] | type[PropertyTypeV2],
+        data: dict[str, Any],
+        field_name: str,
+        default: Any = None,
+    ) -> Any:
+        key = model.model_fields[field_name].alias or field_name
+        return data.get(key, data.get(field_name, default))
+
+    properties: dict[str, PropertyTypeRecord] = {}
+    projected_properties = payload.get("properties")
+    if isinstance(projected_properties, dict):
+        for name, prop in projected_properties.items():
+            if isinstance(prop, dict):
+                properties[name] = PropertyTypeRecord(
+                    api_name=name,
+                    data_type=value(PropertyTypeV2, prop, "data_type", {}),
+                    display_name=value(PropertyTypeV2, prop, "display_name"),
+                    description=value(PropertyTypeV2, prop, "description"),
+                    rid=value(PropertyTypeV2, prop, "rid", ""),
+                )
+    return ObjectTypeRecord(
+        api_name=value(ObjectTypeV2, payload, "api_name", ""),
+        ontology=payload.get("ontology", ""),
+        primary_key=value(ObjectTypeV2, payload, "primary_key", ""),
+        display_name=value(ObjectTypeV2, payload, "display_name"),
+        description=value(ObjectTypeV2, payload, "description"),
+        status=value(ObjectTypeV2, payload, "status", ""),
+        rid=value(ObjectTypeV2, payload, "rid", ""),
+        properties=properties,
+    )
+
+
 def _object_resource(rec: ObjectRecord) -> dict[str, Any]:
     return {
         **rec.properties,
@@ -255,13 +298,23 @@ def _scoped_query_state(
     scoped = FoundryState(seed=state.seed)
     scoped.revision = state.revision
     scoped.ontologies[ontology] = deepcopy(state.ontologies[ontology])
-    scoped.object_types = {
-        key: deepcopy(rec)
-        for key, rec in state.object_types.items()
-        if key[0] == ontology
-        and _type_visible(request, f"GET {_OBJECT_TYPE_PATH}", rec)
-        and runtime.visible(context, resource=rec)
-    }
+    type_reader = runtime.read_context(context, f"GET {_OBJECT_TYPE_PATH}")
+    if type_reader is not None:
+        for key, object_type in state.object_types.items():
+            if (
+                key[0] != ontology
+                or not runtime.visible(type_reader, resource=object_type)
+                or not runtime.visible(context, resource=object_type)
+            ):
+                continue
+            if (
+                type_reader.policy is not None
+                and type_reader.policy.response_projections
+            ):
+                payload = _project_object_type(runtime, type_reader, object_type)
+                scoped.object_types[key] = _projected_type_record(payload)
+            else:
+                scoped.object_types[key] = deepcopy(object_type)
     for object_key, rec in state.objects.items():
         if object_key[:2] not in scoped.object_types:
             continue
@@ -443,7 +496,7 @@ def create_ontology_router() -> APIRouter:
         ontology: str,
         page_size: int | None = Query(default=None, alias="pageSize"),
         page_token: str | None = Query(default=None, alias="pageToken"),
-    ) -> ListObjectTypesResponse:
+    ) -> ListObjectTypesResponse | JSONResponse:
         state = _state(request)
         ont = _require_ontology(request, ontology)
         items = [
@@ -463,6 +516,25 @@ def create_ontology_router() -> APIRouter:
             default_page_size=default_ps,
             max_page_size=max_ps,
         )
+        context = security_context(request)
+        runtime = cast(SecurityRuntime | None, _mock(request).security)
+        if context is not None and runtime is not None:
+            reader = runtime.read_context(context, f"GET {_OBJECT_TYPE_PATH}")
+            if (
+                reader is not None
+                and reader.policy
+                and reader.policy.response_projections
+            ):
+                payload: dict[str, Any] = {
+                    "data": [
+                        _project_object_type(runtime, reader, rec) for rec in page
+                    ],
+                }
+                if token is not None:
+                    payload["nextPageToken"] = token
+                return JSONResponse(
+                    payload, headers={"cache-control": "private, no-store"}
+                )
         return ListObjectTypesResponse(
             data=[_object_type_v2(i) for i in page],
             nextPageToken=token,
@@ -593,9 +665,15 @@ def create_ontology_router() -> APIRouter:
         _require_object_type(request, ontology, ont.api_name, objectType)
         _require_object(request, state, ont.api_name, objectType, primaryKey)
         link = state.get_link_type(ont.api_name, linkType)
+        if (
+            link is not None
+            and link.from_object_type != objectType
+            and security_context(request) is not None
+        ):
+            link = None
         lt = _require_lookup(
             request,
-            link if link is not None and link.from_object_type == objectType else None,
+            link,
             "LinkTypeNotFound",
             {"linkType": linkType},
             authorize=lambda req, record: _authorize_type(

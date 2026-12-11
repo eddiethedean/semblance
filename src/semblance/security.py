@@ -947,7 +947,11 @@ class SecurityRuntime:
                 continue
             if reader.client is not None and reader.client != ctx.client:
                 continue
-            reader = replace(reader, client=ctx.client)
+            reader = replace(
+                reader,
+                client=ctx.client,
+                verified_credentials=MappingProxyType(evidence),
+            )
             if not self._operation_granted(reader, policy):
                 continue
             required_schemes = set(evidence)
