@@ -394,9 +394,10 @@ def test_error_simulation_example(site: Path, tmp_path: Path) -> None:
         (99, 1, 8), (200, 404, 503), requests, strict=True
     ):
         app = source.replace("SemblanceAPI(seed=99)", f"SemblanceAPI(seed={seed})")
-        write(tmp_path, "error_demo.py", app)
+        module = f"error_demo_{seed}"
+        write(tmp_path, f"{module}.py", app)
         with server(
-            ["semblance", "run", "error_demo:api", "--port", "8000"], tmp_path, 8000
+            ["semblance", "run", f"{module}:api", "--port", "8000"], tmp_path, 8000
         ):
             status, body = curl(request, tmp_path)
         assert status == expected
