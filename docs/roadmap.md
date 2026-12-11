@@ -24,7 +24,7 @@ compatibility cases, and release checks.
 ## Phase 0.12 — API security simulation
 
 **Target releases:** Semblance 0.12.0, Databricks 0.5.0, and Foundry 0.4.0.
-**Status:** Planned.
+**Status:** Implementation in review.
 
 - Add shared security profiles for fixture login, credentials, route and
   resource permissions, token and session lifecycle, quotas, browser and

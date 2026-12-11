@@ -23,7 +23,7 @@ Common issues and how to fix them.
 - The id is not in the store (no POST or PUT created it, or the store was cleared).
 - The path param name must match what Semblance uses for the store: the first path parameter (e.g. `{id}`) is the id field. The collection path is derived by stripping the last `/{param}` segment (e.g. `/users/{id}` → `/users`).
 
-**Fix:** Ensure you create the resource first (POST or PUT), or call the correct id. Use `SemblanceAPI(verbose_errors=True)` to get 404 responses that include `collection`, `id_field`, and `id_value` for debugging.
+**Fix:** Create the resource first (POST or PUT), or use its correct ID. On operations with concealment disabled, use `SemblanceAPI(verbose_errors=True)` to include `collection`, `id_field`, and `id_value` in stateful 404 responses.
 
 See [Stateful Mode](stateful-mode.md).
 

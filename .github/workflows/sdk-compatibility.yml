@@ -1,0 +1,101 @@
+name: Pinned SDK compatibility
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  databricks-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install core and Databricks test dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools
+          pip install -e ".[dev]" -e "packages/semblance-databricks[dev,sdk]"
+
+      - name: Install pinned Databricks CLI for device compatibility
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/databricks-cli"
+          cd "$RUNNER_TEMP/databricks-cli"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/databricks/cli/releases/download/v1.29.0/databricks_cli_1.29.0_linux_amd64.tar.gz \
+            --output cli.tar.gz
+          printf '%s  %s\n' 1f97ca3e1a45e69a3c4d4e167f0527a1a259a1532e9330ab2ae3fb5686d9567f cli.tar.gz | sha256sum --check
+          tar -xzf cli.tar.gz databricks
+          image=$(cat "$GITHUB_WORKSPACE/packages/semblance-databricks/tests/compat/device-cli-image.txt")
+          docker pull --platform linux/amd64 "$image"
+          printf 'SEMBLANCE_DATABRICKS_CLI=%s\n' "$RUNNER_TEMP/databricks-cli/databricks" >> "$GITHUB_ENV"
+
+      - name: Run Databricks SDK compatibility tests
+        run: |
+          python -c "import databricks.sdk"
+          test -x "$SEMBLANCE_DATABRICKS_CLI"
+          pytest packages/semblance-databricks/tests/compat -v -m sdk
+
+  foundry-sdk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            packages/semblance-foundry/tests/compat/typescript/package-lock.json
+            examples/foundry_browser_oauth/package-lock.json
+
+      - name: Install Foundry test and SDK dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools
+          pip install -e ".[dev]"
+          pip install -e "packages/semblance-foundry[dev,sdk]"
+
+      - name: Install TypeScript SDK harness dependencies
+        working-directory: packages/semblance-foundry/tests/compat/typescript
+        run: npm ci
+
+      - name: Install Chromium and system dependencies
+        working-directory: packages/semblance-foundry/tests/compat/typescript
+        run: npx playwright install --with-deps chromium
+
+      - name: Install browser example dependencies
+        working-directory: examples/foundry_browser_oauth
+        run: npm ci
+
+      - name: Build and type-check browser example
+        working-directory: examples/foundry_browser_oauth
+        run: |
+          npm run build
+          npm run typecheck
+
+      - name: Verify SDK test prerequisites
+        working-directory: packages/semblance-foundry/tests/compat/typescript
+        run: |
+          python -c "import foundry_sdk, httpx"
+          node --version
+          test -d node_modules/@osdk/oauth
+          node -e "const fs = require('node:fs'); const { chromium } = require('playwright'); if (!fs.existsSync(chromium.executablePath())) throw new Error('Playwright Chromium was not installed')"
+
+      - name: Run pinned Foundry SDK compatibility tests
+        run: pytest packages/semblance-foundry/tests/compat -v -m sdk

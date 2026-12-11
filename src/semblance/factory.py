@@ -6,6 +6,7 @@ resolver. Supports single model, list[model], and PaginatedResponse[model]
 outputs. Handles nested models, ComputedFrom, filter_by, and determinism via seed.
 """
 
+from collections.abc import Callable
 from typing import Any, cast, get_origin
 
 from polyfactory.factories.pydantic_factory import ModelFactory
@@ -117,6 +118,7 @@ def build_list(
     filter_by: str | None = None,
     request: Request | None = None,
     max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS,
+    item_visible: Callable[[BaseModel], bool] | None = None,
 ) -> list[BaseModel]:
     """Build a list of instances of output_model with dependencies from input_instance."""
     _check_generation_budget(count, filter_by, max_generation_attempts)
@@ -124,18 +126,22 @@ def build_list(
         output_model, input_model, input_instance, seed=seed, request=request
     )
 
-    if filter_by:
-        target_val = input_instance.model_dump().get(filter_by)
-        oversample = count * 5
+    if count <= 0:
+        return []
+    if filter_by or item_visible is not None:
+        target_val = input_instance.model_dump().get(filter_by) if filter_by else None
+        oversample = max_generation_attempts if item_visible is not None else count * 5
         result: list[BaseModel] = []
         for _ in range(oversample):
             item = _build_with_computed(output_model, overrides, seed)
-            item_val = getattr(item, filter_by, None)
-            if item_val == target_val:
-                result.append(item)
-                if len(result) >= count:
-                    break
-        return result[:count]
+            if filter_by and getattr(item, filter_by, None) != target_val:
+                continue
+            if item_visible is not None and not item_visible(item):
+                continue
+            result.append(item)
+            if len(result) >= count:
+                break
+        return result
 
     return [_build_with_computed(output_model, overrides, seed) for _ in range(count)]
 
@@ -171,6 +177,7 @@ def build_response(
     filter_by: str | None = None,
     request: Request | None = None,
     max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS,
+    item_visible: Callable[[BaseModel], bool] | None = None,
 ) -> BaseModel | list[BaseModel]:
     """
     Build the response according to output_annotation.
@@ -202,6 +209,7 @@ def build_response(
             filter_by=filter_by,
             request=request,
             max_generation_attempts=max_generation_attempts,
+            item_visible=item_visible,
         )
         items = all_items[offset : offset + limit]
         total = len(all_items)
@@ -225,6 +233,7 @@ def build_response(
             filter_by=filter_by,
             request=request,
             max_generation_attempts=max_generation_attempts,
+            item_visible=item_visible,
         )
 
     # Single Model

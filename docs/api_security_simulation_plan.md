@@ -1,6 +1,6 @@
 # Phase 0.12 API security simulation
 
-**Status:** Planned. This phase ships together as three independently published
+**Status:** Implementation in review. This phase ships together as three independently published
 packages.
 
 | Package | Baseline on main | Target | Release tag |

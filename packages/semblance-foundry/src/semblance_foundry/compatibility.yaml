@@ -1,4 +1,4 @@
-packageVersion: "0.3.0"
+packageVersion: "0.4.0"
 documentedAt: "2026-08-18"
 source: "https://www.palantir.com/docs/foundry/api/v2"
 operations:
@@ -16,8 +16,9 @@ operations:
     path: /multipass/api/oauth2/authorize
     supportLevel: representative
     docsUrl: https://www.palantir.com/docs/foundry/platform-security-third-party/writing-oauth2-clients#authorization-endpoint
-    notes: S256 PKCE with registered HTTP(S) redirects and simulated consent.
+    notes: Local fixture user selection or credential entry can precede consent (verified 2026-12-10).
     tests:
+      - tests/contract/test_security_profile.py::test_multipass_fixture_login_binds_user_to_protected_operation
       - tests/contract/test_oauth.py::test_pkce_code_is_bound_to_request_and_single_use
   - operationId: OAuthAuthorizationCode
     method: POST
@@ -71,7 +72,9 @@ operations:
     path: /api/v2/ontologies/{ontology}/objects/{objectType}
     supportLevel: exact
     docsUrl: https://www.palantir.com/docs/foundry/api/v2/ontologies-v2-resources/ontology-objects/list-objects
+    notes: Optional fixture object and property policies apply before pagination (representative, verified 2026-12-10).
     tests:
+      - tests/contract/test_security_profile.py::test_filters_objects_before_pagination_and_denies_query_before_callback
       - tests/contract/test_objects.py::test_list_objects
   - operationId: GetObject
     method: GET
@@ -122,8 +125,9 @@ operations:
     method: POST
     path: /api/v2/ontologies/{ontology}/queries/{queryApiName}/execute
     supportLevel: representative
-    notes: static fixture result or allow-listed Python callback
+    notes: Static fixture result or an allow-listed callback. Optional fixture permissions apply before invocation (representative, verified 2026-12-10).
     tests:
+      - tests/contract/test_security_profile.py::test_filters_objects_before_pagination_and_denies_query_before_callback
       - tests/contract/test_actions_queries.py::test_execute_query
   - operationId: ApplyAction
     method: POST

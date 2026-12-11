@@ -159,6 +159,7 @@ api.clear_store("/users")
 ```
 
 Enable `SemblanceAPI(stateful=True, verbose_errors=True)` to include collection and ID information in stateful 404 details.
+Operations with [resource concealment](security.md#protect-a-route) return a generic 404 even with verbose errors enabled.
 
 State lives in process memory and is lost on restart. Each worker has its own store. Use a single path parameter for by-ID routes.
 

@@ -19,7 +19,7 @@ adapter together from the repository root.
 python -m pip install -e . -e "packages/semblance-databricks[test]"
 ```
 
-Databricks adapter 0.4.0 requires Python 3.11+ and `semblance>=0.11.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
+Databricks adapter 0.5.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
 
 ## Quick start
 
@@ -95,9 +95,9 @@ for the shared policy, client, discovery, consent, and response-format options.
 
 Register a browser app with its exact callback URI. Public clients omit the
 secret; confidential browser clients may include one. Authorization uses the
-authorization-code grant with S256 PKCE. The simulator auto-approves valid
-requests and returns the code to the registered callback; it does not model a
-Databricks sign-in page, a user identity, or per-user permissions.
+authorization-code grant with S256 PKCE. By default the simulator auto-approves
+valid requests and returns the code to the registered callback. Set
+`oauth_login` to require sign-in as a fixture user.
 
 ```python
 from semblance_databricks import DatabricksMockConfig, OAuthClientCredentials
@@ -136,6 +136,59 @@ refresh-token lifetime, and is available only with rotation enabled.
 See Databricks' [OAuth U2M guide](https://docs.databricks.com/aws/en/dev-tools/auth/oauth-u2m)
 and [custom OAuth app integration policy](https://docs.databricks.com/api/o-auth/v1/create-custom-o-auth-app-integration)
 for the upstream client flow and token-policy fields represented here.
+
+### Security profiles
+
+Set `DatabricksMockConfig(security=profile)` to exercise operation and resource
+policies with fixture users and service principals. Leave `auth` at its default
+when supplying a profile. Set `security_tenant` to bind the mock workspace to a
+tenant, and enable `enforce_workspace_acls` to exercise representative cluster,
+job, run, and SQL warehouse permissions. Configure `oauth_device` alongside
+`oauth_login` to simulate device sign-in.
+[API security profiles](security.md)
+
+Cluster creation policies evaluate the validated create settings. The resource
+kind is `clusters`, the owner is the authenticated creator, and the tenant
+comes from `security_tenant`. The operation policy's `owner_field` and
+`tenant_field` use those same values. Without a configured workspace tenant,
+cluster creation provides no tenant and a tenant-scoped policy denies the
+request. Field-level write rules still check every submitted field name.
+Later cluster policy checks use the stored creator and the configured workspace
+tenant. Clusters loaded from fixtures have no recorded creator.
+
+Enable `jobs_in_folders_preview=True` alongside `enforce_workspace_acls=True`
+to test the Jobs & Pipelines in folders preview. Mark eligible jobs in the
+fixture with `in_workspace_folder: true`. The mock evaluates the job's fixture
+eligibility and ACL entries. Configure the desired job grants directly because
+the mock skips folder ACL inheritance. A user with only `CAN_EDIT` can reset
+settings on an eligible job while keeping its run-as setting. When the current
+settings explicitly set `run_as`, the replacement must carry the same value.
+Changing or clearing it requires `CAN_MANAGE`, `IS_OWNER`, or workspace admin
+access. [Databricks job ACLs](https://docs.databricks.com/aws/en/security/auth/access-control/#job-acls)
+
+### Permissions PATCH
+
+For cluster, job, and SQL warehouse fixtures, send an `access_control_list`
+with one entry per principal. Each entry names a `user_name`, `group_name`, or
+`service_principal_name` and a single direct `permission_level`. The fixture
+also accepts `all_permissions` containing one direct grant. PATCH replaces the
+named principal's direct grant and retains its inherited grants from
+`all_permissions` entries marked `inherited: true`. Omitted principals keep
+their grants. GET returns the updated grants in `all_permissions`.
+
+Each resource type accepts the levels modeled by its workspace ACL. A job
+accepts `CAN_EDIT` when its folder fixture and preview setting enable it.
+Duplicate principals, malformed entries, and invalid levels return HTTP 400.
+
+With workspace ACL enforcement enabled, only a workspace admin can change
+job ownership. An ownership change must leave exactly one direct `IS_OWNER`
+grant. To transfer ownership, include the previous owner's replacement
+permission and the new owner's `IS_OWNER` grant in the same PATCH. Existing
+fixtures without an explicit owner still accept ordinary permission updates.
+
+Authorization and validation finish before the ACL or state revision changes.
+An empty update or a repeated update with the same grants leaves the revision
+intact. [Databricks permissions PATCH](https://docs.databricks.com/api/access-management/v1/update-object-permissions)
 
 ## Workspace REST API coverage
 

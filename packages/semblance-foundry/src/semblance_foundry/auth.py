@@ -14,8 +14,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from semblance.authorization import read_bearer_token
+from semblance.security_adapter import public_control_error
 from semblance_foundry.config import FoundryMockConfig
-from semblance_foundry.errors import foundry_error_body, next_error_instance_id
+from semblance_foundry.errors import (
+    control_error,
+    foundry_error_body,
+    next_error_instance_id,
+)
 from semblance_foundry.oauth import OAuthTokenIssuer
 
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -38,18 +44,6 @@ class _SlidingWindow:
                 return False
             ts_list.append(now)
         return True
-
-
-def _bearer_token(header: str | None) -> str | None:
-    if header is None or header == "":
-        return None
-    parts = header.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise ValueError("malformed")
-    token = parts[1].strip()
-    if not token:
-        raise ValueError("empty")
-    return token
 
 
 class FoundryMiddleware(BaseHTTPMiddleware):
@@ -97,7 +91,12 @@ class FoundryMiddleware(BaseHTTPMiddleware):
                 response.headers[REQUEST_ID_HEADER] = request_id
                 return response
 
-        auth_error = self._check_auth(request)
+        if self._oauth is not None and self._oauth.handles(request):
+            outcome = await public_control_error(request)
+            if outcome is not None:
+                return control_error(request, outcome)
+        profiled_route = self._config.security is not None
+        auth_error = None if profiled_route else self._check_auth(request)
         if auth_error is not None:
             auth_error.headers[REQUEST_ID_HEADER] = request_id
             return auth_error
@@ -132,9 +131,8 @@ class FoundryMiddleware(BaseHTTPMiddleware):
         mode = self._config.auth
         if mode == "disabled":
             return None
-        header = request.headers.get("authorization")
         try:
-            token = _bearer_token(header)
+            token = read_bearer_token(request.headers.getlist("authorization"))
         except ValueError:
             return JSONResponse(
                 status_code=401,
