@@ -504,11 +504,57 @@ def resolve_binding(
     )
 
 
-def patch_grouped_queries(
-    document: dict[str, Any], groups: Mapping[tuple[str, str], QueryGroup]
+def _patch_embedded_body(
+    document: dict[str, Any], operation: dict[str, Any], binding: RouteBinding
+) -> None:
+    body = next(
+        (
+            field
+            for node in dependency_graph(binding.graph)
+            for field in node.body_params
+        ),
+        None,
+    )
+    if (
+        body is None
+        or not getattr(body.field_info, "embed", False)
+        or body.alias == body.name
+    ):
+        return
+
+    # FastAPI 0.115 binds the envelope under the alias but creates its OpenAPI
+    # component with the Python name. Newer FastAPI already uses the wire key.
+    envelope = (
+        operation.get("requestBody", {})
+        .get("content", {})
+        .get("application/json", {})
+        .get("schema", {})
+    )
+    ref = envelope.get("$ref", "")
+    if ref.startswith("#/components/schemas/"):
+        envelope = (
+            document.get("components", {})
+            .get("schemas", {})
+            .get(ref.removeprefix("#/components/schemas/"), {})
+        )
+    properties = envelope.get("properties", {})
+    if body.name in properties and body.alias not in properties:
+        properties[body.alias] = properties.pop(body.name)
+        if "required" in envelope:
+            envelope["required"] = [
+                body.alias if name == body.name else name
+                for name in envelope["required"]
+            ]
+
+
+def patch_request_schema(
+    document: dict[str, Any], bindings: Mapping[tuple[str, str], RouteBinding]
 ) -> dict[str, Any]:
-    for index, ((method, path), group) in enumerate(groups.items()):
+    for index, ((method, path), binding) in enumerate(bindings.items()):
         operation = document.get("paths", {}).get(path, {}).get(method.lower())
-        if operation is not None:
-            group.document(operation, document, f"SemblanceQuery{index}")
+        if operation is None:
+            continue
+        if binding.query_group is not None:
+            binding.query_group.document(operation, document, f"SemblanceQuery{index}")
+        _patch_embedded_body(document, operation, binding)
     return document

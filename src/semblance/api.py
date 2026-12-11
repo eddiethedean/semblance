@@ -34,7 +34,7 @@ from semblance._route_signature import (
     RouteBinding,
     annotation_in,
     model_type,
-    patch_grouped_queries,
+    patch_request_schema,
     resolve_binding,
 )
 from semblance._routing import dependency_graph
@@ -934,16 +934,16 @@ class SemblanceAPI:
                 seen.add(key)
                 self._register_handler(app, spec, collection_ids.get(spec.path))
 
-        groups = {
-            (spec.methods[0], compile_path(spec.path)[1]): spec._binding.query_group
+        bindings = {
+            (spec.methods[0], compile_path(spec.path)[1]): spec._binding
             for spec in self._specs
-            if spec._binding is not None and spec._binding.query_group is not None
+            if spec._binding is not None
         }
-        if groups:
+        if bindings:
             original_openapi = app.openapi
 
             def openapi() -> dict[str, Any]:
-                return patch_grouped_queries(original_openapi(), groups)
+                return patch_request_schema(original_openapi(), bindings)
 
             app.openapi = openapi  # type: ignore[method-assign]
         app.state._semblance_inferred = {
@@ -1674,16 +1674,17 @@ class SemblanceAPI:
                 if regex.fullmatch(url) is None:
                     raise ValueError("ID does not match the item route")
                 bound = convertor.convert(segment)
-                parameter = binding.signature.parameters.get(lookup.field)
-                if binding.inferred and parameter is not None:
-                    adapter: TypeAdapter[Any] = TypeAdapter(parameter.annotation)
-                    bound = adapter.validate_python(bound)
-                elif lookup.field in reader.input_model.model_fields:
-                    adapter = TypeAdapter(
-                        reader.input_model.model_fields[
-                            lookup.field
-                        ].rebuild_annotation()
+                info = (
+                    next(
+                        field.field_info
+                        for field in binding.graph.path_params
+                        if field.name == lookup.field
                     )
+                    if binding.inferred
+                    else reader.input_model.model_fields.get(lookup.field)
+                )
+                if info is not None:
+                    adapter: TypeAdapter[Any] = TypeAdapter(info.rebuild_annotation())
                     bound = adapter.validate_python(bound)
                 valid = _ids_match(value, bound)
             except (AssertionError, TypeError, ValueError, OverflowError):

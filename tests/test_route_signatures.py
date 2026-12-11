@@ -418,3 +418,119 @@ def test_stateful_rejects_identity_changed_by_output_model_validation():
     client = make_client(api.as_fastapi())
     assert client.put("/records/42").status_code == 422
     assert client.get("/records").json() == []
+
+
+@pytest.mark.parametrize("dependency", [False, True])
+def test_embedded_body_alias_is_used_by_runtime_and_openapi(dependency):
+    api = SemblanceAPI()
+
+    if dependency:
+
+        def guard(
+            payload: Annotated[
+                Input | None, Body(embed=True, alias="wire-item")
+            ] = None,
+        ) -> None:
+            if payload is not None and payload.label == "blocked":
+                raise HTTPException(403)
+
+        @api.delete("/aliased", status_code=204, dependencies=[Depends(guard)])
+        def route() -> None: ...
+    else:
+
+        @api.delete("/aliased")
+        def route(
+            payload: Annotated[Input, Body(embed=True, alias="wire-item")],
+        ) -> Label: ...
+
+    app = api.as_fastapi()
+    client = make_client(app)
+    document = app.openapi()
+    request_body = document["paths"]["/aliased"]["delete"]["requestBody"]
+    ref = request_body["content"]["application/json"]["schema"]["$ref"]
+    envelope = document["components"]["schemas"][ref.split("/")[-1]]
+
+    assert set(envelope["properties"]) == {"wire-item"}
+    assert envelope.get("required", []) == ([] if dependency else ["wire-item"])
+    assert request_body.get("required", False) is (not dependency)
+    if dependency:
+        assert client.delete("/aliased").status_code == 204
+        assert (
+            client.request(
+                "DELETE", "/aliased", json={"wire-item": {"label": "blocked"}}
+            ).status_code
+            == 403
+        )
+    else:
+        assert client.request(
+            "DELETE", "/aliased", json={"wire-item": {"label": "sent"}}
+        ).json() == {"label": "sent"}
+        assert (
+            client.request(
+                "DELETE", "/aliased", json={"payload": {"label": "sent"}}
+            ).status_code
+            == 422
+        )
+
+
+def test_collection_post_uses_item_get_path_metadata_supplied_as_a_default():
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders", status_code=201)
+    def create(payload: OrderInput) -> Order: ...
+
+    @api.get("/orders/{order_id:int}")
+    def read(order_id: int = Path(gt=10)) -> Order: ...
+
+    @api.get("/orders")
+    def collection() -> list[Order]: ...
+
+    client = make_client(api.as_fastapi())
+    rejected = client.post("/orders", json={"order_id": 4, "label": "unreadable"})
+    assert rejected.status_code == 422
+    assert client.get("/orders").json() == []
+    accepted = client.post("/orders", json={"order_id": 42, "label": "readable"})
+    assert accepted.status_code == 201
+    assert client.get("/orders/42").json() == accepted.json()
+
+
+def test_inferred_request_binding_matches_native_fastapi():
+    details = FastAPI()
+    simulator = SemblanceAPI()
+
+    @details.post("/items/{id:int}", response_model=Label, status_code=201)
+    def native(
+        id: Annotated[int, Path(gt=0)],
+        notify: Annotated[bool, Query(alias="send-notice")],
+        item: Annotated[Input, Body(embed=True)],
+    ):
+        return Label(label=item.label)
+
+    @simulator.post("/items/{id:int}", status_code=201)
+    def simulated(
+        id: Annotated[int, Path(gt=0)],
+        notify: Annotated[bool, Query(alias="send-notice")],
+        item: Annotated[Input, Body(embed=True)],
+    ) -> Label:
+        raise AssertionError("declaration called")
+
+    generated = simulator.as_fastapi()
+    native_contract, simulated_contract = (
+        app.openapi()["paths"]["/items/{id}"]["post"] for app in (details, generated)
+    )
+    assert native_contract["parameters"] == simulated_contract["parameters"]
+    assert (
+        native_contract["requestBody"]["required"]
+        == simulated_contract["requestBody"]["required"]
+    )
+    native_client, simulated_client = map(make_client, (details, generated))
+    for path, payload, expected in (
+        ("/items/42?send-notice=true", {"item": {"label": "sent"}}, 201),
+        ("/items/0?send-notice=true", {"item": {"label": "sent"}}, 422),
+        ("/items/42?send-notice=bad", {"item": {"label": "sent"}}, 422),
+        ("/items/42?send-notice=true", {"label": "sent"}, 422),
+    ):
+        native_response = native_client.post(path, json=payload)
+        simulated_response = simulated_client.post(path, json=payload)
+        assert native_response.status_code == simulated_response.status_code == expected
+        assert native_response.json() == simulated_response.json()

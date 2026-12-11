@@ -221,3 +221,39 @@ def test_native_and_generated_examples_are_runnable(monkeypatch):
             ).status_code
             == 403
         )
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_validate_command_reports_collection_identity_errors(
+    conflicting, monkeypatch, capsys
+):
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders")
+    def create(payload: Item) -> Item: ...
+
+    @api.get("/orders/{order_id:int}")
+    def read(order_id: int) -> Item: ...
+
+    if conflicting:
+
+        @api.delete("/orders/{id:int}", status_code=204)
+        def delete(id: int) -> None: ...
+
+    message = (
+        "conflicting item ID fields"
+        if conflicting
+        else "the response model must declare 'order_id'"
+    )
+    with pytest.raises(ValueError, match=message):
+        api.as_fastapi()
+    monkeypatch.setattr("semblance.cli._load_target", lambda name: api)
+    monkeypatch.setattr(sys, "argv", ["semblance", "validate", "orders:api"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    stderr = capsys.readouterr().err
+    assert message in stderr
+    assert "POST /orders" in stderr and "GET /orders/{order_id:int}" in stderr
+    if conflicting:
+        assert "DELETE /orders/{id:int}" in stderr
