@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
@@ -81,6 +82,38 @@ def _scoped_statement_state(
         and (rec.job_id is None or rec.job_id in scoped.jobs)
     }
     return scoped
+
+
+def _callback_chunks(payload: object) -> list[list[list[Any]]]:
+    if not isinstance(payload, Mapping):
+        raise DatabricksError(
+            500, "INTERNAL_ERROR", "SQL statement callback must return a mapping"
+        )
+
+    explicit_chunks = "chunks" in payload
+    if explicit_chunks:
+        chunks = payload["chunks"]
+    elif "data_array" in payload:
+        chunks = [payload["data_array"]]
+    else:
+        raise DatabricksError(
+            500,
+            "INTERNAL_ERROR",
+            "SQL statement callback must return chunks or data_array",
+        )
+    if not isinstance(chunks, list) or any(
+        not isinstance(chunk, list) or any(not isinstance(row, list) for row in chunk)
+        for chunk in chunks
+    ):
+        raise DatabricksError(
+            500,
+            "INTERNAL_ERROR",
+            "SQL statement callback must return chunks of row arrays",
+        )
+
+    if not explicit_chunks and not chunks[0]:
+        return []
+    return deepcopy(chunks)
 
 
 def _statement_payload(statement_id: str, rec: dict[str, Any]) -> dict[str, Any]:
@@ -236,17 +269,15 @@ def create_dbsql_router() -> APIRouter:
             payload={**item, **resource_key("warehouses", warehouse_id)},
             fields=tuple(body),
         )
-        sid = make_id("statement", f"{sql}:{mock.state.next_seq()}", mock.config.seed)
         callback = mock.state.statement_callbacks.get(
             sql
         ) or mock.state.statement_callbacks.get(warehouse_id)
         if callback is not None:
             payload = callback(body, _scoped_statement_state(request, mock.state))
-            chunks = payload.get("chunks", payload.get("data_array", [["1"]]))
-            if chunks and not isinstance(chunks[0], list):
-                chunks = [chunks]
+            chunks = _callback_chunks(payload)
         else:
             chunks = [[["ok"]]]
+        sid = make_id("statement", f"{sql}:{mock.state.next_seq()}", mock.config.seed)
         rec = {
             "state": "SUCCEEDED",
             "chunks": chunks,

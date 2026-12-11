@@ -106,7 +106,11 @@ class DatabricksMock:
         self.state.tick()
 
     def register_statement(self, key: str, fn: Callable[..., Any]) -> None:
-        """Register an allow-listed callback keyed by SQL text or warehouse id."""
+        """Register an allow-listed callback keyed by SQL text or warehouse id.
+
+        The callback must return a mapping with ``data_array`` for a list of rows,
+        or ``chunks`` for a list of such row arrays. Each row is a list of values.
+        """
         self.state.statement_callbacks[key] = fn
 
     def as_fastapi(self) -> FastAPI:
