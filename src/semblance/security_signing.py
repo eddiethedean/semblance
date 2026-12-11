@@ -154,20 +154,22 @@ class _ReplayCache:
         self._lock = Lock()
 
     def remember(
-        self, value: bytes, now: float, expires_at: float, *, pending: bool = False
+        self,
+        value: bytes,
+        now: float,
+        expires_at: float,
+        *,
+        pending: bool = False,
+        recovery_clock: _Clock | None = None,
     ) -> _ReplayEntry:
+        if recovery_clock is not None:
+            self._recover(recovery_clock)
         with self._lock:
-            live_entries = {}
-            for key, entry in self._seen.items():
-                if entry.recovery_tolerance:
-                    entry = _ReplayEntry(
-                        key,
-                        max(entry.expires_at, now + entry.recovery_tolerance),
-                        False,
-                    )
-                if entry.pending or entry.expires_at > now:
-                    live_entries[key] = entry
-            self._seen = live_entries
+            self._seen = {
+                key: entry
+                for key, entry in self._seen.items()
+                if entry.pending or entry.recovery_tolerance or entry.expires_at > now
+            }
             if value in self._seen:
                 raise ControlDenied(409, "duplicate_signature")
             if len(self._seen) >= self.capacity:
@@ -175,6 +177,28 @@ class _ReplayCache:
             entry = _ReplayEntry(value, expires_at, pending)
             self._seen[value] = entry
             return entry
+
+    def _recover(self, clock: _Clock) -> None:
+        # Take the snapshot before reading the clock so each entry has already
+        # finished. Read outside the lock because the clock is caller-provided.
+        with self._lock:
+            entries = tuple(
+                entry for entry in self._seen.values() if entry.recovery_tolerance
+            )
+        if not entries:
+            return
+        try:
+            recovered_at = clock()
+        except Exception:
+            return
+        with self._lock:
+            for entry in entries:
+                if self._seen.get(entry.key) is entry:
+                    self._seen[entry.key] = _ReplayEntry(
+                        entry.key,
+                        max(entry.expires_at, recovered_at + entry.recovery_tolerance),
+                        False,
+                    )
 
     def finish(
         self,
@@ -424,7 +448,11 @@ class WebhookSignatures:
                     ).digest()
                     replay_until = max(now, timestamp or now) + self.tolerance
                     reservation = self._replays.remember(
-                        replay_key, now, replay_until, pending=pending
+                        replay_key,
+                        now,
+                        replay_until,
+                        pending=pending,
+                        recovery_clock=self.clock,
                     )
                 return SigningProof(key.key_id, timestamp), reservation
         raise _invalid_signature()

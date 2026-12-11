@@ -1,7 +1,9 @@
 """Local protocol fixtures for signed HTTP requests and webhook delivery."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from threading import Event
 
 import pytest
 from fastapi import FastAPI, Request, Response
@@ -230,6 +232,56 @@ def test_webhook_clock_failure_retains_replay_window(
     other_body = b"another fixture event"
     other_headers = signatures.headers(other_body, "fixture", delivery_id="next-event")
     assert signatures.verify(other_body, other_headers).key_id == "fixture"
+
+
+def test_webhook_clock_recovery_uses_fresh_time_during_concurrent_verification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 1_800_000_000.0
+    clock_available = True
+    verification_started = Event()
+    resume_verification = Event()
+
+    def clock() -> float:
+        if not clock_available:
+            raise RuntimeError("clock unavailable")
+        return now
+
+    keys = SignatureKeys((SigningKey("fixture", b"local-fixture-key"),))
+    signatures = WebhookSignatures(keys, tolerance=10, replay_capacity=1, clock=clock)
+    body = b"fixture event"
+    headers = signatures.headers(body, "fixture", delivery_id="first-event")
+    next_body = b"next fixture event"
+    next_headers = signatures.headers(next_body, "fixture", delivery_id="next-event")
+    active_keys = keys.active
+
+    def pause_after_clock_read(instant: float) -> dict[str, SigningKey]:
+        verification_started.set()
+        assert resume_verification.wait(timeout=5)
+        return active_keys(instant)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            with signatures.delivery(body, headers):
+                monkeypatch.setattr(keys, "active", pause_after_clock_read)
+                verification = worker.submit(signatures.verify, next_body, next_headers)
+                assert verification_started.wait(timeout=5)
+                now += 20
+                clock_available = False
+            clock_available = True
+        finally:
+            resume_verification.set()
+        with pytest.raises(ControlDenied, match="signature_replay_capacity"):
+            verification.result(timeout=5)
+
+    monkeypatch.setattr(keys, "active", active_keys)
+    now += 9
+    next_headers = signatures.headers(next_body, "fixture", delivery_id="next-event")
+    with pytest.raises(ControlDenied, match="signature_replay_capacity"):
+        signatures.verify(next_body, next_headers)
+
+    now += 1
+    assert signatures.verify(next_body, next_headers).key_id == "fixture"
 
 
 def test_http_message_signatures_verify_payload_target_and_time() -> None:
