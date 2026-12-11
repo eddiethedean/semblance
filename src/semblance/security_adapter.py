@@ -169,8 +169,10 @@ class SecurityRoute(APIRoute):
                 return response
             payload = json.loads(bytes(response.body))
             items_field = None
-            if isinstance(payload, dict) and not getattr(
-                request.state, "security_project_whole_response", False
+            if (
+                isinstance(payload, dict)
+                and not context.policy.project_whole_response
+                and not getattr(request.state, "security_project_whole_response", False)
             ):
                 list_fields = [
                     key for key, value in payload.items() if isinstance(value, list)

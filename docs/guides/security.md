@@ -206,10 +206,12 @@ exactly one top-level list named `data`, `items`, `jobs`, `clusters`,
 list and preserves the other envelope fields, including pagination metadata.
 
 For envelopes with multiple top-level lists, use a projection model for the
-entire envelope. Include the collections and pagination fields clients should
-receive. Give each record collection a list of Pydantic models that define
-the allowed record fields. Include a list-valued metadata field in the
-envelope model when it is part of the response contract.
+entire envelope. Set `project_whole_response=True` on the operation's
+`SecurityPolicy` so every page uses that model, including pages where an
+optional collection is absent. Include the collections and pagination fields
+clients should receive. Give each record collection a list of Pydantic models
+that define the allowed record fields. Include a list-valued metadata field in
+the envelope model when it is part of the response contract.
 
 ### Foundry query authorization
 
