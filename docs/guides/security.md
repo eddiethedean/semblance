@@ -173,10 +173,11 @@ default of five. The first poll can run immediately. While browser approval is
 pending, an on-time poll returns `authorization_pending`. Each early poll
 returns `slow_down` and adds five seconds to the interval for subsequent polls.
 In confirmation mode, polls without a code continue on that schedule after
-approval. An on-time poll without a code returns `invalid_request`. Once the
-browser approves, the CLI can submit the confirmation code immediately. An
-incorrect code returns `invalid_request`, and the grant allows up to three
-failed confirmation attempts. [RFC 8628 polling](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5)
+approval. An on-time poll without a code returns `invalid_request` and
+preserves the remaining confirmation attempts. Once the browser approves, the
+CLI can submit the confirmation code immediately. An incorrect code returns
+`invalid_request`, and the third incorrect submission invalidates the grant.
+[RFC 8628 polling](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5)
 
 ### Foundry query authorization
 

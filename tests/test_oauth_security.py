@@ -603,6 +603,14 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
             client.post("/oauth/token", data=token_form).json()["error"] == "slow_down"
         )
         backoff = device.interval + 5
+        # Neither the original interval nor the first backoff is enough after slow_down.
+        for previous_interval in (device.interval, backoff):
+            now[0] += previous_interval
+            assert (
+                client.post("/oauth/token", data=token_form).json()["error"]
+                == "slow_down"
+            )
+            backoff += 5
         now[0] += backoff
         assert (
             client.post("/oauth/token", data=token_form).json()["error"]
@@ -624,20 +632,21 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
                 client.post("/oauth/token", data=token_form).json()["error"]
                 == "slow_down"
             )
-            now[0] += backoff + 5
-            assert (
-                client.post("/oauth/token", data=token_form).json()["error"]
-                == "invalid_request"
-            )
-            wrong_confirmation = client.post(
-                "/oauth/token",
-                data={**token_form, "confirmation_code": "wrong"},
-            )
-            assert wrong_confirmation.json()["error"] == "invalid_request"
-            assert (
-                wrong_confirmation.json()["error_description"]
-                == "Invalid confirmation code"
-            )
+            for code_field in ({}, {"confirmation_code": "  "}, {}):
+                now[0] += backoff + 5
+                missing_confirmation = client.post(
+                    "/oauth/token", data={**token_form, **code_field}
+                ).json()
+                assert missing_confirmation["error"] == "invalid_request"
+            for _ in range(2):
+                wrong_confirmation = client.post(
+                    "/oauth/token", data={**token_form, "confirmation_code": "wrong"}
+                ).json()
+                assert wrong_confirmation["error"] == "invalid_request"
+                assert (
+                    wrong_confirmation["error_description"]
+                    == "Invalid confirmation code"
+                )
             found = re.search(r"<code>([^<]+)</code>", approved.text)
             assert found
             token_form["confirmation_code"] = found.group(1).lower().replace("-", "")

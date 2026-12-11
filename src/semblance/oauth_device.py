@@ -199,9 +199,10 @@ class DeviceStore:
             if grant.confirmation is not None and not hmac.compare_digest(
                 grant.confirmation.encode(), _normalize_code(confirmation_code).encode()
             ):
-                grant.failed_confirmations += 1
-                if grant.failed_confirmations >= 3:
-                    self._remove(grant)
+                if manual_confirmation:
+                    grant.failed_confirmations += 1
+                    if grant.failed_confirmations >= 3:
+                        self._remove(grant)
                 raise OAuthError("invalid_request", "Invalid confirmation code")
             tokens = self.engine.issue_device_token(
                 client,
