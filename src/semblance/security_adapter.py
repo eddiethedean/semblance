@@ -53,6 +53,17 @@ class LocalToken(Protocol):
 
 Verifier = Callable[[Request, SecurityRuntime], CredentialEvidence | None]
 
+_COLLECTION_FIELDS = {
+    "data",
+    "items",
+    "jobs",
+    "clusters",
+    "warehouses",
+    "scopes",
+    "secrets",
+    "files",
+}
+
 
 def native_verifiers(
     profile: SecurityProfile | None,
@@ -161,23 +172,11 @@ class SecurityRoute(APIRoute):
             if isinstance(payload, dict) and not getattr(
                 request.state, "security_project_whole_response", False
             ):
-                items_field = next(
-                    (
-                        key
-                        for key in (
-                            "data",
-                            "items",
-                            "jobs",
-                            "clusters",
-                            "warehouses",
-                            "scopes",
-                            "secrets",
-                            "files",
-                        )
-                        if isinstance(payload.get(key), list)
-                    ),
-                    None,
-                )
+                list_fields = [
+                    key for key, value in payload.items() if isinstance(value, list)
+                ]
+                if len(list_fields) == 1 and list_fields[0] in _COLLECTION_FIELDS:
+                    items_field = list_fields[0]
             projected = runtime.project(context, payload, items_field=items_field)
             projected_response = JSONResponse(
                 jsonable_encoder(projected),

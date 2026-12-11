@@ -56,9 +56,12 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
     result_type: str,
     cache_control: str | None,
 ) -> None:
+    class ReportRow(BaseModel):
+        id: str
+
     class Report(BaseModel):
         count: int
-        data: list[str]
+        data: list[ReportRow]
 
     class CallbackReport(Report):
         count: int = Field(serialization_alias="totalCount")
@@ -67,7 +70,7 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
     @dataclass
     class CallbackRecord:
         count: int
-        data: list[str]
+        data: list[dict[str, str]]
         internal: bytes
 
     profile = SecurityProfile(
@@ -84,7 +87,10 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
         employees = state.list_objects("acme", "Employee")
         result = {
             "count": len(employees),
-            "data": [employee.primary_key for employee in employees],
+            "data": [
+                {"id": employee.primary_key, "label": "callback fixture"}
+                for employee in employees
+            ],
             "internal": b"\xff",
         }
         if result_type == "pydantic":
@@ -112,7 +118,10 @@ def test_query_projection_shapes_the_result_instead_of_its_input(
     with TestClient(mock.as_fastapi()) as client:
         response = client.post(_QUERY, json={"parameters": {}})
         assert response.status_code == (201 if result_type == "response" else 200)
-        assert response.json() == {"count": 4, "data": ["1", "2", "3", "4"]}
+        assert response.json() == {
+            "count": 4,
+            "data": [{"id": str(index)} for index in range(1, 5)],
+        }
         assert response.headers["cache-control"] == (
             cache_control or "private, no-store"
         )
