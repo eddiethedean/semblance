@@ -131,6 +131,42 @@ def test_bearer_challenges_distinguish_credentials_scopes_and_other_grants() -> 
             assert "www-authenticate" not in response.headers
 
 
+def test_verified_bearer_with_missing_companion_gets_a_bare_challenge() -> None:
+    profile = SecurityProfile(
+        principals={"alice": Principal("alice")},
+        schemes={
+            "first": CredentialScheme(
+                "bearer",
+                credentials=(FixtureCredential("first", "alice", "first-token"),),
+            ),
+            "second": CredentialScheme(
+                "bearer",
+                credentials=(FixtureCredential("second", "alice", "second-token"),),
+            ),
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Fixture-Key",
+                credentials=(FixtureCredential("key", "alice", "fixture-key"),),
+            ),
+        },
+        default=SecurityPolicy(requirements=(("first", "key"), ("second",))),
+    )
+    api = SemblanceAPI(security_profile=profile)
+    api.get("/records", input=Query, output=PublicInvoice)(lambda: None)
+
+    with make_client(api.as_fastapi()) as client:
+        headers = {"Authorization": "Bearer first-token"}
+        missing = client.get("/records", headers=headers)
+        assert missing.status_code == 401
+        assert missing.headers["www-authenticate"] == "Bearer"
+        assert (
+            client.get(
+                "/records", headers={**headers, "X-Fixture-Key": "fixture-key"}
+            ).status_code
+            == 200
+        )
+
+
 @pytest.mark.parametrize(
     ("key", "missing_subjects"),
     [

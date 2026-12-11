@@ -79,6 +79,11 @@ the other operation grants but lacks the required scopes receives HTTP 403 with
 use a plain HTTP 403. Other configured challenges, such as Basic, can appear
 alongside Bearer on HTTP 401. [OAuth bearer token errors](https://www.rfc-editor.org/rfc/rfc6750.html#section-3.1)
 
+When an authentication alternative accepts the bearer token but still requires
+another credential, the HTTP 401 challenge omits `invalid_token`. Databricks
+security profiles return `insufficient_scope` when an otherwise eligible
+workspace OAuth token lacks `all-apis`.
+
 Run the two-tenant example with
 `python -m uvicorn examples.security_profiles.app:app`. See the example
 README for request sequences and credentials.

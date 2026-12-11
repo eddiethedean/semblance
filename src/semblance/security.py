@@ -300,6 +300,17 @@ class SecurityError(Exception):
         }.get(status_code, "Request rejected")
 
 
+class _BearerScopeError(SecurityError):
+    """A verifier recognized the token but requires an additional scope."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            403,
+            "insufficient_scope",
+            {"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+        )
+
+
 PreAuthHook = Callable[[Request, str], Awaitable[None] | None]
 PostAuthHook = Callable[[Request, SecurityContext], Awaitable[None] | None]
 
@@ -719,6 +730,7 @@ class SecurityRuntime:
         scope_limits: dict[SecurityRequirement, frozenset[str]] = {}
         valid: list[SecurityContext] = []
         conflicts: list[SecurityContext] = []
+        scope_failure: _BearerScopeError | None = None
         anonymous = False
         invalid: set[str] = set()
         for requirement in policy.alternatives():
@@ -726,6 +738,7 @@ class SecurityRuntime:
                 anonymous = True
                 continue
             verified: dict[str, CredentialEvidence] = {}
+            scope_errors: list[_BearerScopeError] = []
             for name in requirement.schemes:
                 if name not in evidence_cache:
                     try:
@@ -739,7 +752,9 @@ class SecurityRuntime:
                             exc.status, exc.reason, exc.headers
                         )
                 evidence = evidence_cache[name]
-                if isinstance(evidence, SecurityError):
+                if isinstance(evidence, _BearerScopeError):
+                    scope_errors.append(evidence)
+                elif isinstance(evidence, SecurityError):
                     if (
                         evidence.reason == "ambiguous_credentials"
                         or evidence.status_code != 401
@@ -754,6 +769,10 @@ class SecurityRuntime:
                 if not mismatch:
                     compatible_proofs.update(verified)
                     scope_limits[requirement] = ctx.scopes
+            elif scope_errors and len(verified) + len(scope_errors) == len(
+                requirement.schemes
+            ):
+                scope_failure = scope_errors[0]
         if valid:
             subjects = {
                 (x.principal.subject, x.client.subject if x.client else None)
@@ -773,20 +792,22 @@ class SecurityRuntime:
             # Capture verified identities before reporting a failed binding.
             request.state.security_context = conflicts[0]
             raise SecurityError(403, "credential_binding_mismatch")
-        if (
-            anonymous
-            and not invalid
-            and not any(
-                isinstance(value, CredentialEvidence)
-                for value in evidence_cache.values()
-            )
-        ):
+        if scope_failure is not None:
+            raise scope_failure
+        accepted = {
+            name
+            for name, evidence in evidence_cache.items()
+            if isinstance(evidence, (CredentialEvidence, _BearerScopeError))
+        }
+        if anonymous and not invalid and not accepted:
             return empty
         reason = "invalid_credential" if invalid else "missing_credential"
         invalid_bearer = any(
             self.profile.schemes[name].kind in {"oauth", "bearer"}
             and _wire_credentials(request, self.profile.schemes[name])
             for name in invalid
+        ) and not any(
+            self.profile.schemes[name].kind in {"oauth", "bearer"} for name in accepted
         )
         raise SecurityError(
             401, reason, self._challenge(policy, invalid_bearer=invalid_bearer)
