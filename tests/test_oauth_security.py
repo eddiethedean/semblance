@@ -565,7 +565,7 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
     allow_refresh = issuer_refresh and client_refresh
     engine = OAuthEngine((browser, reader), policy, clock=lambda: now[0])
     login = OAuthLoginConfig((OAuthTestUser("alice"),), mode="picker")
-    device = OAuthDeviceConfig(confirmation_required=confirmation_required)
+    device = OAuthDeviceConfig(confirmation_required=confirmation_required, interval=4)
     with _client(engine, login, device) as client:
         discovery = client.get("/.well-known/oauth-authorization-server").json()
         assert discovery["device_authorization_endpoint"].endswith(
@@ -587,6 +587,8 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
         )
         assert start.status_code == 200, start.text
         details = start.json()
+        assert details["interval"] == device.interval
+        assert details["expires_in"] == device.expires_in
         token_form = {
             "grant_type": DEVICE_GRANT,
             "client_id": "browser",
@@ -596,12 +598,24 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
             client.post("/oauth/token", data=token_form).json()["error"]
             == "authorization_pending"
         )
-        if not confirmation_required:
+        now[0] += device.interval - 1
+        assert (
+            client.post("/oauth/token", data=token_form).json()["error"] == "slow_down"
+        )
+        backoff = device.interval + 5
+        # Neither the original interval nor the first backoff is enough after slow_down.
+        for previous_interval in (device.interval, backoff):
+            now[0] += previous_interval
             assert (
                 client.post("/oauth/token", data=token_form).json()["error"]
                 == "slow_down"
             )
-            now[0] = 10
+            backoff += 5
+        now[0] += backoff
+        assert (
+            client.post("/oauth/token", data=token_form).json()["error"]
+            == "authorization_pending"
+        )
         verify = client.get(details["verification_uri_complete"])
         approved = client.post(
             device.verification_path,
@@ -616,11 +630,28 @@ def test_device_grant_binds_client_subject_and_optional_confirmation(
         if confirmation_required:
             assert (
                 client.post("/oauth/token", data=token_form).json()["error"]
-                == "invalid_request"
+                == "slow_down"
             )
+            for code_field in ({}, {"confirmation_code": "  "}, {}):
+                now[0] += backoff + 5
+                missing_confirmation = client.post(
+                    "/oauth/token", data={**token_form, **code_field}
+                ).json()
+                assert missing_confirmation["error"] == "invalid_request"
+            for _ in range(2):
+                wrong_confirmation = client.post(
+                    "/oauth/token", data={**token_form, "confirmation_code": "wrong"}
+                ).json()
+                assert wrong_confirmation["error"] == "invalid_request"
+                assert (
+                    wrong_confirmation["error_description"]
+                    == "Invalid confirmation code"
+                )
             found = re.search(r"<code>([^<]+)</code>", approved.text)
             assert found
             token_form["confirmation_code"] = found.group(1).lower().replace("-", "")
+        else:
+            now[0] += backoff
         others = client.post(
             "/oauth/token",
             data={**token_form, "client_id": "reader", "client_secret": "local-reader"},

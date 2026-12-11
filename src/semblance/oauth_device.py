@@ -182,7 +182,11 @@ class DeviceStore:
             if grant.denied:
                 self._remove(grant)
                 raise OAuthError("access_denied", "Device authorization was denied.")
-            if not self.config.confirmation_required:
+            # After approval, a manual code submission can be exchanged immediately.
+            manual_confirmation = grant.confirmation is not None and bool(
+                confirmation_code.strip()
+            )
+            if not manual_confirmation:
                 if grant.next_poll is not None and now < grant.next_poll:
                     grant.interval += 5
                     grant.next_poll = now + grant.interval
@@ -195,9 +199,10 @@ class DeviceStore:
             if grant.confirmation is not None and not hmac.compare_digest(
                 grant.confirmation.encode(), _normalize_code(confirmation_code).encode()
             ):
-                grant.failed_confirmations += 1
-                if grant.failed_confirmations >= 3:
-                    self._remove(grant)
+                if manual_confirmation:
+                    grant.failed_confirmations += 1
+                    if grant.failed_confirmations >= 3:
+                        self._remove(grant)
                 raise OAuthError("invalid_request", "Invalid confirmation code")
             tokens = self.engine.issue_device_token(
                 client,
