@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Prepare stateful write responses before committing records. Document the
   empty 204 actually returned by stateful DELETE.
-- Correct grouped query aliases and OpenAPI parameters on FastAPI 0.115.0.
+- Correct grouped query binding and document embedded body aliases in OpenAPI
+  on FastAPI 0.115.0.
+- Validate generated collection IDs against the item GET's resolved path constraints.
 
 ## [0.12.0] - 2026-12-11
 
