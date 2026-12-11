@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from semblance_databricks import DatabricksMock, DatabricksMockConfig
@@ -73,6 +74,30 @@ def test_edit_cluster(client: TestClient) -> None:
     assert r.status_code == 200
     got = client.get("/api/2.1/clusters/get?cluster_id=0101-acme-0001")
     assert got.json()["cluster_name"] == "renamed"
+
+
+@pytest.mark.parametrize("version", ["2.0", "2.1"])
+def test_edit_cluster_rejects_invalid_worker_count_without_partial_update(
+    mock: DatabricksMock, client: TestClient, version: str
+) -> None:
+    cluster_id = "0101-acme-0001"
+    clusters_url = f"/api/{version}/clusters"
+    params = {"cluster_id": cluster_id}
+    original = client.get(f"{clusters_url}/get", params=params)
+    assert original.status_code == 200
+    revision = mock.state.revision
+
+    response = client.post(
+        f"{clusters_url}/edit",
+        json={**params, "cluster_name": "rejected", "num_workers": "bad"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    current = client.get(f"{clusters_url}/get", params=params)
+    assert current.status_code == 200
+    assert current.json() == original.json()
+    assert mock.state.revision == revision
 
 
 def test_delete_cluster(mock: DatabricksMock, client: TestClient) -> None:
