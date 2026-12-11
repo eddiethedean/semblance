@@ -9,7 +9,11 @@ from fastapi import APIRouter, Request
 from semblance.security_adapter import SecurityRoute
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object
-from semblance_databricks.security import require_workspace, workspace_acl_levels
+from semblance_databricks.security import (
+    require_job_owner_change,
+    require_workspace,
+    workspace_acl_levels,
+)
 from semblance_databricks.services.deps import mock_from
 
 _PRINCIPAL_FIELDS = ("user_name", "group_name", "service_principal_name")
@@ -106,6 +110,41 @@ def _merge_acl(
     return merged
 
 
+def _job_owners(acl: list[Any] | tuple[Any, ...]) -> set[_Principal]:
+    owners: set[_Principal] = set()
+    for entry in acl:
+        principal = _principal(entry) if isinstance(entry, dict) else None
+        if principal is None:
+            continue
+        grants = entry.get("all_permissions", ())
+        if entry.get("permission_level") == "IS_OWNER" or (
+            isinstance(grants, (list, tuple))
+            and any(
+                isinstance(grant, dict)
+                and grant.get("inherited") is not True
+                and grant.get("permission_level") == "IS_OWNER"
+                for grant in grants
+            )
+        ):
+            owners.add(principal)
+    return owners
+
+
+def _validate_job_ownership(
+    request: Request, job_id: str, current: list[Any] | tuple[Any, ...], acl: list[Any]
+) -> None:
+    owners = _job_owners(acl)
+    if owners == _job_owners(current):
+        return
+    require_job_owner_change(request, job_id)
+    if len(owners) != 1:
+        raise DatabricksError(
+            400,
+            "INVALID_PARAMETER_VALUE",
+            "An ownership change must leave one job owner",
+        )
+
+
 def create_permissions_router() -> APIRouter:
     router = APIRouter(route_class=SecurityRoute)
 
@@ -148,6 +187,8 @@ def create_permissions_router() -> APIRouter:
                 )
             acl = _merge_acl(current, updates)
             if acl != current:
+                if object_type in {"job", "jobs"}:
+                    _validate_job_ownership(request, object_id, current, acl)
                 rec = {**rec, "access_control_list": acl}
                 mock.state.permissions[key] = rec
                 mock.state.bump()

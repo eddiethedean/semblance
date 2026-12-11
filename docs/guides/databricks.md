@@ -179,6 +179,13 @@ their grants. GET returns the updated grants in `all_permissions`.
 Each resource type accepts the levels modeled by its workspace ACL. A job
 accepts `CAN_EDIT` when its folder fixture and preview setting enable it.
 Duplicate principals, malformed entries, and invalid levels return HTTP 400.
+
+With workspace ACL enforcement enabled, only a workspace admin can change
+job ownership. An ownership change must leave exactly one direct `IS_OWNER`
+grant. To transfer ownership, include the previous owner's replacement
+permission and the new owner's `IS_OWNER` grant in the same PATCH. Existing
+fixtures without an explicit owner still accept ordinary permission updates.
+
 Authorization and validation finish before the ACL or state revision changes.
 An empty update or a repeated update with the same grants leaves the revision
 intact. [Databricks permissions PATCH](https://docs.databricks.com/api/access-management/v1/update-object-permissions)

@@ -218,6 +218,11 @@ def require_job_run_as_change(request: Request, job_id: str) -> None:
         reject_resource(request, 403, "job_run_as", job_id)
 
 
+def require_job_owner_change(request: Request, job_id: str) -> None:
+    if _enabled(request) and not _is_admin(request):
+        reject_resource(request, 403, "job_owner", job_id)
+
+
 def require_result_owner(request: Request, owner: str | None) -> None:
     if _enabled(request) and not _is_admin(request):
         if owner is None or owner != actor(request):
