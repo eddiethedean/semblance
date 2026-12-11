@@ -25,7 +25,7 @@ api = SemblanceAPI(
 | `stateful` | `False` | Keep created resources in a process-local store |
 | `validate_responses` | `False` | Validate generated responses against output models |
 | `validate_links` | `False` | Check field links when building the FastAPI app |
-| `verbose_errors` | `False` | Include collection and ID details in stateful 404 responses |
+| `verbose_errors` | `False` | Include collection and ID details in stateful 404 responses when concealment is disabled |
 | `config_path` | `None` | Load defaults from a configuration file |
 | `list_count` | `None` | Default list size; falls back to configuration or 5 |
 | `max_generation_attempts` | `None` | Positive budget for a generated list response. Uses the configured value or defaults to 1,000. Over-budget requests return HTTP 422. |
