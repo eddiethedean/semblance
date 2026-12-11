@@ -122,6 +122,7 @@ def test_registration_errors_leave_builder_empty():
     def both(query: Annotated[str, Query()]) -> Label: ...
 
     cases = [
+        (api.get("/bad", output=list[None]), absent, "Pydantic response model"),
         (api.get("/bare"), bare, "Query"),
         (api.get("/strict", dependencies=[Depends(guard)]), strict, "extra"),
         (api.get("/items/{id}"), wrong_alias, "path template"),
