@@ -1,0 +1,259 @@
+"""Exercise request samples, public schemas, and the installed pytest workflow."""
+
+import json
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import pytest
+from fastapi import Body, Header, Query
+from fastapi import Path as PathParam
+from pydantic import BaseModel, Field
+
+from semblance import FromInput, SemblanceAPI
+from semblance.cli import main
+from semblance.export import export_fixtures, export_openapi
+from semblance.testing import test_client as make_client
+
+
+class Item(BaseModel):
+    sku: str = Field(min_length=1, max_length=8)
+
+
+class PublicItem(BaseModel):
+    order_id: Annotated[int, FromInput("order_id")] = Field(serialization_alias="id")
+    sku: Annotated[str, FromInput("sku")]
+    notify: Annotated[bool, FromInput("notify")]
+
+
+property_api = SemblanceAPI()
+
+
+@property_api.post("/items/{order_id:int}", status_code=202)
+def property_item(
+    order_id: Annotated[int, PathParam(gt=5, le=10)],
+    notify: Annotated[bool, Query(alias="send-notice")],
+    data: Annotated[Item, Body(embed=True)],
+) -> PublicItem: ...
+
+
+@property_api.delete("/items/{order_id:int}", status_code=204)
+def property_delete(order_id: Annotated[int, PathParam(gt=5, le=10)]) -> None: ...
+
+
+@pytest.mark.semblance_property_tests(app=f"{__name__}:property_api")
+def test_installed_pytest_plugin(
+    semblance_api, semblance_client, endpoint_method, endpoint_path
+):
+    pytest.importorskip("jsonschema")
+    from semblance.property_testing import test_endpoint
+
+    spec = semblance_api.get_spec(endpoint_path, endpoint_method)
+    assert spec is not None
+    test_endpoint(semblance_client, spec=spec)
+
+
+def test_spec_workflow_reproduces_wire_request_and_checks_status():
+    pytest.importorskip("jsonschema")
+    from hypothesis import strategies as st
+
+    from semblance.property_testing import test_endpoint
+
+    invalid = SemblanceAPI()
+
+    @invalid.post("/items/{order_id:int}", status_code=200)
+    def wrong(
+        order_id: Annotated[int, PathParam(gt=5, le=10)],
+        notify: Annotated[bool, Query(alias="send-notice")],
+        data: Annotated[Item, Body(embed=True)],
+    ) -> PublicItem: ...
+
+    spec = property_api.get_spec("/items/{order_id:int}", "POST")
+    assert spec is not None
+    strategy = st.just(
+        {
+            "path": {"order_id": 9},
+            "query": {"send-notice": True},
+            "json": {"data": {"sku": "widget"}},
+        }
+    )
+    client = make_client(invalid.as_fastapi())
+    with pytest.raises(AssertionError, match="expected 202, got 200") as caught:
+        test_endpoint(client, spec=spec, input_strategy=strategy)
+    failure = str(caught.value)
+    assert "/items/9?send-notice=true" in failure
+    assert '"data": {"sku": "widget"}' in failure
+    assert "Reproduce with curl" in failure and "Or Python" in failure
+
+
+def test_fixtures_cli_and_python_use_wire_operation_keys(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from examples.route_signatures.app import app
+
+    samples = Path("examples/route_signatures/requests.json")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "semblance",
+            "export",
+            "fixtures",
+            "examples.route_signatures.app:app",
+            "--requests",
+            str(samples),
+            "-o",
+            str(tmp_path),
+        ],
+    )
+    main()
+    assert (
+        json.loads((tmp_path / "orders_order_id_items_POST.json").read_text())[
+            "order_id"
+        ]
+        == 42
+    )
+    assert (tmp_path / "sandbox_status_GET.json").exists()
+    assert json.loads((tmp_path / "lookup_id_GET.json").read_text()) == {"id": 42}
+    assert (
+        "GET /orders/{order_id}/status: missing path parameter"
+        in capsys.readouterr().err
+    )
+
+    requests = json.loads(samples.read_text())
+    requests["GET /sandbox/status"] = {"headers": {"x-TENANT": "outside"}}
+    del requests["POST /orders/{order_id}/items"]["query"]
+    unrelated = tmp_path / "other.json"
+    unrelated.write_text("{}")
+    export_fixtures(app, tmp_path, requests=requests)
+    errors = capsys.readouterr().err
+    assert "GET /sandbox/status: HTTP 403" in errors
+    assert "POST /orders/{order_id}/items: missing query parameter 'notify'" in errors
+    assert not (tmp_path / "sandbox_status_GET.json").exists()
+    assert not (tmp_path / "orders_order_id_items_POST.json").exists()
+    assert unrelated.exists() and (tmp_path / "lookup_id_GET.json").exists()
+
+
+def test_fixture_examples_defaults_collision_and_declared_status(tmp_path):
+    sample_api = SemblanceAPI()
+
+    @sample_api.post("/sample/{order_id}", status_code=202)
+    def sample(
+        order_id: Annotated[int, PathParam(examples=[8])],
+        notify: Annotated[bool, Query(alias="send-notice")] = True,
+        data: Annotated[
+            Item,
+            Body(
+                embed=True,
+                openapi_examples={"standard": {"value": {"data": {"sku": "widget"}}}},
+            ),
+        ] = Item(sku="default"),
+    ) -> PublicItem: ...
+
+    @sample_api.delete("/sample", status_code=204)
+    def delete() -> None: ...
+
+    app = sample_api.as_fastapi()
+    schema = export_openapi(app, include_examples=True)
+    body = schema["paths"]["/sample/{order_id}"]["post"]["responses"]["202"]["content"][
+        "application/json"
+    ]
+    assert body["example"] == {"id": 8, "sku": "widget", "notify": True}
+
+    requests = {
+        "POST /sample/{order_id}": {
+            "path": {"order_id": 9},
+            "query": {"send-notice": False},
+            "json": {"data": {"sku": "book"}},
+        }
+    }
+    export_fixtures(app, tmp_path, requests=requests)
+    assert json.loads((tmp_path / "sample_order_id_POST.json").read_text()) == {
+        "id": 9,
+        "sku": "book",
+        "notify": False,
+    }
+    assert json.loads((tmp_path / "sample_DELETE.json").read_text()) == {"status": 204}
+    assert (
+        "example"
+        not in app.openapi()["paths"]["/sample/{order_id}"]["post"]["responses"]["202"][
+            "content"
+        ]["application/json"]
+    )
+
+    @sample_api.get("/another/path")
+    def nested() -> Item: ...
+
+    @sample_api.get("/another_path")
+    def flat() -> Item: ...
+
+    with pytest.raises(ValueError, match="filename collision"):
+        export_fixtures(sample_api.as_fastapi(), tmp_path)
+    assert (tmp_path / "sample_order_id_POST.json").exists()
+
+
+def test_fixture_required_header_uses_documented_example(tmp_path):
+    api = SemblanceAPI()
+
+    @api.get("/sample")
+    def sample(sku: Annotated[str, Header(alias="X-SKU", examples=["widget"])]) -> Item:
+        raise AssertionError("declaration called")
+
+    export_fixtures(api.as_fastapi(), tmp_path)
+    assert (tmp_path / "sample_GET.json").exists()
+
+
+def test_native_and_generated_examples_are_runnable(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from examples.route_signatures.policy_app import native_app, simulated_app
+
+    path = "/orders/42/status"
+    for app in (native_app, simulated_app):
+        client = make_client(app)
+        assert client.get(path).status_code == 401
+        response = client.get(path, headers={"X-Order-Key": "fixture-reader"})
+        assert response.status_code == 200 and set(response.json()) == {
+            "order_id",
+            "status",
+        }
+        assert (
+            client.get(
+                "/orders/43/status", headers={"X-Order-Key": "fixture-reader"}
+            ).status_code
+            == 403
+        )
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_validate_command_reports_collection_identity_errors(
+    conflicting, monkeypatch, capsys
+):
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders")
+    def create(payload: Item) -> Item: ...
+
+    @api.get("/orders/{order_id:int}")
+    def read(order_id: int) -> Item: ...
+
+    if conflicting:
+
+        @api.delete("/orders/{id:int}", status_code=204)
+        def delete(id: int) -> None: ...
+
+    message = (
+        "conflicting item ID fields"
+        if conflicting
+        else "the response model must declare 'order_id'"
+    )
+    with pytest.raises(ValueError, match=message):
+        api.as_fastapi()
+    monkeypatch.setattr("semblance.cli._load_target", lambda name: api)
+    monkeypatch.setattr(sys, "argv", ["semblance", "validate", "orders:api"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    stderr = capsys.readouterr().err
+    assert message in stderr
+    assert "POST /orders" in stderr and "GET /orders/{order_id:int}" in stderr
+    if conflicting:
+        assert "DELETE /orders/{id:int}" in stderr

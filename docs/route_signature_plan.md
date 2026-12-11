@@ -1,13 +1,13 @@
 # Phase 0.13 — Route models and security from function signatures
 
 **Target release:** `semblance` 0.13.0 (`v0.13.0`).
-**Status:** Planned.
+**Status:** Implementation in review.
 
 Declare the HTTP inputs and response shape in a function signature. FastAPI
 validates `limit` and includes its bounds and default in OpenAPI. Semblance uses
 the validated value for `list_count`, so `GET /orders?limit=3` returns three
 generated orders. **Semblance never calls the declaration's function body.**
-The examples use the proposed 0.13 syntax.
+See the [route signatures guide](guides/route-signatures.md) for runnable examples.
 
 ```python
 from typing import Annotated
@@ -82,7 +82,9 @@ for routes that already use explicit models.
   route. Keep native binding for request parameters declared by dependencies.
   On generated routes, retain FastAPI 0.115.0 support by correcting OpenAPI
   when FastAPI emits a grouped query model as one parameter alongside a
-  dependency's query parameters. Publish the model fields and dependency
+  dependency's query parameters. On the minimum version, also restore the
+  wire alias before model validation so an aliased value binds even when the
+  model accepts only aliases. Publish the model fields and dependency
   parameters individually, with their aliases, required flags, constraints,
   and defaults. Reuse the native schema when it already has that shape.
   Reject a query model with `extra="forbid"` alongside dependencies that
@@ -120,7 +122,9 @@ for routes that already use explicit models.
   continues to work inside the model.
 - `status_code=` selects a success status in HTTP and OpenAPI, including on
   projected responses. Support body-bearing `2xx` statuses such as `201` and
-  `202`. For an inferred empty response, declare `status_code=204` with
+  `202`. Use `204` for empty successes. The status override rejects `205`,
+  which also requires an empty response. For an inferred empty response,
+  declare `status_code=204` with
   `-> None`. Reject `-> None` without `204` on routes that infer output and
   reject a model with an explicit `status_code=204`. Reject `response_model=None`
   with an error that points to the empty-response declaration. FastAPI uses
@@ -154,7 +158,8 @@ for routes that already use explicit models.
   committing an item-backed record, check that its generated ID matches the
   lookup value produced by the registered item GET's path binding, when an
   item GET exists. With an ID field exposed in the POST response, a client
-  can use that ID to retrieve the record through the item route.
+  can use that ID to retrieve the record through the item route. A new POST
+  to an item-backed collection returns `409` when the ID already exists.
 - Successful stateful deletion by ID uses `204` with an empty body in HTTP
   and OpenAPI. Reject a body-bearing response declaration for new stateful
   deletion routes, subject to the legacy `output=` rule below.

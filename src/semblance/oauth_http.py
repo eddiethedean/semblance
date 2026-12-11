@@ -865,10 +865,18 @@ def _validate_realm(realm: str) -> None:
         )
 
 
+@dataclass(frozen=True)
+class _OAuthRouterConfig:
+    issuer: OAuthEngine
+    token_url: str
+    authorization_url: str | None
+
+
 def create_oauth_router(
     engine: OAuthEngine,
     *,
     paths: OAuthPaths = OAuthPaths(),
+    prefix: str = "",
     auto_approve: bool = True,
     realm: str = "semblance",
     authorization_error: Callable[[OAuthError], Response] | None = None,
@@ -906,7 +914,7 @@ def create_oauth_router(
     the router retains control of status codes, cache headers, and challenges.
     """
     _validate_realm(realm)
-    router = APIRouter()
+    router = APIRouter(prefix=prefix)
     token_formatter = token_response_formatter or _DEFAULT_TOKEN_FORMATTER
     error_formatter = error_response_formatter or _DEFAULT_ERROR_FORMATTER
     has_authorize = include_authorize and "authorization_code" in engine.grant_types
@@ -1301,6 +1309,11 @@ def create_oauth_router(
             introspection_path=introspection_path,
         )
 
+    router._semblance_oauth = _OAuthRouterConfig(  # type: ignore[attr-defined]
+        engine,
+        prefix + paths.token,
+        prefix + paths.authorize if has_authorize else None,
+    )
     return router
 
 
@@ -1347,6 +1360,7 @@ def create_client_credentials_router(
             userinfo_path=None,
             introspection_path=None,
         )
+    router._semblance_oauth = _OAuthRouterConfig(engine, path, None)  # type: ignore[attr-defined]
     return router
 
 

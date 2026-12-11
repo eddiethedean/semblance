@@ -13,6 +13,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.routing import APIRoute
 from starlette.responses import JSONResponse, Response
 
+from semblance._routing import matched_api_route
 from semblance.authorization import authorization_credential
 from semblance.security import (
     CredentialEvidence,
@@ -21,6 +22,8 @@ from semblance.security import (
     SecurityProfile,
     SecurityRuntime,
     _BearerScopeError,
+    _policy_selection,
+    _requires_resource,
 )
 from semblance.security_controls import ControlDenied
 
@@ -141,15 +144,28 @@ class SecurityRoute(APIRoute):
 
     def get_route_handler(self) -> Any:
         handle = super().get_route_handler()
-        route_path = self.path
 
         async def protected(request: Request) -> Response:
+            route = matched_api_route(request, self)
+            operation = f"{request.method} {route.path}"
             runtime = _runtime(request)
+            try:
+                selection = _policy_selection(route.dependant, operation)
+                if selection is not None:
+                    selection.validate(
+                        runtime.profile
+                        if isinstance(runtime, SecurityRuntime)
+                        else None,
+                        operation,
+                    )
+            except TypeError as exc:
+                raise SecurityError(500, "operation_policy_wiring") from exc
             if runtime is None:
                 return await handle(request)
             context = await runtime.authenticate(
                 request,
-                operation=f"{request.method} {route_path}",
+                operation=operation,
+                _selection=selection,
                 request_id=getattr(request.state, "request_id", None),
                 verifiers=getattr(request.app.state, "security_verifiers", {}),
             )
@@ -157,6 +173,22 @@ class SecurityRoute(APIRoute):
             if tenant is not None and context.principal.tenant != tenant:
                 runtime.reject(context, 403, "workspace_tenant")
             response = await handle(request)
+            if selection is not None and 200 <= response.status_code < 300:
+                if _requires_resource(context.policy) and not getattr(
+                    request.state, "_semblance_resource_authorized", False
+                ):
+                    runtime.reject(
+                        context,
+                        404 if context.policy and context.policy.conceal else 403,
+                        "resource_context_required",
+                    )
+                if (
+                    context.policy is not None
+                    and context.policy.response_projections
+                    and response.status_code != 204
+                    and not getattr(request.state, "security_resource_projected", False)
+                ):
+                    runtime.reject(context, 500, "response_projection_required")
             if (
                 context.policy is None
                 or not context.policy.response_projections
@@ -206,6 +238,8 @@ def authorize_resource(
     runtime, context = _runtime(request), security_context(request)
     if runtime is not None and context is not None:
         runtime.authorize(context, resource=resource, fields=fields)
+        if resource is not None:
+            request.state._semblance_resource_authorized = True
 
 
 def reject_resource(
