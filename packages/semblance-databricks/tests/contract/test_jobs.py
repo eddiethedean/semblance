@@ -91,6 +91,43 @@ def test_reset_job(client: TestClient) -> None:
     assert got.json()["settings"]["name"] == "renamed-job"
 
 
+@pytest.mark.parametrize("settings_field", ["new_settings", "settings"])
+@pytest.mark.parametrize("invalid_settings", [[], ["task"], False, 0, "", None])
+def test_reset_job_rejects_non_object_settings(
+    client: TestClient,
+    mock: DatabricksMock,
+    settings_field: str,
+    invalid_settings: object,
+) -> None:
+    get_url = "/api/2.2/jobs/get?job_id=1002"
+    original_job = client.get(get_url).json()
+    original_revision = mock.state.revision
+
+    response = client.post(
+        "/api/2.2/jobs/reset",
+        json={
+            "job_id": 1002,
+            "settings": {"name": "fallback"},
+            settings_field: invalid_settings,
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert client.get(get_url).json() == original_job
+    assert mock.state.revision == original_revision
+
+
+def test_reset_job_prefers_explicit_empty_new_settings(client: TestClient) -> None:
+    response = client.post(
+        "/api/2.2/jobs/reset",
+        json={"job_id": 1002, "new_settings": {}, "settings": {"name": "fallback"}},
+    )
+
+    assert response.status_code == 200
+    assert client.get("/api/2.2/jobs/get?job_id=1002").json()["settings"] == {}
+
+
 def test_delete_job(client: TestClient) -> None:
     created = client.post("/api/2.2/jobs/create", json={"name": "tmp"})
     jid = created.json()["job_id"]
