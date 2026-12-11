@@ -35,6 +35,8 @@ _QUERY = "/api/v2/ontologies/acme/queries/employeesByOffice/execute"
 _OBJECTS = "/api/v2/ontologies/acme/objects/Employee"
 _QUERY_POLICY = "POST /api/v2/ontologies/{ontology}/queries/{queryApiName}/execute"
 _OBJECT_POLICY = "GET /api/v2/ontologies/{ontology}/objects/{objectType}"
+_TYPE_POLICY = "GET /api/v2/ontologies/{ontology}/objectTypes/{objectType}"
+_LINK_TYPE_POLICY = _TYPE_POLICY + "/outgoingLinkTypes/{linkType}"
 _OAUTH = "/multipass/api/oauth2"
 
 
@@ -409,16 +411,22 @@ def test_project_hidden_ontology_uses_the_missing_ontology_envelope(
 
 
 @pytest.mark.parametrize(
-    "suffix", ["", "/links/worksAt"], ids=["detail", "link-source"]
+    ("suffix", "policy_suffix"),
+    [("", ""), ("/links/worksAt", "/links/{linkType}")],
+    ids=["detail", "link-source"],
 )
 @pytest.mark.parametrize("conceal", [True, False], ids=["hidden", "explicit"])
-def test_object_denial_respects_concealment(suffix: str, conceal: bool) -> None:
+def test_object_denial_respects_concealment(
+    suffix: str, policy_suffix: str, conceal: bool
+) -> None:
     profile = SecurityProfile(
-        default=SecurityPolicy(
-            requirements=((),),
-            resource_check=lambda context, resource: False,
-            conceal=conceal,
-        )
+        operations={
+            f"{_OBJECT_POLICY}/{{primaryKey}}{policy_suffix}": SecurityPolicy(
+                requirements=((),),
+                resource_check=lambda context, resource: False,
+                conceal=conceal,
+            ),
+        },
     )
     mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
     path = f"{_OBJECTS}/1{suffix}"
@@ -440,6 +448,324 @@ def test_object_denial_respects_concealment(suffix: str, conceal: bool) -> None:
     _assert_matching_not_found(
         denied, missing, "ObjectNotFound", {"objectType": "Employee", "primaryKey": "1"}
     )
+
+
+def test_type_policies_compose_with_instance_reads_and_query_visibility() -> None:
+    class PublicRow(BaseModel):
+        name: str
+
+    identities = {
+        "reader": {"reader", "works-at"},
+        "type-reader": {"reader", "office"},
+        "link-reader": {"reader", "office", "works-at"},
+    }
+    requirements = (("fixture",),)
+    profile = SecurityProfile(
+        principals={
+            subject: Principal(subject, tenant="hq", roles=roles)
+            for subject, roles in identities.items()
+        },
+        schemes={
+            "fixture": CredentialScheme(
+                "api_key",
+                name="X-Reader",
+                credentials=tuple(
+                    FixtureCredential(subject, subject, subject)
+                    for subject in identities
+                ),
+            )
+        },
+        default=SecurityPolicy(requirements=requirements),
+        operations={
+            _TYPE_POLICY: SecurityPolicy(
+                requirements=requirements,
+                conceal=True,
+                resource_check=lambda ctx, record: (
+                    record.api_name != "Office" or "office" in ctx.principal.roles
+                ),
+            ),
+            _LINK_TYPE_POLICY: SecurityPolicy(
+                requirements=requirements,
+                roles={"works-at"},
+                conceal=True,
+            ),
+            _OBJECT_POLICY: SecurityPolicy(
+                requirements=requirements,
+                tenant_field="officeId",
+                response_projections=(ResponseProjection(PublicRow),),
+            ),
+            _OBJECT_POLICY + "/{primaryKey}": SecurityPolicy(
+                requirements=requirements,
+                tenant_field="officeId",
+                conceal=True,
+            ),
+            _OBJECT_POLICY.replace("GET ", "POST ") + "/search": SecurityPolicy(
+                requirements=requirements,
+                tenant_field="officeId",
+            ),
+        },
+    )
+    mock = FoundryMock(
+        FoundryMockConfig(
+            security=profile,
+            security_projects=(FoundryProject("demo-project", {"acme"}, {"reader"}),),
+        )
+    ).load_bundled_fixture()
+
+    def inspect_types(parameters, state):
+        return {
+            "types": [record.api_name for record in state.list_object_types("acme")],
+            "employees": [
+                record.properties for record in state.list_objects("acme", "Employee")
+            ],
+            "offices": [
+                record.primary_key for record in state.list_objects("acme", "Office")
+            ],
+            "links": [record.api_name for record in state.list_link_types("acme")],
+            "linkedOffices": [
+                record.primary_key
+                for record in state.linked_objects("acme", "Employee", "1", "worksAt")
+            ],
+        }
+
+    mock.register_query("employeesByOffice", inspect_types)
+    types = "/api/v2/ontologies/acme/objectTypes"
+    offices = "/api/v2/ontologies/acme/objects/Office"
+    link = f"{_OBJECTS}/1/links/worksAt"
+    with TestClient(mock.as_fastapi(), headers={"X-Reader": "reader"}) as client:
+        assert [rec["apiName"] for rec in client.get(types).json()["data"]] == [
+            "Employee"
+        ]
+        for response in (
+            client.get(f"{types}/Office"),
+            client.get(offices),
+            client.get(f"{offices}/hq"),
+            client.post(f"{offices}/search", json={}),
+        ):
+            assert response.status_code == 404
+            body = response.json()
+            assert body["errorName"] == "ObjectTypeNotFound"
+            assert body["parameters"] == {"ontology": "acme", "objectType": "Office"}
+
+        first = client.get(_OBJECTS, params={"pageSize": 1}).json()
+        assert [row["__primaryKey"] for row in first["data"]] == ["1"]
+        second = client.get(
+            _OBJECTS, params={"pageSize": 1, "pageToken": first["nextPageToken"]}
+        ).json()
+        assert [row["__primaryKey"] for row in second["data"]] == ["2"]
+        assert "nextPageToken" not in second
+        found = client.post(f"{_OBJECTS}/search", json={}).json()
+        assert [row["employeeId"] for row in found["data"]] == ["1", "2"]
+        assert client.get(f"{_OBJECTS}/1").status_code == 200
+        assert client.get(f"{_OBJECTS}/3").status_code == 404
+
+        for subject in ("reader", "type-reader"):
+            headers = {"X-Reader": subject}
+            denied = client.get(link, headers=headers)
+            assert denied.status_code == 404
+            assert denied.json()["errorName"] == "LinkTypeNotFound"
+        assert (
+            client.get(
+                f"{types}/Office", headers={"X-Reader": "type-reader"}
+            ).status_code
+            == 200
+        )
+        allowed_link = client.get(link, headers={"X-Reader": "link-reader"})
+        assert allowed_link.status_code == 200
+        assert [row["officeId"] for row in allowed_link.json()["data"]] == ["hq"]
+
+        for subject in identities:
+            response = client.post(
+                _QUERY, headers={"X-Reader": subject}, json={"parameters": {}}
+            )
+            assert response.status_code == 200
+            assert response.json() == {
+                "types": ["Employee"]
+                if subject == "reader"
+                else ["Employee", "Office"],
+                "employees": [{"name": "Ada Lovelace"}, {"name": "Grace Hopper"}],
+                "offices": [] if subject == "reader" else ["hq"],
+                "links": ["worksAt"] if subject == "link-reader" else [],
+                "linkedOffices": ["hq"] if subject == "link-reader" else [],
+            }
+
+
+@pytest.mark.parametrize("include_properties", [False, True])
+def test_object_type_projection_applies_to_detail_list_and_callback(
+    include_properties: bool,
+) -> None:
+    class PublicType(BaseModel):
+        api_name: str = Field(alias="apiName")
+
+    class PublicProperty(BaseModel):
+        display_name: str = Field(alias="displayName")
+
+    class PublicTypeWithProperties(PublicType):
+        properties: dict[str, PublicProperty]
+
+    projection = PublicTypeWithProperties if include_properties else PublicType
+    profile = SecurityProfile(
+        operations={
+            _TYPE_POLICY: SecurityPolicy(
+                requirements=((),),
+                response_projections=(ResponseProjection(projection),),
+            ),
+        }
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+
+    def inspect_type(parameters, state):
+        record = state.get_object_type("acme", "Employee")
+        assert record is not None
+        assert (
+            record.display_name,
+            record.description,
+            record.rid,
+            record.primary_key,
+        ) == (
+            None,
+            None,
+            "",
+            "",
+        )
+        result = {"apiName": record.api_name}
+        if include_properties:
+            assert all(
+                prop.rid == "" and prop.description is None and prop.data_type == {}
+                for prop in record.properties.values()
+            )
+            result["properties"] = {
+                key: {"displayName": prop.display_name}
+                for key, prop in record.properties.items()
+            }
+        else:
+            assert record.properties == {}
+        return result
+
+    mock.register_query("employeesByOffice", inspect_type)
+    expected = {"apiName": "Employee"}
+    if include_properties:
+        expected["properties"] = {
+            "employeeId": {"displayName": "Employee ID"},
+            "name": {"displayName": "Name"},
+            "officeId": {"displayName": "Office ID"},
+        }
+
+    types = "/api/v2/ontologies/acme/objectTypes"
+    with TestClient(mock.as_fastapi()) as client:
+        detail = client.get(f"{types}/Employee")
+        assert detail.status_code == 200
+        assert detail.json() == expected
+
+        first = client.get(types, params={"pageSize": 1})
+        assert first.status_code == 200
+        assert first.json()["data"] == [expected]
+        assert first.json()["nextPageToken"]
+        assert first.headers["cache-control"] == "private, no-store"
+
+        query = client.post(_QUERY, json={"parameters": {}})
+        assert query.status_code == 200
+        assert query.json() == expected
+
+
+@pytest.mark.parametrize("whole_list_projection", [False, True], ids=["items", "page"])
+def test_object_type_list_composes_independent_detail_and_list_projections(
+    whole_list_projection: bool,
+) -> None:
+    class DetailType(BaseModel):
+        api_name: str = Field(alias="apiName")
+        rid: str
+
+    class ListedType(BaseModel):
+        api_name: str = Field(alias="apiName")
+        display_name: str = Field(alias="displayName")
+
+    class ListedPage(BaseModel):
+        data: list[ListedType]
+        next_page_token: str | None = Field(default=None, alias="nextPageToken")
+
+    list_policy = "GET /api/v2/ontologies/{ontology}/objectTypes"
+    profile = SecurityProfile(
+        operations={
+            _TYPE_POLICY: SecurityPolicy(
+                requirements=((),),
+                response_projections=(ResponseProjection(DetailType),),
+            ),
+            list_policy: SecurityPolicy(
+                requirements=((),),
+                response_projections=(
+                    ResponseProjection(
+                        ListedPage if whole_list_projection else ListedType
+                    ),
+                ),
+                project_whole_response=whole_list_projection,
+            ),
+        },
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    types = "/api/v2/ontologies/acme/objectTypes"
+    with TestClient(mock.as_fastapi()) as client:
+        detail = client.get(f"{types}/Employee")
+        assert detail.status_code == 200
+        assert detail.json().keys() == {"apiName", "rid"}
+
+        first = client.get(types, params={"pageSize": 1})
+        assert first.status_code == 200
+        token = first.json()["nextPageToken"]
+        assert first.json() == {
+            "data": [{"apiName": "Employee"}],
+            "nextPageToken": token,
+        }
+        assert first.headers["cache-control"] == "private, no-store"
+
+        second = client.get(types, params={"pageSize": 1, "pageToken": token})
+        assert second.status_code == 200
+        assert second.json() == {"data": [{"apiName": "Office"}]}
+
+
+def test_dependent_object_type_check_keeps_verified_credential_evidence() -> None:
+    profile = SecurityProfile(
+        principals={"reader": Principal("reader")},
+        schemes={
+            name: CredentialScheme(
+                "api_key",
+                name=f"X-{name}",
+                credentials=(FixtureCredential(name, "reader", name),),
+            )
+            for name in ("fixture", "extra")
+        },
+        default=SecurityPolicy(requirements=(("fixture", "extra"),)),
+        operations={
+            _TYPE_POLICY: SecurityPolicy(
+                requirements=(("fixture",),),
+                resource_check=lambda ctx, record: (
+                    ctx.verified_credentials.keys() == {"fixture"}
+                    and ctx.verified_credentials["fixture"].credential_id == "fixture"
+                ),
+            ),
+        },
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    mock.register_query(
+        "employeesByOffice",
+        lambda parameters, state: {
+            "types": [record.api_name for record in state.list_object_types("acme")]
+        },
+    )
+    types = "/api/v2/ontologies/acme/objectTypes"
+    headers = {"X-fixture": "fixture", "X-extra": "extra"}
+    with TestClient(mock.as_fastapi(), headers=headers) as client:
+        assert client.get(f"{types}/Employee").status_code == 200
+        assert client.get(f"{_OBJECTS}/1").status_code == 200
+        listed = client.get(types)
+        assert listed.status_code == 200
+        assert [record["apiName"] for record in listed.json()["data"]] == [
+            "Employee",
+            "Office",
+        ]
+        query = client.post(_QUERY, json={"parameters": {}})
+        assert query.status_code == 200
+        assert query.json() == {"types": ["Employee", "Office"]}
 
 
 @pytest.mark.parametrize("signed", [False, True], ids=["opaque", "oidc"])
