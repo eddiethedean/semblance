@@ -177,11 +177,43 @@ class TestInit:
         assert "FromInput" in content
         assert "api.get" in content
 
-    def test_init_with_config_creates_yaml(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("launch_directory", [".", ".."])
+    def test_init_with_config_loads_yaml(self, tmp_path, monkeypatch, launch_directory):
+        import runpy
+
+        from semblance import test_client
+
         monkeypatch.chdir(tmp_path)
         cmd_init(type("Args", (), {"with_config": True, "force": False})())
-        assert (tmp_path / "semblance.yaml").exists()
-        assert "seed" in (tmp_path / "semblance.yaml").read_text()
+        config_path = tmp_path / "semblance.yaml"
+        assert "seed: 42" in config_path.read_text()
+        config_path.write_text("max_generation_attempts: 1\n")
+        monkeypatch.chdir(tmp_path / launch_directory)
+        app = runpy.run_path(str(tmp_path / "app.py"))["app"]
+        with test_client(app) as client:
+            response = client.get("/users")
+        assert response.status_code == 422
+        assert "configured maximum is 1" in response.json()["detail"]
+
+    @pytest.mark.parametrize("force", [False, True], ids=["preserves", "replaces"])
+    def test_init_with_existing_yaml(self, tmp_path, monkeypatch, force):
+        monkeypatch.chdir(tmp_path)
+        config_path = tmp_path / "semblance.yaml"
+        existing_yaml = b"# Local settings\r\nseed: 104\r\n"
+        config_path.write_bytes(existing_yaml)
+        argv = ["semblance", "init", "--with-config"]
+        if force:
+            argv.append("--force")
+        monkeypatch.setattr(sys, "argv", argv)
+
+        main()
+
+        assert (tmp_path / "app.py").is_file()
+        if force:
+            assert "seed: 42" in config_path.read_text(encoding="utf-8")
+            assert b"Local settings" not in config_path.read_bytes()
+        else:
+            assert config_path.read_bytes() == existing_yaml
 
     def test_init_refuses_to_overwrite_without_force(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

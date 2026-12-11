@@ -58,7 +58,7 @@ semblance-databricks serve --fixture databricks.yaml --port 8766
 # or: semblance-databricks serve   # bundled acme fixture
 ```
 
-Environment variables for local clients (not Databricks credentials): `SEMBLANCE_DATABRICKS_HOST`, `SEMBLANCE_DATABRICKS_TOKEN`.
+`SEMBLANCE_DATABRICKS_HOST` sets the server bind-address default. See the [Python SDK quick start](https://semblance.readthedocs.io/en/latest/guides/databricks/#point-a-python-sdk-client-at-the-mock) for the client URL and fixture credentials.
 
 ## JSON request bodies
 

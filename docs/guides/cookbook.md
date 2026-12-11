@@ -23,19 +23,10 @@ See [Pagination](pagination.md) and the [pagination example](../examples/paginat
 
 ## Stateful CRUD
 
-Enable stateful mode and register POST, GET list, GET by id, PUT, PATCH, DELETE:
-
-```python
-api = SemblanceAPI(stateful=True)
-api.post("/users", input=CreateUser, output=UserWithId)(...)
-api.get("/users", input=..., output=list[UserWithId])(...)
-api.get("/users/{id}", input=PathIdInput, output=UserWithId)(...)
-api.put("/users/{id}", input=UpdateBody, output=UserWithId)(...)
-api.patch("/users/{id}", input=UpdateBody, output=UserWithId)(...)
-api.delete("/users/{id}", input=PathIdInput)(...)
-```
-
-See [Stateful Mode](stateful-mode.md) and the [stateful CRUD example](../examples/stateful_crud.md).
+Use the [complete stateful app](stateful-mode.md#a-complete-crud-api) to
+bind IDs from requests and make PUT, PATCH, and DELETE target a known record.
+The [worked sequence](../examples/stateful_crud.md) creates two records, then
+updates and deletes just one.
 
 ## Request links (headers and cookies)
 
@@ -97,3 +88,20 @@ class UserQuery(BaseModel):
 ```
 
 See [Input and Output Binding](input-output-binding.md) and [Simulation Options](simulation-options.md).
+
+
+## Mount the simulator inside FastAPI
+
+Append this to the [starter app](getting-started.md) after its route
+registration:
+
+```python
+from fastapi import FastAPI
+
+parent = FastAPI()
+api.mount_into(parent, path_prefix="/mock")
+```
+
+Run `python -m uvicorn app:parent --port 8000`. Request
+`http://127.0.0.1:8000/mock/users?name=alice`. The simulator's interactive
+docs are at `/mock/docs`.

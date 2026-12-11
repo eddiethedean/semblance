@@ -23,9 +23,26 @@ In a new directory:
 semblance init --with-config
 ```
 
-The command writes `app.py` and `semblance.yaml`, then prints a run command. `--with-config` has the short form `-c`. Use `--force` to overwrite existing scaffold files.
+The command creates `app.py`, creates or reuses `semblance.yaml`, and prints
+a run command. `--with-config` has the short form `-c`. Use `--force` to
+replace existing scaffold files. With `--with-config --force`, both files
+are written with scaffold defaults.
 
-The configuration file is optional. To load it, use `SemblanceAPI.from_config()` or an explicit `config_path` as described below.
+Install PyYAML with `python -m pip install pyyaml`. The generated app loads
+`semblance.yaml` from the directory containing `app.py`. To use this behavior
+in an older scaffold, add `from pathlib import Path` and replace
+`api = SemblanceAPI(seed=42)` with:
+
+```python
+config_path = Path(__file__).with_name("semblance.yaml")
+api = SemblanceAPI(config_path=str(config_path))
+```
+
+Add `seed: 42` to the YAML to keep the example repeatable. Restart the process
+after changing settings. Set `max_generation_attempts: 1` to see the two-result
+starter request return HTTP 422.
+
+For other apps, use `SemblanceAPI.from_config()` or an explicit `config_path` as described below.
 
 ## Validate before serving
 
@@ -33,7 +50,10 @@ The configuration file is optional. To load it, use `SemblanceAPI.from_config()`
 semblance validate app:api
 ```
 
-The target must be a `SemblanceAPI`. Successful validation prints `OK`; invalid routes or field links exit with status 1. This checks bindings such as `FromInput("name")` against the input model without starting a server.
+The target must be a `SemblanceAPI`. Successful validation prints `OK`; duplicate method/path registrations or invalid field-link references exit with
+status 1. Build the app as a separate smoke check for startup errors such as
+an incompatible `page_table` output type. From the directory containing
+`app.py`, run `python -c "from app import api; api.as_fastapi()"`.
 
 You can also enable startup checks with `SemblanceAPI(validate_links=True)`.
 
@@ -61,18 +81,18 @@ Reload requires the FastAPI instance target; `app:api --reload` is rejected. The
 
 ## Export OpenAPI
 
-Export commands use FastAPI's test-client support, including when exporting live examples. Install the `httpx2`-compatible FastAPI and Starlette versions:
+The base install can export the schema.
 
 ```bash
-pip install httpx2 "fastapi>=0.133.0" "starlette>=1.3.1"
 semblance export openapi app:api -o openapi.json
 ```
 
 **Output:** `Wrote openapi.json`. Omit `-o` to print the schema to stdout. The schema includes request and response models, route metadata, and configured error or rate-limit responses.
 
-Add successful live samples:
+To capture live response examples, install the test-client dependencies:
 
 ```bash
+python -m pip install "httpx2>=2.13" "fastapi>=0.133.0" "starlette>=1.3.1"
 semblance export openapi app:api -o openapi.json --examples
 ```
 
@@ -80,7 +100,7 @@ The exporter sends minimal requests: empty JSON for POST/PUT/PATCH, default quer
 
 ## Export fixtures
 
-Using `app.py` from [Getting started](getting-started.md):
+Using `app.py` from [Getting started](getting-started.md), install the same test-client dependencies as for live OpenAPI examples and run:
 
 ```bash
 semblance export fixtures app:api -o fixtures
@@ -119,7 +139,7 @@ validate_responses: true
 verbose_errors: false
 ```
 
-YAML loading requires `pip install pyyaml`. Load the file explicitly:
+YAML loading requires `python -m pip install pyyaml`. Missing files, unreadable YAML, and missing PyYAML can cause options to fall back to defaults. Load the file explicitly:
 
 ```python
 from semblance import SemblanceAPI

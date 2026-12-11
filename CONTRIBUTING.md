@@ -52,7 +52,12 @@ Before submitting a pull request, ensure the following pass:
   pip-audit
   ```
 
-The Databricks device CLI compatibility job pulls the Ubuntu 24.04 `linux/amd64`
+See the [architecture overview](docs/architecture.md) for where to make
+changes. For optional compatibility tests, use the
+[Foundry](docs/guides/foundry.md#testing-with-the-official-sdk) and
+[Databricks](docs/guides/databricks.md#testing-with-the-official-sdk) setup
+instructions. Review pytest's skip summary before making a compatibility
+claim. The Databricks device CLI compatibility job pulls the Ubuntu 24.04 `linux/amd64`
 image pinned in `packages/semblance-databricks/tests/compat/device-cli-image.txt`.
 Update that digest to refresh the image used by CI and the local compatibility
 test. Update the shared pytest pin for all four installed security profiles in
@@ -75,6 +80,26 @@ Check the site before submitting documentation changes:
 mkdocs build --strict
 pytest tests/test_doc_examples.py -q
 ```
+
+For changes to the first app, edit `examples/quickstart/app.py` and sync the
+GitHub README snippet. The MkDocs pages include the Python file. Edit the
+first tests in `docs/guides/testing.md`. Run
+`python scripts/check_docs_quickstart.py site` after building with the
+test dependencies installed. The script copies the rendered blocks into a
+temporary consumer folder and runs validation, export, and pytest there.
+
+The docs CI job also runs `python scripts/check_docs_walkthroughs.py site`
+against installed packages. Install the `[test,sdk]` extras for both adapters,
+plus Hypothesis and `capper[pydantic]`, to run it locally. It exercises the
+rendered examples and checks the fixture field names and defaults against the
+Pydantic models. When modifying a fixture model, update the corresponding
+field table in `docs/api/`. Update reference directives when adding a public
+export so the strict build can resolve it and the CI check can find it.
+
+Edit each adapter's `compatibility.yaml` together with its contract tests
+when behavior or fidelity changes. MkDocs builds the public coverage tables
+from those manifests. Keep user-facing details in the guides and record
+historical decisions in project plans.
 
 The strict build checks navigation, page targets, and section links. CI runs it on every push and pull request. Keep sample responses aligned with the actual requests and installed dependency versions; use separate JSON blocks for separate responses.
 

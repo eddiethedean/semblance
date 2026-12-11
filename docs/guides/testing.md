@@ -1,11 +1,11 @@
 # Testing
 
-Use Semblance's test client to send requests directly to a FastAPI app. No server process or listening port is needed. Start with the `app.py` from [Getting started](getting-started.md).
+Use Semblance's test client to send requests directly to a FastAPI app. No server process or listening port is needed. Use the `app.py` you created on the [homepage](../index.md#a-working-api-in-one-file) or in [Getting started](getting-started.md). Both use the same app.
 
 ## Install the test dependencies
 
 ```bash
-pip install pytest httpx2 "fastapi>=0.133.0" "starlette>=1.3.1"
+python -m pip install pytest "httpx2>=2.13" "fastapi>=0.133.0" "starlette>=1.3.1"
 ```
 
 ## Test a response and invalid input
@@ -45,7 +45,7 @@ def test_invalid_date():
 Run:
 
 ```bash
-pytest -q test_app.py
+python -m pytest -q test_app.py
 ```
 
 **Output:** `2 passed` (timing varies). The first request returns `200 OK`:
@@ -174,3 +174,30 @@ def test_many_names():
 - Use `api.clear_store()` or `api.clear_store("/users")` between stateful test cases.
 - Use [ScenarioStep](simulation-options.md#scenario-steps) for a known sequence such as 503 followed by 200. Fixed seeds also repeat random error selection when `error_rate` is enabled.
 - Assert `422` for malformed input and test configured `ErrorCase` responses separately.
+
+## Use the built-in pytest fixtures
+
+Installing Semblance registers its pytest plugin. Mark a test with the
+import target for its `SemblanceAPI` builder:
+
+```python
+import pytest
+
+
+@pytest.mark.semblance(app="app:api")
+def test_seeded_users(semblance_client):
+    response = semblance_client.get("/users", params={"name": "alice"})
+    assert response.status_code == 200
+    assert len(response.json()) == 2
+```
+
+`semblance_api` returns the builder loaded for the test.
+`semblance_client` returns its FastAPI test client. The fixtures skip
+tests that omit an app marker. If the app uses lifespan hooks, keep the
+explicit client context manager shown above.
+
+`@pytest.mark.semblance_property_tests(app="app:api")` parametrizes tests
+that accept both `endpoint_path` and `endpoint_method`. Call the
+property helper with a strategy and expected output for the endpoint you
+want to exercise. The helper accepts 200, 201, and 204 as successes and
+skips body validation and invariants on 204. It returns `None` on success.

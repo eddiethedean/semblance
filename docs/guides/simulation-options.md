@@ -125,6 +125,41 @@ curl "http://127.0.0.1:8001/users?name=alice"
 
 Later requests keep succeeding. Scenario progress belongs to the API instance and is shared across requests to that route and method; construct a fresh instance to restart it. Clearing the resource store does not reset a scenario.
 
+To verify a client's retry, add this test beside `resilience.py` after
+installing the [test dependencies](testing.md#install-the-test-dependencies):
+
+```python
+from resilience import api
+from semblance import test_client as make_test_client
+
+
+def get_users_with_one_retry(client):
+    response = client.get("/users?name=alice")
+    if response.status_code == 503:
+        response = client.get("/users?name=alice")
+    return response
+
+
+def test_client_recovers_from_503():
+    with make_test_client(api.as_fastapi()) as client:
+        calls = []
+
+        class RecordingClient:
+            def get(self, path):
+                result = client.get(path)
+                calls.append(result.status_code)
+                return result
+
+        response = get_users_with_one_retry(RecordingClient())
+
+    assert calls == [503, 200]
+    assert response.status_code == 200
+    assert response.json()[0]["name"] == "alice"
+```
+
+Run this test with a fresh simulator instance so the first call starts at
+the first scenario step.
+
 ## Latency and Jitter
 
 Add simulated network delay:
@@ -199,13 +234,34 @@ api = SemblanceAPI(validate_responses=True)
 
 When `validate_responses=True`, every response is checked with the output model before returning. Schema drift raises a validation error. Adds overhead; use for development or CI, not necessarily in production mocks.
 
-## Combining Options
+## Combine simulation options
+
+This snippet uses `UserQuery` and `User` from the starter. Use it in a
+separate module, or replace the original GET registration.
 
 ```python
+from typing import Annotated
+
+from app import User, UserQuery
+from semblance import FromInput, SemblanceAPI
+
+
+class StatusQuery(UserQuery):
+    status: str = "active"
+    seed: int = 42
+
+
+class UserWithStatus(User):
+    status: Annotated[str, FromInput("status")]
+
+
+api = SemblanceAPI()
+
+
 @api.get(
     "/users",
-    input=UserQuery,
-    output=list[User],
+    input=StatusQuery,
+    output=list[UserWithStatus],
     list_count=5,
     seed_from="seed",
     error_rate=0.05,

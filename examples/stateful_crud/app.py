@@ -1,5 +1,5 @@
 """
-Phase 6 example: Full stateful CRUD — POST, GET list, GET by id, PUT, PATCH, DELETE.
+Full stateful CRUD — POST, GET list, GET by id, PUT, PATCH, DELETE.
 
 Run: semblance run examples.stateful_crud.app:api --port 8000
 """
@@ -13,20 +13,26 @@ from semblance import FromInput, SemblanceAPI
 class CreateUser(BaseModel):
     """POST body for creating a user."""
 
-    name: str = "alice"
+    id: str
+    name: str
+
+
+class ListUsers(BaseModel):
+    pass
 
 
 class UserWithId(BaseModel):
     """User with id; used for list and by-id responses."""
 
-    id: str = ""
+    id: Annotated[str, FromInput("id")]
     name: Annotated[str, FromInput("name")]
 
 
 class UpdateBody(BaseModel):
     """Request body for PUT and PATCH."""
 
-    name: str = "updated"
+    id: str = ""
+    name: str
 
 
 class PathIdInput(BaseModel):
@@ -40,11 +46,11 @@ api = SemblanceAPI(stateful=True, seed=42)
 
 @api.post("/users", input=CreateUser, output=UserWithId, summary="Create user")
 def create_user():
-    """Stores created user; returns instance with generated id."""
+    """Stores created user; returns the input ID."""
     pass
 
 
-@api.get("/users", input=CreateUser, output=list[UserWithId], summary="List users")
+@api.get("/users", input=ListUsers, output=list[UserWithId], summary="List users")
 def list_users():
     """Returns all stored users."""
     pass

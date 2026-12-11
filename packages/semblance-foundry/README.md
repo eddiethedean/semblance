@@ -58,7 +58,7 @@ semblance-foundry serve --fixture foundry.yaml --port 8765
 # or: semblance-foundry serve   # bundled acme fixture
 ```
 
-Environment variables for local clients (not Palantir credentials): `SEMBLANCE_FOUNDRY_HOST`, `SEMBLANCE_FOUNDRY_TOKEN`.
+See the [Python SDK quick start](https://semblance.readthedocs.io/en/latest/guides/foundry/#point-a-python-sdk-client-at-the-mock) for the client URL and fixture credentials.
 
 ## Auth modes
 

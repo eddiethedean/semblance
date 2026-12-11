@@ -91,3 +91,19 @@ See [Input and Output Binding](input-output-binding.md).
 **Fix:** Run from the directory that contains the package/module, or add it to `PYTHONPATH`. Use `module:attr` (e.g. `app:api` or `app:app`). If you pass only the module and there’s a single SemblanceAPI or FastAPI in it, the CLI infers the attr.
 
 See [CLI](cli.md).
+
+
+## Install and startup FAQ
+
+| Symptom | Check |
+|---|---|
+| `semblance` command missing | Run `python -m pip show semblance` in the intended environment. Activate it or invoke the executable in its scripts directory. |
+| A different version installs than expected | Check `python --version` and `python -m pip show semblance`. Python 3.10 resolves to older packages. See [Install](installation.md). |
+| Address already in use | Stop the previous server or pass a different `--port`. Update the URL and any registered browser callback accordingly. |
+| YAML settings appear ignored | Check that the builder loads the file, PyYAML is installed, and the path resolves from the launch directory. See [configuration](cli.md#configuration). |
+| Missing `httpx2` during pytest or export | Install the [HTTP client dependencies](installation.md#install-by-task). Schema-only export works with the base package. |
+| Two resources have the same generated ID | A fixed global seed can repeat IDs. Bind IDs from the request as in the [two-record CRUD example](../examples/stateful_crud.md). |
+| A later page reports a larger `total` | Generated offset pages build a fresh pool for each request. See [pagination](pagination.md) for finite declared pages. |
+| OAuth request fails after changing host or port | Compare the requested callback URL with the registered URL and inspect the requested grant and scopes. See [OAuth simulation](oauth.md). |
+| Profile request returns 403 or an unexpected 404 | Check the matched operation policy, scopes, and resource grants. For a concealed 404, correlate the request ID with the in-process audit snapshot. See [API security profiles](security.md). |
+| Unexpected 429 with a security profile | Check profile quotas as well as the route's rate limit. Use a fresh runtime to rerun the sequence. |

@@ -12,35 +12,13 @@ Semblance turns request and response schemas into a running FastAPI app. Bind re
 Requires **Python 3.11+**. Installing Semblance also installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
 
 ```bash
-pip install semblance
+python -m pip install semblance
 ```
 
-Save this as `app.py`:
+For a clean environment, follow [Install Semblance](guides/installation.md). Save this as `app.py`:
 
 ```python
-from typing import Annotated
-
-from pydantic import BaseModel
-from semblance import FromInput, SemblanceAPI
-
-
-class UserQuery(BaseModel):
-    name: str = "alice"
-
-
-class User(BaseModel):
-    name: Annotated[str, FromInput("name")]
-
-
-api = SemblanceAPI(seed=42)
-
-
-@api.get("/users", input=UserQuery, output=list[User], list_count=2)
-def users():
-    pass
-
-
-app = api.as_fastapi()
+{% include-markdown "../examples/quickstart/app.py" %}
 ```
 
 Start the API:
@@ -58,7 +36,10 @@ curl "http://127.0.0.1:8000/users?name=alice"
 The response is **`200 OK`**:
 
 ```json
-[{"name": "alice"}, {"name": "alice"}]
+[
+  {"name": "alice", "created_at": "2024-08-22T00:43:29.352128"},
+  {"name": "alice", "created_at": "2024-01-10T03:41:40.080943"}
+]
 ```
 
 Open [localhost:8000/docs](http://127.0.0.1:8000/docs) to try the API interactively. FastAPI serves the generated schema at `/openapi.json`.
@@ -82,7 +63,7 @@ The decorated function registers the route. Its body is a placeholder; Semblance
 | Test retries, errors, latency, or rate limits | [Simulation options](guides/simulation-options.md) |
 | Issue local OAuth tokens or test browser sign-in | [OAuth simulation](guides/oauth.md), [custom provider example](examples/custom_oauth_provider.md) |
 | Test fixture identities, permissions, and field visibility | [API security profiles](guides/security.md) |
-| Test a client without starting a server | [Testing](guides/testing.md) |
+| Test this app without starting a server | [Testing](guides/testing.md) |
 | Browse working requests and responses | [Examples](examples/README.md) |
 | Look up an option | [API reference](api/index.md), [CLI](guides/cli.md) |
 
@@ -97,4 +78,4 @@ Install adapters separately when your client expects a particular external API. 
 
 ## Project resources
 
-[Source code](https://github.com/eddiethedean/semblance) · [Changelog](https://github.com/eddiethedean/semblance/blob/main/CHANGELOG.md) · [Contributing](https://github.com/eddiethedean/semblance/blob/main/CONTRIBUTING.md) · [Report an issue](https://github.com/eddiethedean/semblance/issues)
+[Supported versions](support.md) · [Upgrade guide](upgrading.md) · [Source code](https://github.com/eddiethedean/semblance) · [Changelog](https://github.com/eddiethedean/semblance/blob/main/CHANGELOG.md) · [Contributing](https://github.com/eddiethedean/semblance/blob/main/CONTRIBUTING.md) · [Report an issue](https://github.com/eddiethedean/semblance/issues)

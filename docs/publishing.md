@@ -24,7 +24,7 @@ adapter packages declare `semblance>=0.12.0,<1.0`.
 
 Use `vX.Y.Z` for Semblance, `foundry-vX.Y.Z` for the Foundry adapter, and
 `databricks-vX.Y.Z` for the Databricks adapter.
-Python support details are in the [Python 3.11 migration plan](python_311_migration_plan.md).
+See [supported versions](support.md) for the current compatibility and security patch policy.
 
 Pushing a matching tag starts the [release workflow](https://github.com/eddiethedean/semblance/blob/main/.github/workflows/release.yml). It runs linting, type checks, installed package checks, tests, and security scans before building and uploading the package that matches the tag. The tag version must match the version in that package's `pyproject.toml`.
 
@@ -80,7 +80,13 @@ jobs each require both reusable workflows below to pass for their tag. The core
 7. Confirm that the release workflow succeeds and the exact version installs from PyPI in a clean environment.
 8. When releasing adapters that require a new core version, complete steps 6 and 7 for core before tagging the adapters.
 
-You cannot reuse a version number once it has been published.
+Before closing a release, check the deployed docs and installed wheel
+together. Verify the [support matrix](support.md), applicable upgrade steps,
+changelogs, emitted compatibility manifests, and package links. Run the
+rendered quick start against the new wheel in a temporary consumer
+environment. Update the security policy when maintained release lines change.
+
+Published version numbers are immutable.
 
 ### Retry core GitHub Release creation
 
@@ -92,6 +98,16 @@ If publication succeeds and GitHub Release creation fails, rerun just
 `create-core-release` from the original Actions run. It downloads the existing
 build artifact, and GitHub retains the successful `publish-core` result. See
 [Re-run a specific job](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-a-specific-job-in-a-workflow).
+
+### Recover an adapter release
+
+Check PyPI for the exact adapter version before retrying a failed publish job.
+If the version is absent, fix the failure, then rerun the failed job if that
+same commit is ready to ship. If a source fix is required after an upload,
+publish a new patch version. When PyPI accepted the files and only GitHub
+Release creation failed, create the GitHub Release at the existing tag and
+attach the distributions downloaded from that PyPI release. A full rerun of
+the adapter publish job attempts the upload again.
 
 ## Manual build (optional)
 

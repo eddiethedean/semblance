@@ -75,3 +75,11 @@ register_link(FromEnv)
 assert FromEnv in get_registered_links()
 assert is_registered(FromEnv("X"))
 ```
+
+## Registration and testing
+
+Register your link before building the app. The registry is process-wide,
+so give custom link classes distinct types and use a fresh process when
+testing plugin discovery. Assert the override with a known input or
+fixture value, and test the `None` fallback separately. Use the supplied
+RNG for repeatable random choices. See the [runnable example](../examples/plugins.md).

@@ -131,7 +131,7 @@ Unknown paths return a Foundry-style 404. Apply / applyBatch return `501 Unsuppo
 
 Unsupported operations also include aggregates, object sets, datasets, transactions, orchestration, and streams.
 
-The live compatibility table is also served at `/.well-known/foundry-mock-compatibility.json`.
+Browse the [Foundry operation table](foundry-coverage.md) before installing. The live compatibility table is also served at `/.well-known/foundry-mock-compatibility.json`.
 
 ## Fixtures
 
@@ -156,6 +156,60 @@ the returned result before serialization. For a callback returning
 ## Pagination
 
 List endpoints use `pageSize` / `pageToken` / `nextPageToken`. Tokens are opaque and checksummed. Tampering or cross-resource reuse returns `InvalidPageToken` (400).
+
+## Point a Python SDK client at the mock
+
+Install the adapter and pinned SDK:
+
+```bash
+python -m pip install "semblance-foundry[sdk]"
+```
+
+Save this as `foundry_local.py` to serve the bundled ontology with a
+fixture-only service principal:
+
+```python
+from semblance_foundry import FoundryMock, FoundryMockConfig, OAuthClientCredentials
+
+mock = FoundryMock(
+    FoundryMockConfig(
+        auth="strict",
+        oauth_clients=(
+            OAuthClientCredentials(
+                "local-service", "local-test-secret", ("api:use-ontologies-read",)
+            ),
+        ),
+    )
+)
+app = mock.load_bundled_fixture().as_fastapi()
+```
+
+```bash
+python -m uvicorn foundry_local:app --host 127.0.0.1 --port 8765
+```
+
+Save this as `check_foundry.py` and run `python check_foundry.py` in a second terminal:
+
+```python
+from foundry_sdk import Config, ConfidentialClientAuth, FoundryClient
+
+auth = ConfidentialClientAuth(
+    client_id="local-service",
+    client_secret="local-test-secret",
+    scopes=["api:use-ontologies-read"],
+    should_refresh=False,
+)
+client = FoundryClient(
+    auth=auth, hostname="127.0.0.1:8765", config=Config(scheme="http", timeout=5)
+)
+ontologies = [item.api_name for item in client.ontologies.Ontology.list().data]
+assert ontologies == ["acme"]
+print(ontologies)
+```
+
+The SDK sends its token and ontology requests to loopback. The assertion
+exercises the SDK's decoding of the fixture response. Use Foundry for testing
+live data, actual permissions, and unmodeled operations.
 
 ## Testing with the official SDK
 
@@ -184,6 +238,8 @@ Set `SEMBLANCE_CHROMIUM_CHANNEL=chrome` to use an installed Google Chrome
 instead of downloading Playwright's Chromium.
 
 ## Further reading
+
+- [Author and validate a fixture](fixtures.md)
 
 - [Foundry package README](https://github.com/eddiethedean/semblance/blob/main/packages/semblance-foundry/README.md)
 - [Foundry package plan](../semblance_foundry_plan.md) (milestones beyond ontology-read)

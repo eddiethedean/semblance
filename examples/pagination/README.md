@@ -36,7 +36,6 @@ api = SemblanceAPI(seed=42)
     "/users",
     input=UserQuery,
     output=PaginatedResponse[User],
-    list_count="limit",
     summary="List users (paginated)",
 )
 def users():
@@ -62,7 +61,7 @@ semblance run examples.pagination.app:api --port 8000
 
 ## Requests and responses
 
-This example generates a pool of `limit` items, so `limit=3` and `offset=0` return three items with `total=3`.
+This route generates a fresh pool of `offset + limit` candidates per request. With `limit=3` and `offset=0`, it returns three items with `total=3`.
 
 **Input:**
 
@@ -91,7 +90,15 @@ curl -sS 'http://127.0.0.1:8000/users?limit=3&offset=0&name=alice'
 }
 ```
 
-Exact generated values can change with dependency versions.
+Request the next offset:
+
+```bash
+curl -sS 'http://127.0.0.1:8000/users?limit=3&offset=3&name=alice'
+```
+
+This also returns three items. The response reports `offset=3` and
+`total=6`. A client that needs a fixed last page can use the
+[finite cursor example](../../docs/guides/pagination.md#pagetable-and-pageslice).
 
 ## Further reading
 
