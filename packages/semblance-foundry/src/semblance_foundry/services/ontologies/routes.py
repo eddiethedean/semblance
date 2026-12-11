@@ -50,6 +50,8 @@ from semblance_foundry.state import (
     QueryTypeRecord,
 )
 
+_OBJECT_TYPE_PATH = "/api/v2/ontologies/{ontology}/objectTypes/{objectType}"
+_LINK_TYPE_PATH = f"{_OBJECT_TYPE_PATH}/outgoingLinkTypes/{{linkType}}"
 _OBJECT_PATH = "/api/v2/ontologies/{ontology}/objects/{objectType}"
 _LINK_PATH = f"{_OBJECT_PATH}/{{primaryKey}}/links/{{linkType}}"
 _RecordT = TypeVar("_RecordT")
@@ -126,6 +128,42 @@ def _require_ontology(
         "OntologyNotFound",
         {"ontology": ontology},
         authorize=authorize,
+    )
+
+
+def _authorize_type(request: Request, operation: str, record: object) -> None:
+    context = security_context(request)
+    runtime = cast(SecurityRuntime | None, _mock(request).security)
+    if context is None or runtime is None:
+        return
+    reader = runtime.read_context(context, operation)
+    if reader is None:
+        policy = runtime.profile.policy_for(operation)
+        status = 404 if policy is not None and policy.conceal else 403
+        runtime.reject(context, status, "resource_denied")
+    runtime.authorize(reader, resource=record)
+
+
+def _type_visible(request: Request, operation: str, record: object) -> bool:
+    context = security_context(request)
+    runtime = cast(SecurityRuntime | None, _mock(request).security)
+    if context is None or runtime is None:
+        return True
+    reader = runtime.read_context(context, operation)
+    return reader is not None and runtime.visible(reader, resource=record)
+
+
+def _require_object_type(
+    request: Request, ontology: str, ontology_name: str, object_type: str
+) -> ObjectTypeRecord:
+    return _require_lookup(
+        request,
+        _state(request).get_object_type(ontology_name, object_type),
+        "ObjectTypeNotFound",
+        {"ontology": ontology, "objectType": object_type},
+        authorize=lambda req, record: _authorize_type(
+            req, f"GET {_OBJECT_TYPE_PATH}", record
+        ),
     )
 
 
@@ -217,8 +255,15 @@ def _scoped_query_state(
     scoped = FoundryState(seed=state.seed)
     scoped.revision = state.revision
     scoped.ontologies[ontology] = deepcopy(state.ontologies[ontology])
+    scoped.object_types = {
+        key: deepcopy(rec)
+        for key, rec in state.object_types.items()
+        if key[0] == ontology
+        and _type_visible(request, f"GET {_OBJECT_TYPE_PATH}", rec)
+        and runtime.visible(context, resource=rec)
+    }
     for object_key, rec in state.objects.items():
-        if object_key[0] != ontology:
+        if object_key[:2] not in scoped.object_types:
             continue
         resource = _object_resource(rec)
         if not runtime.visible(context, resource=resource) or any(
@@ -248,11 +293,6 @@ def _scoped_query_state(
         scoped.objects[object_key] = replace(
             rec, properties=deepcopy(rec.properties if projected is None else projected)
         )
-    scoped.object_types = {
-        key: deepcopy(rec)
-        for key, rec in state.object_types.items()
-        if key[0] == ontology and resource_visible(request, rec)
-    }
     link_reader = runtime.read_context(context, f"GET {_LINK_PATH}")
     if link_reader is not None:
 
@@ -263,7 +303,13 @@ def _scoped_query_state(
             )
 
         for key, link in state.link_types.items():
-            if key[0] != ontology or not resource_visible(request, link):
+            if (
+                key[0] != ontology
+                or (ontology, link.from_object_type) not in scoped.object_types
+                or (ontology, link.to_object_type) not in scoped.object_types
+                or not _type_visible(request, f"GET {_LINK_TYPE_PATH}", link)
+                or not runtime.visible(context, resource=link)
+            ):
                 continue
             pairs = [
                 (src, dst)
@@ -403,7 +449,8 @@ def create_ontology_router() -> APIRouter:
         items = [
             item
             for item in state.list_object_types(ont.api_name)
-            if resource_visible(request, item)
+            if _type_visible(request, f"GET {_OBJECT_TYPE_PATH}", item)
+            and resource_visible(request, item)
         ]
         default_ps, max_ps = _page_defaults(request)
         page, token = paginate(
@@ -422,7 +469,7 @@ def create_ontology_router() -> APIRouter:
         )
 
     @router.get(
-        "/api/v2/ontologies/{ontology}/objectTypes/{objectType}",
+        _OBJECT_TYPE_PATH,
         response_model=ObjectTypeV2,
     )
     def get_object_type(
@@ -453,14 +500,7 @@ def create_ontology_router() -> APIRouter:
     ) -> ListObjectsResponse:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        ot = state.get_object_type(ont.api_name, objectType)
-        if ot is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ObjectTypeNotFound",
-                parameters={"ontology": ontology, "objectType": objectType},
-            )
+        ot = _require_object_type(request, ontology, ont.api_name, objectType)
         items = [
             item
             for item in state.list_objects(ont.api_name, objectType)
@@ -495,14 +535,7 @@ def create_ontology_router() -> APIRouter:
     ) -> ListObjectsResponse:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        ot = state.get_object_type(ont.api_name, objectType)
-        if ot is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ObjectTypeNotFound",
-                parameters={"ontology": ontology, "objectType": objectType},
-            )
+        ot = _require_object_type(request, ontology, ont.api_name, objectType)
         context = security_context(request)
         filtered = context is not None and context.policy is not None
         conditions = tuple(_where_conditions(body.where)) if body.where else ()
@@ -557,23 +590,27 @@ def create_ontology_router() -> APIRouter:
     ) -> ListObjectsResponse:
         state = _state(request)
         ont = _require_ontology(request, ontology)
+        _require_object_type(request, ontology, ont.api_name, objectType)
         _require_object(request, state, ont.api_name, objectType, primaryKey)
-        lt = state.get_link_type(ont.api_name, linkType)
-        if lt is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="LinkTypeNotFound",
-                parameters={"linkType": linkType},
-            )
-        to_ot = state.get_object_type(ont.api_name, lt.to_object_type)
-        if to_ot is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ObjectTypeNotFound",
-                parameters={"objectType": lt.to_object_type},
-            )
+        link = state.get_link_type(ont.api_name, linkType)
+        lt = _require_lookup(
+            request,
+            link if link is not None and link.from_object_type == objectType else None,
+            "LinkTypeNotFound",
+            {"linkType": linkType},
+            authorize=lambda req, record: _authorize_type(
+                req, f"GET {_LINK_TYPE_PATH}", record
+            ),
+        )
+        to_ot = _require_lookup(
+            request,
+            state.get_object_type(ont.api_name, lt.to_object_type),
+            "LinkTypeNotFound",
+            {"linkType": linkType},
+            authorize=lambda req, record: _authorize_type(
+                req, f"GET {_OBJECT_TYPE_PATH}", record
+            ),
+        )
         items = [
             item
             for item in state.linked_objects(
@@ -612,14 +649,7 @@ def create_ontology_router() -> APIRouter:
     ) -> dict[str, Any]:
         state = _state(request)
         ont = _require_ontology(request, ontology)
-        ot = state.get_object_type(ont.api_name, objectType)
-        if ot is None:
-            raise FoundryError(
-                status_code=404,
-                error_code="NOT_FOUND",
-                error_name="ObjectTypeNotFound",
-                parameters={"ontology": ontology, "objectType": objectType},
-            )
+        ot = _require_object_type(request, ontology, ont.api_name, objectType)
         rec = _require_object(request, state, ont.api_name, objectType, primaryKey)
         return _object_payload(request, rec, ot, select)
 

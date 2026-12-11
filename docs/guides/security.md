@@ -213,14 +213,34 @@ clients should receive. Give each record collection a list of Pydantic models
 that define the allowed record fields. Include a list-valued metadata field in
 the envelope model when it is part of the response contract.
 
+### Foundry object and link reads
+
+The adapter checks project access before loading ontology data. Object detail,
+list, and search routes also require the object type to pass the policy for
+`GET /api/v2/ontologies/{ontology}/objectTypes/{objectType}`. The object-type
+list honors that policy alongside its own list policy.
+
+Link traversal checks the source and target object types and the link type.
+Configure the link-type policy with the key
+`GET /api/v2/ontologies/{ontology}/objectTypes/{objectType}/outgoingLinkTypes/{linkType}`.
+This key selects a policy for a link type record. The traversal route's own
+policy continues to apply to the source and target instances. The adapter
+filters instances before paginating and applies the route's response
+projection. A type policy with concealment enabled uses the corresponding
+Foundry not-found response. A concealed target type uses the link not-found
+response.
+
 ### Foundry query authorization
 
 Foundry applies the query's resource rules and the object list and detail
-policies to the ontology view passed to a query callback. The link policy
-checks the source and target of candidate relationships whose objects are
-visible in that view.
+policies to the ontology view passed to a query callback. That view includes
+only object and link types the caller can read. The link policy checks the
+source and target of candidate relationships whose objects are visible in
+that view.
 
-Set compatible credential requirements on the query and its read operations.
+Set compatible credential requirements on the primary operation and its
+dependent reads. Type and instance checks use proofs already verified for
+the primary request. This includes both direct reads and query callbacks.
 For example, the query can accept either a key or a token with
 `requirements=(("key",), ("token",))`, while object reads require both with
 `requirements=(("key", "token"),)`. Send both credentials when the callback
