@@ -142,6 +142,7 @@ class _ReplayEntry:
     key: bytes
     expires_at: float
     pending: bool
+    recovery_tolerance: float = 0.0
 
 
 class _ReplayCache:
@@ -156,11 +157,17 @@ class _ReplayCache:
         self, value: bytes, now: float, expires_at: float, *, pending: bool = False
     ) -> _ReplayEntry:
         with self._lock:
-            self._seen = {
-                key: entry
-                for key, entry in self._seen.items()
-                if entry.pending or entry.expires_at > now
-            }
+            live_entries = {}
+            for key, entry in self._seen.items():
+                if entry.recovery_tolerance:
+                    entry = _ReplayEntry(
+                        key,
+                        max(entry.expires_at, now + entry.recovery_tolerance),
+                        False,
+                    )
+                if entry.pending or entry.expires_at > now:
+                    live_entries[key] = entry
+            self._seen = live_entries
             if value in self._seen:
                 raise ControlDenied(409, "duplicate_signature")
             if len(self._seen) >= self.capacity:
@@ -169,15 +176,26 @@ class _ReplayCache:
             self._seen[value] = entry
             return entry
 
-    def finish(self, entry: _ReplayEntry, *, retry: bool, expires_at: float) -> None:
+    def finish(
+        self,
+        entry: _ReplayEntry,
+        *,
+        retry: bool,
+        completed_at: float | None,
+        tolerance: float,
+    ) -> None:
         with self._lock:
             if self._seen.get(entry.key) is not entry:
                 return
             if retry:
                 del self._seen[entry.key]
+            elif completed_at is None:
+                self._seen[entry.key] = _ReplayEntry(
+                    entry.key, entry.expires_at, False, recovery_tolerance=tolerance
+                )
             else:
                 self._seen[entry.key] = _ReplayEntry(
-                    entry.key, max(entry.expires_at, expires_at), False
+                    entry.key, max(entry.expires_at, completed_at + tolerance), False
                 )
 
     def reset(self) -> None:
@@ -325,9 +343,20 @@ class WebhookSignatures:
             retry = receipt._retry_allowed
         finally:
             if self._replays is not None and entry is not None:
-                self._replays.finish(
-                    entry, retry=retry, expires_at=self.clock() + self.tolerance
-                )
+                completed_at = None
+                try:
+                    if not retry:
+                        completed_at = self.clock()
+                except Exception:
+                    # Start the retention window at the next usable clock reading.
+                    pass
+                finally:
+                    self._replays.finish(
+                        entry,
+                        retry=retry,
+                        completed_at=completed_at,
+                        tolerance=self.tolerance,
+                    )
 
     def _verify(
         self, body: bytes, headers: Mapping[str, str], *, pending: bool

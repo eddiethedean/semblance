@@ -1,6 +1,7 @@
 """Local protocol fixtures for signed HTTP requests and webhook delivery."""
 
 import asyncio
+from contextlib import nullcontext
 
 import pytest
 from fastapi import FastAPI, Request, Response
@@ -161,6 +162,74 @@ def test_webhook_exception_retains_duplicate_protection() -> None:
     headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
     with pytest.raises(ControlDenied, match="duplicate_signature"):
         signatures.verify(body, headers)
+
+
+def test_webhook_retry_release_does_not_read_clock() -> None:
+    now = 1_800_000_000.0
+    clock_available = True
+
+    def clock() -> float:
+        if not clock_available:
+            raise RuntimeError("clock unavailable")
+        return now
+
+    keys = SignatureKeys((SigningKey("fixture", b"local-fixture-key"),))
+    signatures = WebhookSignatures(keys, clock=clock)
+    body = b"fixture event"
+    headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+
+    with signatures.delivery(body, headers) as receipt:
+        receipt.allow_retry()
+        clock_available = False
+
+    clock_available = True
+    assert signatures.verify(body, headers).key_id == "fixture"
+
+
+@pytest.mark.parametrize("handler_error", [None, ValueError, asyncio.CancelledError])
+def test_webhook_clock_failure_retains_replay_window(
+    handler_error: type[BaseException] | None,
+) -> None:
+    now = 1_800_000_000.0
+    clock_available = True
+
+    def clock() -> float:
+        if not clock_available:
+            raise RuntimeError("clock unavailable")
+        return now
+
+    keys = SignatureKeys((SigningKey("fixture", b"local-fixture-key"),))
+    signatures = WebhookSignatures(keys, tolerance=10, replay_capacity=1, clock=clock)
+    body = b"fixture event"
+    headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+
+    expected = (
+        pytest.raises(handler_error, match="handler interrupted")
+        if handler_error is not None
+        else nullcontext()
+    )
+    with expected:
+        with signatures.delivery(body, headers) as receipt:
+            clock_available = False
+            if handler_error is not None:
+                receipt.allow_retry()
+                raise handler_error("handler interrupted")
+
+    clock_available = True
+    now += 20
+    headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+    with pytest.raises(ControlDenied, match="duplicate_signature"):
+        signatures.verify(body, headers)
+
+    now += 9
+    headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+    with pytest.raises(ControlDenied, match="duplicate_signature"):
+        signatures.verify(body, headers)
+
+    now += 1
+    other_body = b"another fixture event"
+    other_headers = signatures.headers(other_body, "fixture", delivery_id="next-event")
+    assert signatures.verify(other_body, other_headers).key_id == "fixture"
 
 
 def test_http_message_signatures_verify_payload_target_and_time() -> None:

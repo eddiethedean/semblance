@@ -324,12 +324,27 @@ Use `with signatures.delivery(body, headers) as receipt` or
 `async with signatures.delivery_request(request) as receipt` in the receiver.
 With replay rejection enabled, the verifier holds the delivery until the
 receiver exits the context, including while a slow handler is running.
-Concurrent attempts for that delivery receive HTTP 409.
+The verifier raises `ControlDenied` with status 409 for a concurrent attempt.
+Translate that exception to a response in a standalone FastAPI receiver.
+
+```python
+from fastapi import Response
+from semblance.security_controls import ControlDenied
+
+# Inside the receiver route.
+try:
+    async with signatures.delivery_request(request) as receipt:
+        return await handle_delivery(request, receipt)
+except ControlDenied as exc:
+    return Response(status_code=exc.status, headers=exc.headers)
+```
 
 Call `receipt.allow_retry()` after a transient failure that is safe to repeat,
 then exit the context normally and return a retryable status such as 503.
 A normal exit without an explicit retry, an exception, or cancellation retains
-duplicate rejection for at least the configured tolerance after exit.
+duplicate rejection for at least the configured tolerance after exit. If the
+clock raises during cleanup, the tolerance window starts when the verifier
+next checks its replay cache with a usable clock reading.
 The plain `verify` and `verify_request` methods record the delivery at
 verification time. Use one of the receipt methods when the receiver needs to
 signal a retry after verification.
