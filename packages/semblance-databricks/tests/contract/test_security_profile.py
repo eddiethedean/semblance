@@ -55,6 +55,11 @@ def test_workspace_pat_and_acl_update_change_visible_jobs() -> None:
         missing = client.get(job, params={"job_id": "1001"})
         assert missing.status_code == 401
         assert missing.headers["www-authenticate"] == "Bearer"
+        invalid = client.get(
+            job, headers=_bearer("unknown-token"), params={"job_id": "1001"}
+        )
+        assert invalid.status_code == 401
+        assert invalid.headers["www-authenticate"] == 'Bearer error="invalid_token"'
         denied = client.patch(acl, headers=_bearer("fixture-reader"), json=update)
         assert denied.status_code == 403
         assert denied.json()["error_code"] == "PERMISSION_DENIED"

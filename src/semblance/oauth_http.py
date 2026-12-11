@@ -1667,14 +1667,24 @@ def _add_identity_routes(
 
         async def userinfo(request: Request) -> JSONResponse:
             parts = request.headers.get("authorization", "").split()
-            if len(parts) == 2 and parts[0].lower() == "bearer":
-                access = engine.resolve_access_token(parts[1])
-                if (
-                    access is not None
-                    and access.user_authenticated
-                    and "openid" in access.scopes
-                ):
+            if not parts or parts[0].lower() != "bearer":
+                return JSONResponse(
+                    {},
+                    status_code=401,
+                    headers={**_NO_CACHE, "WWW-Authenticate": "Bearer"},
+                )
+            access = engine.resolve_access_token(parts[1]) if len(parts) == 2 else None
+            if access is not None and access.user_authenticated:
+                if "openid" in access.scopes:
                     return JSONResponse({"sub": access.subject}, headers=_NO_CACHE)
+                return JSONResponse(
+                    {"error": "insufficient_scope"},
+                    status_code=403,
+                    headers={
+                        **_NO_CACHE,
+                        "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="openid"',
+                    },
+                )
             return JSONResponse(
                 {"error": "invalid_token"},
                 status_code=401,

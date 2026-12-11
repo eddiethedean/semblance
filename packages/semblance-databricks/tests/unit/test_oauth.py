@@ -8,6 +8,13 @@ from fastapi.testclient import TestClient
 
 from semblance.oauth import DEVICE_GRANT
 from semblance.oauth_http import OAuthDeviceConfig, OAuthLoginConfig, OAuthTestUser
+from semblance.security import (
+    CredentialScheme,
+    FixtureCredential,
+    Principal,
+    SecurityPolicy,
+    SecurityProfile,
+)
 from semblance_databricks import (
     DatabricksMock,
     DatabricksMockConfig,
@@ -44,10 +51,12 @@ def _user_client(
     rotate: bool = False,
     absolute_ttl: int | None = None,
     client_secret: str | None = None,
+    security: SecurityProfile | None = None,
 ) -> TestClient:
     mock = DatabricksMock(
         DatabricksMockConfig(
-            auth="strict",
+            auth="strict" if security is None else "optional",
+            security=security,
             oauth_clients=(
                 OAuthClientCredentials(
                     "user-app",
@@ -516,6 +525,36 @@ def test_offline_only_access_token_cannot_call_workspace_apis() -> None:
     assert body["scope"] == "offline_access"
     assert response.status_code == 401
     assert response.json()["error_code"] == "UNAUTHENTICATED"
+
+
+def test_workspace_security_profile_distinguishes_missing_native_scope() -> None:
+    profile = SecurityProfile(
+        principals={"user-app": Principal("user-app", kind="service")},
+        schemes={
+            "workspace": CredentialScheme("oauth"),
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Fixture-Key",
+                credentials=(FixtureCredential("fallback", "user-app", "fixture-key"),),
+            ),
+        },
+        default=SecurityPolicy(requirements=(("workspace",), ("key",))),
+    )
+    with _user_client(security=profile) as client:
+        body = _issue_user_token(client, "offline_access")
+        headers = {"Authorization": f"Bearer {body['access_token']}"}
+
+        response = client.get(_CLUSTERS_PATH, headers=headers)
+        assert response.status_code == 403
+        assert response.json()["error_code"] == "PERMISSION_DENIED"
+        assert (
+            response.headers["www-authenticate"] == 'Bearer error="insufficient_scope"'
+        )
+
+        fallback = client.get(
+            _CLUSTERS_PATH, headers={**headers, "X-Fixture-Key": "fixture-key"}
+        )
+        assert fallback.status_code == 200
 
 
 def test_nonrotating_refresh_keeps_its_original_expiry(
