@@ -7,7 +7,15 @@ import math
 import posixpath
 import re
 import secrets
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -35,6 +43,7 @@ __all__ = [
     "SigV4",
     "WebhookDelivery",
     "WebhookQueue",
+    "WebhookReceipt",
     "WebhookSignatures",
 ]
 
@@ -116,24 +125,60 @@ class SigningProof:
     timestamp: float | None = None
 
 
+@dataclass
+class WebhookReceipt:
+    """A verified delivery held while the receiver handles it."""
+
+    proof: SigningProof
+    _retry_allowed: bool = field(default=False, init=False, repr=False)
+
+    def allow_retry(self) -> None:
+        """Allow a retry on normal exit after a failure safe to repeat."""
+        self._retry_allowed = True
+
+
+@dataclass(frozen=True)
+class _ReplayEntry:
+    key: bytes
+    expires_at: float
+    pending: bool
+
+
 class _ReplayCache:
     def __init__(self, capacity: int) -> None:
         if type(capacity) is not int or capacity <= 0:
             raise ValueError("Replay capacity must be positive")
         self.capacity = capacity
-        self._seen: dict[bytes, float] = {}
+        self._seen: dict[bytes, _ReplayEntry] = {}
         self._lock = Lock()
 
-    def remember(self, value: bytes, now: float, expires_at: float) -> None:
+    def remember(
+        self, value: bytes, now: float, expires_at: float, *, pending: bool = False
+    ) -> _ReplayEntry:
         with self._lock:
             self._seen = {
-                key: expiry for key, expiry in self._seen.items() if expiry > now
+                key: entry
+                for key, entry in self._seen.items()
+                if entry.pending or entry.expires_at > now
             }
             if value in self._seen:
                 raise ControlDenied(409, "duplicate_signature")
             if len(self._seen) >= self.capacity:
                 raise ControlDenied(429, "signature_replay_capacity")
-            self._seen[value] = expires_at
+            entry = _ReplayEntry(value, expires_at, pending)
+            self._seen[value] = entry
+            return entry
+
+    def finish(self, entry: _ReplayEntry, *, retry: bool, expires_at: float) -> None:
+        with self._lock:
+            if self._seen.get(entry.key) is not entry:
+                return
+            if retry:
+                del self._seen[entry.key]
+            else:
+                self._seen[entry.key] = _ReplayEntry(
+                    entry.key, max(entry.expires_at, expires_at), False
+                )
 
     def reset(self) -> None:
         with self._lock:
@@ -264,6 +309,29 @@ class WebhookSignatures:
 
     def verify(self, body: bytes, headers: Mapping[str, str]) -> SigningProof:
         """Verify raw bytes before decoding, with optional duplicate detection."""
+        proof, _ = self._verify(body, headers, pending=False)
+        return proof
+
+    @contextmanager
+    def delivery(
+        self, body: bytes, headers: Mapping[str, str]
+    ) -> Iterator[WebhookReceipt]:
+        """Hold a verified delivery while the receiver handles it."""
+        proof, entry = self._verify(body, headers, pending=True)
+        receipt = WebhookReceipt(proof)
+        retry = False
+        try:
+            yield receipt
+            retry = receipt._retry_allowed
+        finally:
+            if self._replays is not None and entry is not None:
+                self._replays.finish(
+                    entry, retry=retry, expires_at=self.clock() + self.tolerance
+                )
+
+    def _verify(
+        self, body: bytes, headers: Mapping[str, str], *, pending: bool
+    ) -> tuple[SigningProof, _ReplayEntry | None]:
         _bounded(body, self.max_body_bytes)
         signature = _single(headers, self.signature_header)
         if signature is None:
@@ -319,14 +387,17 @@ class WebhookSignatures:
                 continue
             expected = digest(key.secret, signed, "sha256").hex()
             if any(compare_digest(expected, value) for value in values):
+                reservation = None
                 if self._replays is not None:
                     # GitHub's delivery ID is not covered by its signature.
                     replay_key = sha256(
                         body if delivery_id is None else delivery_id.encode("ascii")
                     ).digest()
                     replay_until = max(now, timestamp or now) + self.tolerance
-                    self._replays.remember(replay_key, now, replay_until)
-                return SigningProof(key.key_id, timestamp)
+                    reservation = self._replays.remember(
+                        replay_key, now, replay_until, pending=pending
+                    )
+                return SigningProof(key.key_id, timestamp), reservation
         raise _invalid_signature()
 
     @staticmethod
@@ -336,6 +407,17 @@ class WebhookSignatures:
         return f"{timestamp}.{key_id}.{delivery_id}.".encode("ascii") + body
 
     async def verify_request(self, request: Request) -> SigningProof:
+        body, headers = await self._request_input(request)
+        return self.verify(body, headers)
+
+    @asynccontextmanager
+    async def delivery_request(self, request: Request) -> AsyncIterator[WebhookReceipt]:
+        """Hold a verified request, keeping its bounded raw body available."""
+        body, headers = await self._request_input(request)
+        with self.delivery(body, headers) as receipt:
+            yield receipt
+
+    async def _request_input(self, request: Request) -> tuple[bytes, dict[str, str]]:
         names = (self.signature_header, "x-semblance-delivery")
         headers: dict[str, str] = {}
         for name in names:
@@ -344,7 +426,7 @@ class WebhookSignatures:
                 raise ControlDenied(401, "ambiguous_signature_header")
             if values:
                 headers[name] = values[0]
-        return self.verify(await _request_bytes(request, self.max_body_bytes), headers)
+        return await _request_bytes(request, self.max_body_bytes), headers
 
     def credential(self, principals: Mapping[str, str]) -> _Verifier:
         return _credential(self, principals)

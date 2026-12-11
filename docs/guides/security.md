@@ -317,3 +317,25 @@ extras alongside either adapter to use these simulator profiles. Use
 cases, and `SigV4` for the HMAC-based AWS request profile. Signing profiles use
 local `SignatureKeys` and expose a credential verifier for the shared policy.
 These simulator controls can protect vendor routes through an opt-in profile.
+
+### Acknowledge webhook delivery outcomes
+
+Use `with signatures.delivery(body, headers) as receipt` or
+`async with signatures.delivery_request(request) as receipt` in the receiver.
+With replay rejection enabled, the verifier holds the delivery until the
+receiver exits the context, including while a slow handler is running.
+Concurrent attempts for that delivery receive HTTP 409.
+
+Call `receipt.allow_retry()` after a transient failure that is safe to repeat,
+then exit the context normally and return a retryable status such as 503.
+A normal exit without an explicit retry, an exception, or cancellation retains
+duplicate rejection for at least the configured tolerance after exit.
+The plain `verify` and `verify_request` methods record the delivery at
+verification time. Use one of the receipt methods when the receiver needs to
+signal a retry after verification.
+
+The queue keeps a delivery's ID and exact body when it retries. The verifier
+matches the authenticated delivery ID for generic HMAC fixtures and the body
+for GitHub and Stripe fixtures. Signed timestamps are still checked on every
+Stripe and generic HMAC attempt. A receipt only affects the delivery admitted
+by its own verifier instance.

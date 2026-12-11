@@ -3,9 +3,12 @@
 import asyncio
 
 import pytest
+from fastapi import FastAPI, Request, Response
+from fastapi.testclient import TestClient
 
 from semblance.security_controls import ControlDenied
 from semblance.security_signing import (
+    DeliveryAttempt,
     HTTPMessageSignatures,
     SignatureKeys,
     SigningKey,
@@ -72,6 +75,92 @@ def test_webhook_queue_orders_attempts_and_resigns_retries() -> None:
     assert third.id == "late"
     assert observed[0][1] != observed[1][1]
     assert queue.history == (first, second, third)
+
+
+@pytest.mark.parametrize("profile", ["stripe", "github", "hmac"])
+def test_verified_webhook_retries_after_receiver_acknowledges_failure(profile) -> None:
+    now = 1_800_000_000.0
+    start = now
+    keys = SignatureKeys((SigningKey("fixture", b"local-fixture-key"),))
+    sender = WebhookSignatures(keys, profile=profile, clock=lambda: now)
+    receiver = WebhookSignatures(keys, profile=profile, clock=lambda: now)
+    queue = WebhookQueue(sender, "fixture", retry_delays=(1,), clock=lambda: now)
+    body = b'{"event":"fixture"}'
+    delivery_id = queue.schedule(body, delivery_id="fixture-event")
+    handled: list[int] = []
+    app = FastAPI()
+
+    @app.post("/receive")
+    async def receive(request: Request) -> Response:
+        try:
+            async with receiver.delivery_request(request) as receipt:
+                assert receipt.proof.key_id == "fixture"
+                assert await request.body() == body
+                status = 200 if handled else 503
+                handled.append(status)
+                if status == 503:
+                    receipt.allow_retry()
+                return Response(status_code=status)
+        except ControlDenied as exc:
+            return Response(status_code=exc.status)
+
+    with TestClient(app) as client:
+
+        def send(delivery: WebhookDelivery, headers) -> int:
+            assert (delivery.id, delivery.body) == (delivery_id, body)
+            return client.post(
+                "/receive", content=delivery.body, headers=headers
+            ).status_code
+
+        first = asyncio.run(queue.deliver_next(send))
+        assert first == DeliveryAttempt(delivery_id, 1, start, 503, start + 1)
+        assert asyncio.run(queue.deliver_next(send)) is None
+        now += 1
+        second = asyncio.run(queue.deliver_next(send))
+        assert second == DeliveryAttempt(delivery_id, 2, now, 200, None)
+        assert asyncio.run(queue.deliver_next(send)) is None
+
+        duplicate = sender.headers(body, "fixture", delivery_id=delivery_id)
+        assert (
+            client.post("/receive", content=body, headers=duplicate).status_code == 409
+        )
+        assert handled == [503, 200]
+        assert queue.history == (first, second)
+
+
+def test_delivery_holds_duplicate_reservation_until_handler_exits() -> None:
+    now = 1_800_000_000.0
+    keys = SignatureKeys((SigningKey("fixture", b"local-fixture-key"),))
+    signatures = WebhookSignatures(keys, tolerance=10, clock=lambda: now)
+    body = b"fixture event"
+    headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+    with signatures.delivery(body, headers) as receipt:
+        receipt.allow_retry()
+        now += 11
+        headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+        with pytest.raises(ControlDenied, match="duplicate_signature"):
+            with signatures.delivery(body, headers):
+                pytest.fail("A concurrent delivery reached its handler")
+
+    assert signatures.verify(body, headers).key_id == "fixture"
+
+
+def test_webhook_exception_retains_duplicate_protection() -> None:
+    now = 1_800_000_000.0
+    keys = SignatureKeys((SigningKey("fixture", b"local-fixture-key"),))
+    signatures = WebhookSignatures(keys, tolerance=10, clock=lambda: now)
+    body = b"fixture event"
+    headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+
+    with pytest.raises(RuntimeError, match="unknown handler outcome"):
+        with signatures.delivery(body, headers) as receipt:
+            receipt.allow_retry()
+            now += 11
+            raise RuntimeError("unknown handler outcome")
+
+    headers = signatures.headers(body, "fixture", delivery_id="fixture-event")
+    with pytest.raises(ControlDenied, match="duplicate_signature"):
+        signatures.verify(body, headers)
 
 
 def test_http_message_signatures_verify_payload_target_and_time() -> None:
