@@ -118,6 +118,24 @@ def test_reset_job_rejects_non_object_settings(
     assert mock.state.revision == original_revision
 
 
+@pytest.mark.parametrize("version", ["2.1", "2.2"])
+def test_reset_job_requires_settings(
+    client: TestClient, mock: DatabricksMock, version: str
+) -> None:
+    get_url = f"/api/{version}/jobs/get?job_id=1002"
+    original = client.get(get_url)
+    assert original.status_code == 200
+    assert original.json()["settings"]
+    original_revision = mock.state.revision
+
+    response = client.post(f"/api/{version}/jobs/reset", json={"job_id": 1002})
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert client.get(get_url).json() == original.json()
+    assert mock.state.revision == original_revision
+
+
 def test_reset_job_prefers_explicit_empty_new_settings(client: TestClient) -> None:
     response = client.post(
         "/api/2.2/jobs/reset",
