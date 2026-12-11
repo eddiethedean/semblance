@@ -783,6 +783,7 @@ class SemblanceAPI:
             or (
                 get_origin(output_type) is list
                 and len(get_args(output_type)) == 1
+                and isinstance(get_args(output_type)[0], type)
                 and model_type(get_args(output_type)[0]) is get_args(output_type)[0]
             )
         ):
