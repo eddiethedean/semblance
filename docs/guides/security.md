@@ -85,6 +85,19 @@ the other operation grants but lacks the required scopes receives HTTP 403 with
 use a plain HTTP 403. Other configured challenges, such as Basic, can appear
 alongside Bearer on HTTP 401. [OAuth bearer token errors](https://www.rfc-editor.org/rfc/rfc6750.html#section-3.1)
 
+Core application routes and profiled Foundry and Databricks resource routes use
+the same header grammar for built-in Basic and Bearer credentials. Scheme names
+are case-insensitive. The credential follows one or more ASCII spaces and uses
+the HTTP `token68` syntax. Spaces and tabs are allowed around the field value.
+Protected routes reject repeated `Authorization` fields.
+[HTTP authentication syntax](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.4)
+
+The adapters' legacy auth modes use this Bearer grammar with their
+provider-specific error bodies.
+Strict mode requires a recognized Bearer token. Optional mode allows a missing
+header, an empty field, or a well-formed Bearer value. A field containing only
+spaces and tabs counts as empty. Disabled mode skips credential checks.
+
 When an authentication alternative accepts the bearer token but still requires
 another credential, the HTTP 401 challenge omits `invalid_token`. Databricks
 security profiles return `insufficient_scope` when an otherwise eligible

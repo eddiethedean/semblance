@@ -27,6 +27,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
+from semblance.authorization import authorization_credential
 from semblance.oauth import (
     DEVICE_GRANT,
     AuthorizationRequest,
@@ -1666,14 +1667,19 @@ def _add_identity_routes(
             return JSONResponse(oidc.jwks(), headers=_NO_CACHE)
 
         async def userinfo(request: Request) -> JSONResponse:
-            parts = request.headers.get("authorization", "").split()
-            if not parts or parts[0].lower() != "bearer":
+            values = request.headers.getlist("authorization")
+            token = (
+                authorization_credential(values[0], "bearer")
+                if len(values) == 1
+                else None
+            )
+            if token is None:
                 return JSONResponse(
                     {},
                     status_code=401,
                     headers={**_NO_CACHE, "WWW-Authenticate": "Bearer"},
                 )
-            access = engine.resolve_access_token(parts[1]) if len(parts) == 2 else None
+            access = engine.resolve_access_token(token) if token else None
             if access is not None and access.user_authenticated:
                 if "openid" in access.scopes:
                     return JSONResponse({"sub": access.subject}, headers=_NO_CACHE)

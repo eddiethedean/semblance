@@ -19,6 +19,7 @@ from typing import Any, Literal, NoReturn
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ValidationError
 
+from semblance.authorization import authorization_credential
 from semblance.oauth import OAuthEngine
 from semblance.security_controls import ControlDenied, Controls, ControlsRuntime
 
@@ -449,9 +450,9 @@ def _wire_credentials(request: Request, scheme: CredentialScheme) -> list[str]:
         expected = "basic" if scheme.kind == "basic" else "bearer"
         credentials = []
         for header in values:
-            parts = header.strip().split(maxsplit=1)
-            if parts and parts[0].casefold() == expected:
-                credentials.append(parts[1] if len(parts) == 2 else "")
+            credential = authorization_credential(header, expected)
+            if credential is not None:
+                credentials.append(credential)
         return credentials
     return values
 

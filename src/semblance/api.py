@@ -26,6 +26,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ValidationError
 from starlette.routing import compile_path
 
+from semblance.authorization import read_bearer_token
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
 from semblance.factory import (
@@ -976,14 +977,15 @@ class SemblanceAPI:
         oauth = spec.oauth
         if allowed is None and oauth is None:
             return
-        header = request.headers.get("Authorization", "")
         challenge = {"WWW-Authenticate": "Bearer"} if oauth is not None else None
-        parts = header.split(None, 1)
-        if len(parts) != 2 or parts[0].lower() != "bearer":
+        try:
+            presented = read_bearer_token(request.headers.getlist("authorization"))
+        except ValueError:
+            presented = None
+        if presented is None:
             raise HTTPException(
                 status_code=401, detail="Unauthorized", headers=challenge
             )
-        presented = parts[1]
         matched = False
         for token in allowed or ():
             if len(presented) != len(token):

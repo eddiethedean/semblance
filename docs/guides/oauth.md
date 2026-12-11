@@ -79,7 +79,8 @@ access-token lifetime. Device ID tokens omit the `nonce` claim. Verify the token
 with the issuing provider and the requesting client ID. Device exchanges
 without `openid` and OAuth-only issuers omit the ID token.
 
-UserInfo requires a user access token with `openid`. A valid user access token
+UserInfo uses the [shared Bearer header grammar](security.md#protect-a-route)
+and requires a user access token with `openid`. A valid user access token
 without that scope gets HTTP 403 `insufficient_scope` with `scope="openid"` in
 the Bearer challenge. Service tokens and expired or unrecognized tokens get
 HTTP 401 `invalid_token`. Requests without a bearer credential get HTTP 401 with
