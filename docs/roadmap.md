@@ -6,17 +6,19 @@
 **Status:** Planned.
 
 - Let `SemblanceAPI` infer request and response models from a typed function
-  signature. Support typed paths, scalar query fields and defaults, routes
-  without request fields, and native request aliases and constraints.
-- Resolve ordinary FastAPI `Depends()` on generated routes, including
-  annotated parameters, parameter defaults, and decorator guards.
-- Support `response_model=` and `status_code=` alongside return annotations
-  and the existing `input=` and `output=` options.
-- Declare OAuth protection and 0.12 operation policies with FastAPI's
-  `Annotated`, `Depends`, and `Security`. Reuse those dependencies on native
-  FastAPI routes and share the same policy enforcement and OpenAPI contract.
-- Keep existing decorator and profile configuration available for routes and
-  app-wide controls.
+  signature. Support typed paths, scalar and grouped query fields, embedded
+  JSON, native aliases and constraints, and routes without request fields.
+- Use return annotations for generated responses and `response_model=` for
+  an explicit override. Support custom success statuses and declare new empty
+  responses with `status_code=204` and `-> None`.
+- Reuse FastAPI guards with decorator dependencies. Support annotated and
+  default-value parameter dependencies, plus test overrides on the app that
+  serves the route.
+- Declare scoped OAuth guards from the configured token router. Select 0.12
+  policies by their `METHOD /path-template` keys. Reuse those dependencies on
+  native FastAPI routes with the resource and response projection hooks.
+- Keep `input=`, `output=`, and existing profile configuration available for
+  routes and app-wide controls.
 
 See the [route signature plan](route_signature_plan.md) for inference rules,
 compatibility cases, and release checks.
