@@ -83,6 +83,9 @@ nav:
   - Reference:
     - Core Python API: api/index.md
     - Adapter Python API: api/adapters.md
+    - OAuth and security API: api/security.md
+    - Foundry fixture schema: api/foundry-fixtures.md
+    - Databricks fixture schema: api/databricks-fixtures.md
     - CLI and configuration: guides/cli.md
   - Project:
     - Supported versions: support.md
@@ -127,4 +130,21 @@ hooks:
 
 plugins:
   - include-markdown
+  - mkdocstrings:
+      handlers:
+        python:
+          paths:
+            - src
+            - packages/semblance-foundry/src
+            - packages/semblance-databricks/src
+          options:
+            allow_inspection: false
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: false
+            show_signature_annotations: true
+            separate_signature: true
+            merge_init_into_class: true
+            docstring_style: auto
+            heading_level: 3
   - search

@@ -159,3 +159,65 @@ Response sampling requires the optional test client. Missing dependencies
 can raise an import-time `RuntimeError` when loading that client. See
 [CLI export](../guides/cli.md#export-openapi) for installation and sampling
 limitations.
+
+## Python signatures
+
+These signatures and defaults come from the Python source. The examples in
+[Getting started](../guides/getting-started.md), [Testing](../guides/testing.md),
+and the [example catalog](../examples/README.md) show the APIs in use. See
+[OAuth and security](security.md) for the two security configuration types
+exported from `semblance`.
+
+::: semblance.api.SemblanceAPI
+
+::: semblance.api.EndpointSpec
+
+::: semblance.config.SemblanceConfig
+
+::: semblance.config.load_config
+
+::: semblance.links.FromInput
+
+::: semblance.links.DateRangeFrom
+
+::: semblance.links.WhenInput
+
+::: semblance.links.ComputedFrom
+
+::: semblance.links.FromHeader
+
+::: semblance.links.FromCookie
+
+::: semblance.links.FromJsonFixture
+
+::: semblance.links.FromNestedFixture
+
+::: semblance.pagination.PageParams
+
+::: semblance.pagination.PaginatedResponse
+
+::: semblance.pagination.PageTable
+
+::: semblance.pagination.PageSlice
+
+::: semblance.errors.ErrorCase
+
+::: semblance.errors.ScenarioStep
+
+::: semblance.plugins.LinkProtocol
+
+::: semblance.plugins.register_link
+
+::: semblance.plugins.get_registered_links
+
+::: semblance.plugins.is_registered
+
+::: semblance.testing.test_client
+
+::: semblance.property_testing.strategy_for_input_model
+
+::: semblance.property_testing.test_endpoint
+
+::: semblance.export.export_openapi
+
+::: semblance.export.export_fixtures

@@ -82,9 +82,18 @@ satisfy the declared response model. If a constraint such as a minimum item
 count makes that impossible, the simulator returns HTTP 500. Use `PageTable`
 to test navigation through declared pages under a row visibility policy.
 
+Save this cursor example as `pages.py`:
+
 ```python
-from semblance import PageSlice, PageTable
 from pydantic import BaseModel
+from semblance import PageSlice, PageTable, SemblanceAPI
+
+
+class User(BaseModel):
+    name: str
+
+
+api = SemblanceAPI()
 
 class TokenQuery(BaseModel):
     page_token: str | None = None
@@ -102,7 +111,7 @@ def users():
     pass
 ```
 
-Request the declared pages in order. The first returns
+Start the app with `semblance run pages:api --port 8000` and request the declared pages in order. The first returns
 `{"items":[{"name":"a"}],"next_page_token":"p2"}`. Follow up with
 `GET /users?page_token=p2`. It returns
 `{"items":[{"name":"b"}],"next_page_token":null}`, which tells the client to stop.

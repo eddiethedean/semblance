@@ -88,6 +88,14 @@ first tests in `docs/guides/testing.md`. Run
 test dependencies installed. The script copies the rendered blocks into a
 temporary consumer folder and runs validation, export, and pytest there.
 
+The docs CI job also runs `python scripts/check_docs_walkthroughs.py site`
+against installed packages. Install the `[test,sdk]` extras for both adapters,
+plus Hypothesis and `capper[pydantic]`, to run it locally. It exercises the
+rendered examples and checks the fixture field names and defaults against the
+Pydantic models. When modifying a fixture model, update the corresponding
+field table in `docs/api/`. Update reference directives when adding a public
+export so the strict build can resolve it and the CI check can find it.
+
 Edit each adapter's `compatibility.yaml` together with its contract tests
 when behavior or fidelity changes. MkDocs builds the public coverage tables
 from those manifests. Keep user-facing details in the guides and record

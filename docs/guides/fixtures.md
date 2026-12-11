@@ -40,7 +40,7 @@ semblance-foundry serve --fixture foundry.yaml
 Request `GET http://127.0.0.1:8765/api/v2/ontologies/acme/objects/Employee`.
 Expect 200 and one object with `employeeId` of `"1"` and `name` of
 `"Ada Lovelace"`. Removing `primaryKey` makes validation fail.
-[Foundry fixture models](https://github.com/eddiethedean/semblance/blob/main/packages/semblance-foundry/src/semblance_foundry/fixtures/loaders.py)
+[Foundry fixture schema field by field](../api/foundry-fixtures.md)
 
 ## Databricks workspace fixture
 
@@ -69,7 +69,7 @@ semblance-databricks serve --fixture databricks.yaml
 Request `GET http://127.0.0.1:8766/api/2.1/clusters/list`. Expect 200 and
 a `clusters` array containing `cluster_id: cluster-1`. Removing the
 cluster's `cluster_name` makes validation fail.
-[Databricks fixture models](https://github.com/eddiethedean/semblance/blob/main/packages/semblance-databricks/src/semblance_databricks/fixtures/loaders.py)
+[Databricks fixture schema field by field](../api/databricks-fixtures.md)
 
 ## Core JSON fixture links
 
