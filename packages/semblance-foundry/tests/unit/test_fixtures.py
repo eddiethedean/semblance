@@ -1,7 +1,10 @@
+import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from semblance_foundry import FoundryMock
 from semblance_foundry.fixtures.loaders import (
     apply_fixture,
     load_fixture_file,
@@ -39,14 +42,97 @@ ontologies:
         apply_fixture(doc, state)
 
 
+@pytest.mark.parametrize(
+    "invalid_object", [{}, {"employeeId": None}, {"employeeId": ""}]
+)
+def test_add_objects_rejects_invalid_primary_keys_atomically(
+    invalid_object: dict[str, str | None],
+) -> None:
+    foundry = FoundryMock().load_bundled_fixture()
+    state = foundry.state
+    previous_objects = state.objects.copy()
+    previous_revision = state.revision
+
+    with pytest.raises(ValueError, match="Object missing primary key 'employeeId'"):
+        foundry.ontologies.add_objects(
+            "acme", "Employee", [{"employeeId": "new"}, invalid_object]
+        )
+
+    assert state.objects == previous_objects
+    assert state.revision == previous_revision
+
+
+@pytest.mark.parametrize("load_from_fixture", [False, True])
+def test_object_keys_preserve_zero_and_literal_none(
+    tmp_path: Path, load_from_fixture: bool
+) -> None:
+    objects: list[dict[str, int | str | None]] = [
+        {"employeeId": 0},
+        {"employeeId": "None"},
+    ]
+    foundry = FoundryMock()
+    if load_from_fixture:
+        foundry.load_fixture(_write_employee_fixture(tmp_path, objects))
+    else:
+        foundry.load_bundled_fixture()
+        foundry.ontologies.add_objects("acme", "Employee", objects)
+
+    client = TestClient(foundry.as_fastapi())
+    for key in (0, "None"):
+        response = client.get(f"/api/v2/ontologies/acme/objects/Employee/{key}")
+        assert response.status_code == 200
+        assert response.json()["__primaryKey"] == str(key)
+        assert response.json()["employeeId"] == key
+
+
+def _write_employee_fixture(
+    directory: Path, objects: list[dict[str, int | str | None]]
+) -> Path:
+    path = directory / "employees.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "ontologies": [
+                    {
+                        "apiName": "acme",
+                        "objectTypes": [
+                            {
+                                "apiName": "Employee",
+                                "primaryKey": "employeeId",
+                                "objects": objects,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    "invalid_object", [{}, {"employeeId": None}, {"employeeId": ""}]
+)
+def test_load_fixture_rejects_invalid_primary_key(
+    tmp_path: Path, invalid_object: dict[str, int | str | None]
+) -> None:
+    foundry = FoundryMock().load_bundled_fixture()
+    previous_state = foundry.state
+
+    with pytest.raises(ValueError, match="Object missing primary key 'employeeId'"):
+        foundry.load_fixture(_write_employee_fixture(tmp_path, [invalid_object]))
+
+    assert foundry.state is previous_state
+
+
 def test_rejects_wrong_version() -> None:
     with pytest.raises(Exception):
         parse_fixture({"version": 2, "ontologies": []})
 
 
 def test_load_bundled_fixture() -> None:
-    from semblance_foundry import FoundryMock
-
     foundry = FoundryMock()
     foundry.load_bundled_fixture()
     assert "acme" in foundry.state.ontologies
@@ -57,8 +143,6 @@ def test_load_bundled_fixture() -> None:
 def test_failed_reload_preserves_state_callbacks_and_mutation_facade(
     tmp_path: Path,
 ) -> None:
-    from semblance_foundry import FoundryMock
-
     foundry = FoundryMock().load_bundled_fixture()
 
     def callback(*_: object) -> dict[str, int]:
@@ -112,10 +196,6 @@ ontologies:
 
 
 def test_successful_reload_keeps_retained_mutation_facade_live() -> None:
-    from fastapi.testclient import TestClient
-
-    from semblance_foundry import FoundryMock
-
     foundry = FoundryMock().load_bundled_fixture()
     mutations = foundry.ontologies
     client = TestClient(foundry.as_fastapi())
