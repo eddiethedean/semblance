@@ -64,6 +64,7 @@ def test_search_and_rejects_nested_non_filter_clauses(client: TestClient) -> Non
         {},
         {"type": "or", "value": []},
         {"type": "and", "value": ""},
+        {"type": "and", "value": [], "items": ["not a clause"]},
         {"type": "eq", "field": "officeId"},
         {"type": "eq", "value": "hq"},
     ],
@@ -99,14 +100,16 @@ def test_search_validates_filters_on_an_empty_collection(
     assert r.json()["errorName"] == "InvalidQuery"
 
 
-def test_search_accepts_nested_and_with_items_alias_and_empty_list(
-    client: TestClient,
+@pytest.mark.parametrize("primary_clause", [{}, {"value": []}])
+def test_search_accepts_nested_and_with_items_fallback(
+    client: TestClient, primary_clause: dict[str, object]
 ) -> None:
     r = client.post(
         "/api/v2/ontologies/acme/objects/Employee/search",
         json={
             "where": {
                 "type": "and",
+                **primary_clause,
                 "items": [
                     {"type": "and", "value": []},
                     {

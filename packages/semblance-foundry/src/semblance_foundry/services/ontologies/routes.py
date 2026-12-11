@@ -312,6 +312,8 @@ def _where_conditions(where: dict[str, Any]) -> Iterator[tuple[str, Any]]:
     if typ != "and":
         raise _invalid_query("only eq and and are supported", type=typ)
     clauses = where.get("value", where.get("items"))
+    if isinstance(clauses, list) and not clauses:
+        clauses = where.get("items", clauses)
     if not isinstance(clauses, list):
         raise _invalid_query("and.value must be a list")
     for clause in clauses:
