@@ -166,6 +166,30 @@ settings explicitly set `run_as`, the replacement must carry the same value.
 Changing or clearing it requires `CAN_MANAGE`, `IS_OWNER`, or workspace admin
 access. [Databricks job ACLs](https://docs.databricks.com/aws/en/security/auth/access-control/#job-acls)
 
+### Permissions PATCH
+
+For cluster, job, and SQL warehouse fixtures, send an `access_control_list`
+with one entry per principal. Each entry names a `user_name`, `group_name`, or
+`service_principal_name` and a single direct `permission_level`. The fixture
+also accepts `all_permissions` containing one direct grant. PATCH replaces the
+named principal's direct grant and retains its inherited grants from
+`all_permissions` entries marked `inherited: true`. Omitted principals keep
+their grants. GET returns the updated grants in `all_permissions`.
+
+Each resource type accepts the levels modeled by its workspace ACL. A job
+accepts `CAN_EDIT` when its folder fixture and preview setting enable it.
+Duplicate principals, malformed entries, and invalid levels return HTTP 400.
+
+With workspace ACL enforcement enabled, only a workspace admin can change
+job ownership. An ownership change must leave exactly one direct `IS_OWNER`
+grant. To transfer ownership, include the previous owner's replacement
+permission and the new owner's `IS_OWNER` grant in the same PATCH. Existing
+fixtures without an explicit owner still accept ordinary permission updates.
+
+Authorization and validation finish before the ACL or state revision changes.
+An empty update or a repeated update with the same grants leaves the revision
+intact. [Databricks permissions PATCH](https://docs.databricks.com/api/access-management/v1/update-object-permissions)
+
 ## Workspace REST API coverage
 
 Phases A–D from the [Databricks package plan](../semblance_databricks_plan.md): cluster/job/run reads, writes and virtual-clock lifecycle, warehouses, secrets **metadata only**, DBFS stubs, libraries/events, permissions, SQL statement chunks (no Spark).
