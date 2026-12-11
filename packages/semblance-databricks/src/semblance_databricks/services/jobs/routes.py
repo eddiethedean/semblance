@@ -171,7 +171,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
             },
             fields=tuple(body),
         )
-        settings_raw = body.get("new_settings") or body.get("settings") or {}
+        settings_raw = body.get("new_settings", body.get("settings"))
         if not isinstance(settings_raw, dict):
             raise DatabricksError(
                 400, "INVALID_PARAMETER_VALUE", "settings must be an object"
