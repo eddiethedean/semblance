@@ -144,6 +144,17 @@ for routes that already use explicit models.
   Bind the validated path ID to that field and check that it matches the
   requested ID under the store's lookup rule before mutating state. GET
   and DELETE use the same field and collection key for that item path.
+- A new stateful collection POST uses the same identity field as its item
+  routes. Once all routes have been declared, use their parsed collection
+  paths to associate an item route such as `/orders/{order_id:int}` with
+  `POST /orders`. Require `order_id` on the persisted model. `as_fastapi()`
+  and `semblance validate` report conflicting item ID names or a missing
+  field on the POST model, identifying the affected routes. A collection
+  without item routes can still store collection-only records. Before
+  committing an item-backed record, check that its generated ID matches the
+  lookup value produced by the registered item GET's path binding, when an
+  item GET exists. With an ID field exposed in the POST response, a client
+  can use that ID to retrieve the record through the item route.
 - Successful stateful deletion by ID uses `204` with an empty body in HTTP
   and OpenAPI. Reject a body-bearing response declaration for new stateful
   deletion routes, subject to the legacy `output=` rule below.
@@ -171,7 +182,7 @@ PATCH declarations that specify both `input=` and `output=` and omit
 `status_code=`. In particular, a legacy stateful POST with `output=list[Model]`
 still generates a list without saving its items. Reject lists and pagination
 envelopes on stateful writes using signature inference, `response_model=`, or
-`status_code=`. Those writes also follow the item identity rules above.
+`status_code=`. Those writes also follow the stateful identity rules above.
 
 Keep accepting an existing stateful DELETE by ID that passes `input=Model`
 and `output=Model` without a status override. The output model has no role
@@ -489,14 +500,17 @@ if runtime.controls is not None:
 
 Supply request samples with `semblance export fixtures --requests FILE` or
 pass the same mapping to `export_fixtures(app, output_path, requests=...)`.
-Each key is a `METHOD /path-template` pair. Use path template names in `path`,
-wire parameter names in `query`, and HTTP header names and string values in
-`headers`. The complete wire payload goes in `json`, including any envelope
-declared with `Body(embed=True)`. Header names are case-insensitive.
+Each key combines the uppercase HTTP method and the path as it appears in
+OpenAPI. For a route declared as `/lookup/{id:int}`, use `GET /lookup/{id}`
+with an `id` value in `path`. Use wire parameter names in `query` and HTTP
+header names and string values in `headers`. The complete wire payload goes
+in `json`, including any envelope declared with `Body(embed=True)`. Header
+names are case-insensitive.
 
 Save this as `request-samples.json` for a `202` route with a positive
 `order_id`, a required `notify` query parameter, and an embedded `item` model.
-The second sample sends `X-Tenant` to the guarded sandbox route.
+The other samples send `X-Tenant` to the guarded sandbox route and supply
+`42` to the converter-backed lookup route.
 
 ```json
 {
@@ -507,6 +521,9 @@ The second sample sends `X-Tenant` to the guarded sandbox route.
   },
   "GET /sandbox/status": {
     "headers": {"X-Tenant": "sandbox"}
+  },
+  "GET /lookup/{id}": {
+    "path": {"id": 42}
   }
 }
 ```
@@ -549,7 +566,8 @@ calls retain their current request construction and status checks.
    `TypeError` that names the method, path, offending option, and how to fix it.
    Preserve the declared callable's type and name.
 2. **Register a generated FastAPI handler.** Pass the resolved signature and
-   decorator dependencies through FastAPI's route registration. Feed the
+   decorator dependencies through FastAPI's route registration. Validate
+   collection identities once the complete set of routes is available. Feed the
    validated request into the existing simulation and expose its path, query,
    and body sources to `semblance validate`, the pytest plugin, and fixture
    export. Drive runtime and OpenAPI status and response models from the same
@@ -582,6 +600,7 @@ calls retain their current request construction and status checks.
 | Stateful write persistence | Reject bodyless stateful writes. Reject new stateful POST, PUT, and PATCH declarations with list or pagination outputs. Follow successful single-record writes with GET requests and verify the created or changed record. Retest legacy explicit list POST and stateless list and bodyless writes. For a legacy stateful DELETE by ID with `output=Model`, verify removal, an empty `204` response, and a `204` entry in place of the legacy `200` schema. Check that a stateless DELETE with the same explicit models still returns a model-backed response. |
 | Stateful response failures | Configure a projection that requires a field absent from the generated record. Verify that a failed POST returns `500` and that a subsequent GET shows no new record. Trigger a projection failure for PUT and PATCH and read back the original record. On a successful projected write, verify that the response uses the chosen success status and that the full generated record, including its ID, is saved. |
 | Stateful item identity | Reject a new PUT or PATCH without an item ID and reject a model that only has `id` for `/orders/{order_id}`. With a Python field `order_id` serialized as `id`, PUT and PATCH `/orders/42`. Follow each write with `GET /orders/42` and assert the updated record and wire ID `42`. Verify that a record whose validated identity differs from the path leaves stored state untouched. |
+| Collection POST identity | Declare `POST /orders` before `GET /orders/{order_id:int}`. POST a record with `order_id` serialized as `id`, then GET the item using the returned `id`. Verify that app construction and `semblance validate` report a POST model missing `order_id` or conflicting item ID names. Verify that a generated ID that fails item GET path validation leaves the collection untouched. |
 | General dependencies | Test both parameter forms and decorator guards, sync and async sub-dependencies, default caching and `use_cache=False`, test overrides, and dependency inputs in OpenAPI. Assert that guard rejection skips generation and state changes, and that the declaration's body is never called. |
 | Dependency body binding | Verify that a dependency can supply the sole body and that OpenAPI describes it. Reject a route body plus a nested dependency body and two distinct dependency bodies before registering either route. A shared body dependency referenced through two branches still yields one body parameter. |
 | Grouped query compatibility | On FastAPI 0.115.0 and the development CI version, send a request with grouped query fields and a query parameter consumed by a dependency. Verify both bindings and assert the generated OpenAPI parameter names, aliases, required flags, constraints, and defaults. Verify the registration error for the same combination with `extra="forbid"`. |
@@ -594,7 +613,7 @@ calls retain their current request construction and status checks.
 | Combined OpenAPI requirements | For a route that accepts either of two policy credentials and independently requires an API key guard, verify that each policy credential works with the key, that each alone is denied, and that the key alone is denied. Assert that OpenAPI has two alternatives and that each contains the guard's scheme and the corresponding policy scheme. Verify effective scopes, credential requirements, and projection metadata on the native app. |
 | Added operation scopes | For both a generated route and a native route, use a token that satisfies the base policy but lacks an added scope. Verify `403`, one operation denial audit event, no allow event, and no handler or protected work. Verify that a token with all effective scopes succeeds and that OpenAPI documents the combined requirement. Cover parameter and decorator declarations. |
 | Registration failures | Missing, unresolved, ambiguous, and unsupported declarations fail without a partial endpoint spec. Cover bare query-model annotations on GET, path aliases that differ from their template names, `response_model=None`, conflicting model options and field sources, mismatched statuses and bodies, mismatched operation keys, competing auth declarations, and scopes an accepted credential path cannot enforce. |
-| Fixture export | Run the documented CLI command with the sample JSON. Verify that `orders_order_id_items_POST.json` contains the successful `202` response and that the `X-Tenant` header produces `sandbox_status_GET.json`. Run the Python export with the same mapping. Check case-insensitive header names, fallback to documented request examples and defaults, and explicit sample precedence. Re-export into the same directory with a missing required input and with a sample that gets `403`. Verify in each case that the operation diagnostic appears, its previous fixture is removed, and other operations still export. Verify that a filename collision is detected before fixtures are modified. |
+| Fixture export | Run the documented CLI command with the sample JSON. Verify that `orders_order_id_items_POST.json` contains the successful `202` response and that the `X-Tenant` header produces `sandbox_status_GET.json`. Verify that the converter-backed lookup consumes the `GET /lookup/{id}` sample and writes `lookup_id_GET.json` with ID `42`. Run the Python export with the same mapping. Check case-insensitive header names, fallback to documented request examples and defaults, and explicit sample precedence. Re-export into the same directory with a missing required input and with a sample that gets `403`. Verify in each case that the operation diagnostic appears, its previous fixture is removed, and other operations still export. Verify that a filename collision is detected before fixtures are modified. |
 | Pytest workflow | Run pytest with the installed plugin, `@pytest.mark.semblance_property_tests`, the standard fixtures, and `test_endpoint(semblance_client, spec=spec)`. Exercise an inferred POST with a constrained path, an aliased required query parameter, and embedded JSON. Verify the serialized request, validate the declared `202` response, and check that the helper fails on `200` for the same route. Retest the existing model-based invocation. |
 | Tools and types | `get_spec()`, `semblance validate`, fixture export, and the pytest plugin use the same resolved HTTP inputs and response contract. Verify `as_fastapi()`, `mount_into()`, and a native `APIRouter` using the same dependency. Use installed-wheel type checks for reusable aliases, the decorated callable, and injected values. |
 | Documentation and packaging | Run the executable docs example, strict MkDocs build, Ruff, mypy, the core and adapter CI suites, and wheel/sdist validation. Record the additive syntax in the core changelog and publish the core release. |
