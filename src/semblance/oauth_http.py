@@ -1702,7 +1702,10 @@ def _add_identity_routes(
 
         router.add_api_route(jwks_path, jwks, methods=["GET"], name="oidc_jwks")
         router.add_api_route(
-            userinfo_path, userinfo, methods=["GET", "POST"], name="oidc_userinfo"
+            userinfo_path, userinfo, methods=["GET"], name="oidc_userinfo"
+        )
+        router.add_api_route(
+            userinfo_path, userinfo, methods=["POST"], name="oidc_userinfo_post"
         )
 
     if introspection_path is not None:

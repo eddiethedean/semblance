@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-11
+
 ### Added
 
 - Add opt-in API security profiles for fixture identities, operation and resource authorization, response projections, and audited security decisions.
@@ -299,7 +301,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation site (MkDocs)
 - Example galleries
 
-[Unreleased]: https://github.com/eddiethedean/semblance/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/eddiethedean/semblance/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/eddiethedean/semblance/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/eddiethedean/semblance/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/eddiethedean/semblance/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/eddiethedean/semblance/compare/v0.9.1...v0.9.2
