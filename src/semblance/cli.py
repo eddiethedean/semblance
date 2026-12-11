@@ -136,6 +136,8 @@ def cmd_export_openapi(args: argparse.Namespace) -> None:
 
 def cmd_export_fixtures(args: argparse.Namespace) -> None:
     """Export JSON fixtures per endpoint."""
+    import json
+
     from fastapi import FastAPI
 
     from semblance.export import export_fixtures
@@ -144,7 +146,14 @@ def cmd_export_fixtures(args: argparse.Namespace) -> None:
     if not isinstance(app, FastAPI):
         raise SystemExit("App must be a FastAPI instance")
     output_dir = Path(args.output or "fixtures")
-    export_fixtures(app, output_dir)
+    try:
+        request_file = getattr(args, "requests", None)
+        requests = json.loads(Path(request_file).read_text()) if request_file else None
+        if request_file and requests is None:
+            raise ValueError("request samples must be an object keyed by METHOD /path")
+        export_fixtures(app, output_dir, requests=requests)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Fixture export: {exc}") from None
     print(f"Wrote fixtures to {output_dir}")
 
 
@@ -241,6 +250,8 @@ def cmd_validate(args: argparse.Namespace) -> None:
         )
     specs = target.get_endpoint_specs()
     errors = validate_specs(specs) + get_duplicate_endpoint_errors(specs)
+    if hasattr(target, "_collection_identity_errors"):
+        errors.extend(target._collection_identity_errors())
     if errors:
         for msg in errors:
             print(msg, file=sys.stderr)
@@ -291,6 +302,9 @@ def main() -> None:
     )
     fixtures_parser.add_argument(
         "-o", "--output", default="fixtures", help="Output directory"
+    )
+    fixtures_parser.add_argument(
+        "--requests", help="JSON file of wire requests keyed by METHOD /path"
     )
     fixtures_parser.set_defaults(func=cmd_export_fixtures)
 
