@@ -177,7 +177,8 @@ class TestInit:
         assert "FromInput" in content
         assert "api.get" in content
 
-    def test_init_with_config_loads_yaml(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("launch_directory", [".", ".."])
+    def test_init_with_config_loads_yaml(self, tmp_path, monkeypatch, launch_directory):
         import runpy
 
         from semblance import test_client
@@ -187,6 +188,7 @@ class TestInit:
         config_path = tmp_path / "semblance.yaml"
         assert "seed: 42" in config_path.read_text()
         config_path.write_text("max_generation_attempts: 1\n")
+        monkeypatch.chdir(tmp_path / launch_directory)
         app = runpy.run_path(str(tmp_path / "app.py"))["app"]
         with test_client(app) as client:
             response = client.get("/users")

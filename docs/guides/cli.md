@@ -25,13 +25,19 @@ semblance init --with-config
 
 The command writes `app.py` and `semblance.yaml`, then prints a run command. `--with-config` has the short form `-c`. Use `--force` to overwrite existing scaffold files.
 
-Install PyYAML with `python -m pip install pyyaml`. The current scaffold
-points `app.py` at `semblance.yaml`. If an older scaffold contains
-`api = SemblanceAPI(seed=42)`, replace it with
-`api = SemblanceAPI(config_path="semblance.yaml")` and add `seed: 42`
-to the YAML. Start the server from that directory and restart it after editing
-the file. To see a setting take effect, set `max_generation_attempts: 1`.
-The two-result starter request then returns HTTP 422.
+Install PyYAML with `python -m pip install pyyaml`. The generated app loads
+`semblance.yaml` from the directory containing `app.py`. To use this behavior
+in an older scaffold, add `from pathlib import Path` and replace
+`api = SemblanceAPI(seed=42)` with:
+
+```python
+config_path = Path(__file__).with_name("semblance.yaml")
+api = SemblanceAPI(config_path=str(config_path))
+```
+
+Add `seed: 42` to the YAML to keep the example repeatable. Restart the process
+after changing settings. Set `max_generation_attempts: 1` to see the two-result
+starter request return HTTP 422.
 
 For other apps, use `SemblanceAPI.from_config()` or an explicit `config_path` as described below.
 

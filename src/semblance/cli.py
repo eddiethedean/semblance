@@ -202,8 +202,12 @@ def cmd_init(args: argparse.Namespace) -> None:
     app_source = INIT_APP_PY
     if with_config:
         app_source = app_source.replace(
-            "SemblanceAPI(seed=42)",
-            'SemblanceAPI(config_path="semblance.yaml")',
+            "from typing import Annotated",
+            "from pathlib import Path\nfrom typing import Annotated",
+        ).replace(
+            "api = SemblanceAPI(seed=42)",
+            'config_path = Path(__file__).with_name("semblance.yaml")\n'
+            "api = SemblanceAPI(config_path=str(config_path))",
         )
     app_py.write_text(app_source, encoding="utf-8")
     print(f"Wrote {app_py}")

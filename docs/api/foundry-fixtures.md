@@ -89,7 +89,12 @@ numeric-looking keys in YAML so they remain strings.
 | `apiName` | string | Required | Unique action type name within the ontology. |
 | `displayName` | string or null | `null` | Display label. Omit it to use the API name. |
 | `description` | string or null | `null` | Action description. |
-| `parameters` | map | `{}` | Parameter metadata for the action type endpoint. The adapter exposes metadata and returns an unsupported-operation response for application. |
+| `parameters` | map | `{}` | Parameter metadata for the action type endpoint. |
+
+Applying an action is unsupported. For a known ontology, `apply` and
+`applyBatch` return HTTP 501 `UnsupportedOperation` with valid credentials
+in strict auth mode. In optional or disabled auth mode they return HTTP 404
+`NotFound`.
 
 ## Query type
 
