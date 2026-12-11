@@ -198,6 +198,21 @@ CLI can submit the confirmation code immediately. An incorrect code returns
 `invalid_request`, and the third incorrect submission invalidates the grant.
 [RFC 8628 polling](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5)
 
+### Adapter response projections
+
+A top-level list uses the projection model for each record. An envelope with
+exactly one top-level list named `data`, `items`, `jobs`, `clusters`,
+`warehouses`, `scopes`, `secrets`, or `files` projects each record in that
+list and preserves the other envelope fields, including pagination metadata.
+
+For envelopes with multiple top-level lists, use a projection model for the
+entire envelope. Set `project_whole_response=True` on the operation's
+`SecurityPolicy` so every page uses that model, including pages where an
+optional collection is absent. Include the collections and pagination fields
+clients should receive. Give each record collection a list of Pydantic models
+that define the allowed record fields. Include a list-valued metadata field in
+the envelope model when it is part of the response contract.
+
 ### Foundry query authorization
 
 Foundry applies the query's resource rules and the object list and detail
