@@ -189,6 +189,8 @@ class SecurityPolicy:
 
     Each requirement is an alternative. Within a requirement, every scheme
     must succeed. An empty tuple inside requirements explicitly allows anonymous.
+    Set project_whole_response to project a native adapter's JSON envelope
+    as a single object across all responses for the operation.
     """
 
     requirements: tuple[SecurityRequirement | tuple[str, ...], ...] = ()
@@ -204,6 +206,7 @@ class SecurityPolicy:
     )
     write_roles: Mapping[str, frozenset[str]] = field(default_factory=dict)
     response_projections: tuple[ResponseProjection, ...] = ()
+    project_whole_response: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "requirements", self.alternatives())
