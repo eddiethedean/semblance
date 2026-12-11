@@ -195,7 +195,8 @@ def cmd_init(args: argparse.Namespace) -> None:
     """Scaffold a minimal runnable Semblance app (app.py and optional semblance.yaml)."""
     cwd = Path.cwd()
     app_py = cwd / "app.py"
-    if app_py.exists() and not getattr(args, "force", False):
+    force = getattr(args, "force", False)
+    if app_py.exists() and not force:
         print("app.py already exists. Use --force to overwrite.", file=sys.stderr)
         raise SystemExit(1)
     with_config = getattr(args, "with_config", False)
@@ -213,8 +214,15 @@ def cmd_init(args: argparse.Namespace) -> None:
     print(f"Wrote {app_py}")
     if with_config:
         config_path = cwd / "semblance.yaml"
-        config_path.write_text(INIT_SEMBLANCE_YAML, encoding="utf-8")
-        print(f"Wrote {config_path}")
+        try:
+            with config_path.open("w" if force else "x", encoding="utf-8") as config:
+                config.write(INIT_SEMBLANCE_YAML)
+        except FileExistsError:
+            if force or not config_path.is_file():
+                raise
+            print(f"Using existing {config_path}")
+        else:
+            print(f"Wrote {config_path}")
         print(
             "Install PyYAML to load YAML: python -m pip install pyyaml", file=sys.stderr
         )
@@ -304,12 +312,12 @@ def main() -> None:
         "-c",
         "--with-config",
         action="store_true",
-        help="Also write semblance.yaml with commented defaults",
+        help="Use an existing semblance.yaml or create one with scaffold defaults",
     )
     init_parser.add_argument(
         "--force",
         action="store_true",
-        help="Overwrite app.py if it already exists",
+        help="Overwrite app.py and, with --with-config, semblance.yaml",
     )
     init_parser.set_defaults(func=cmd_init)
 

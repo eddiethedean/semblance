@@ -195,6 +195,26 @@ class TestInit:
         assert response.status_code == 422
         assert "configured maximum is 1" in response.json()["detail"]
 
+    @pytest.mark.parametrize("force", [False, True], ids=["preserves", "replaces"])
+    def test_init_with_existing_yaml(self, tmp_path, monkeypatch, force):
+        monkeypatch.chdir(tmp_path)
+        config_path = tmp_path / "semblance.yaml"
+        existing_yaml = b"# Local settings\r\nseed: 104\r\n"
+        config_path.write_bytes(existing_yaml)
+        argv = ["semblance", "init", "--with-config"]
+        if force:
+            argv.append("--force")
+        monkeypatch.setattr(sys, "argv", argv)
+
+        main()
+
+        assert (tmp_path / "app.py").is_file()
+        if force:
+            assert "seed: 42" in config_path.read_text(encoding="utf-8")
+            assert b"Local settings" not in config_path.read_bytes()
+        else:
+            assert config_path.read_bytes() == existing_yaml
+
     def test_init_refuses_to_overwrite_without_force(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         (tmp_path / "app.py").write_text("existing")

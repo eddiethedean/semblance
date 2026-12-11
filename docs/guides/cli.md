@@ -23,7 +23,10 @@ In a new directory:
 semblance init --with-config
 ```
 
-The command writes `app.py` and `semblance.yaml`, then prints a run command. `--with-config` has the short form `-c`. Use `--force` to overwrite existing scaffold files.
+The command creates `app.py`, creates or reuses `semblance.yaml`, and prints
+a run command. `--with-config` has the short form `-c`. Use `--force` to
+replace existing scaffold files. With `--with-config --force`, both files
+are written with scaffold defaults.
 
 Install PyYAML with `python -m pip install pyyaml`. The generated app loads
 `semblance.yaml` from the directory containing `app.py`. To use this behavior
