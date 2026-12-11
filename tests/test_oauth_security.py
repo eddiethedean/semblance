@@ -161,8 +161,13 @@ def test_each_browser_token_has_its_own_credential_quota() -> None:
         ]
         bob_code = _approve(client, _begin(client), "other-fixture", subject="bob")
         bob_token = _exchange(client, bob_code)["access_token"]
-        alice = {"Authorization": f"Bearer {alice_token}"}
+        alice = {"Authorization": f"bEaReR   {alice_token}"}
         bob = {"Authorization": f"Bearer {bob_token}"}
+        malformed = client.get(
+            "/record", headers={"Authorization": f"Bearer\t{alice_token}"}
+        )
+        assert malformed.status_code == 401
+        assert malformed.headers["www-authenticate"] == 'Bearer error="invalid_token"'
         assert client.get("/record", headers=alice).status_code == 200
         assert client.get("/record", headers=alice).status_code == 429
         assert client.get("/record", headers=bob).status_code == 200
@@ -248,7 +253,7 @@ def test_oidc_userinfo_distinguishes_scope_from_invalid_credentials() -> None:
         assert missing.json() == {}
 
         user = _exchange(browser, _approve(browser, _begin(browser, scope="read")))
-        user_headers = {"Authorization": f"Bearer {user['access_token']}"}
+        user_headers = {"Authorization": f"bEaReR   {user['access_token']}"}
         insufficient = browser.get(endpoint, headers=user_headers)
         assert insufficient.status_code == 403
         assert insufficient.json() == {"error": "insufficient_scope"}
@@ -256,6 +261,19 @@ def test_oidc_userinfo_distinguishes_scope_from_invalid_credentials() -> None:
             insufficient.headers["www-authenticate"]
             == 'Bearer error="insufficient_scope", scope="openid"'
         )
+
+        for value in ("Bearer", f"Bearer\t{user['access_token']}"):
+            malformed = browser.get(endpoint, headers={"Authorization": value})
+            assert malformed.status_code == 401
+            assert (
+                malformed.headers["www-authenticate"] == 'Bearer error="invalid_token"'
+            )
+            assert malformed.json() == {"error": "invalid_token"}
+
+        repeated = browser.get(endpoint, headers=list(user_headers.items()) * 2)
+        assert repeated.status_code == 401
+        assert repeated.headers["www-authenticate"] == "Bearer"
+        assert repeated.json() == {}
 
         service = browser.post(
             "/oauth/token",
