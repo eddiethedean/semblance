@@ -1,19 +1,12 @@
-# <img src="https://raw.githubusercontent.com/eddiethedean/semblance/c13ef302963ebb13108de23c17ce28ec86fe0f8f/docs/assets/semblance-mark.svg" alt="" width="36" height="36">Semblance
+# <img src="https://raw.githubusercontent.com/eddiethedean/semblance/c13ef302963ebb13108de23c17ce28ec86fe0f8f/docs/assets/semblance-mark.svg" alt="" width="28" height="28"> Semblance
 
-[![CI](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml)
-[![PyPI version](https://img.shields.io/pypi/v/semblance.svg)](https://pypi.org/project/semblance/)
-[![Documentation status](https://img.shields.io/readthedocs/semblance/latest.svg)](https://semblance.readthedocs.io/en/latest/)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/eddiethedean/semblance/blob/main/pyproject.toml)
-[![Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://docs.astral.sh/ruff/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/eddiethedean/semblance/blob/main/LICENSE.md)
+[![CI](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml) [![PyPI version](https://img.shields.io/pypi/v/semblance.svg)](https://pypi.org/project/semblance/) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/eddiethedean/semblance/blob/main/pyproject.toml)
 
 **Build a REST API simulator from Pydantic models.**
 
-Semblance turns request and response schemas into a running FastAPI app. Use field metadata to bind responses to request data, generate values within constraints, and simulate failures—without writing endpoint logic.
+Semblance turns schemas into a FastAPI app. Bind responses to request data, generate repeatable fixtures, and simulate failures while developing and testing API clients.
 
-Build against a mock while the backend takes shape, exercise a client's retry behavior, or run integration tests with repeatable data. FastAPI handles request validation and OpenAPI; Polyfactory generates the response data.
-
-[Documentation](https://semblance.readthedocs.io/en/latest/) · [OAuth simulation](#simulate-oauth-locally) · [API security profiles](#simulate-api-security) · [Capper example](#generate-realistic-data-with-capper) · [Inputs and outputs](#examples) · [Changelog](https://github.com/eddiethedean/semblance/blob/main/CHANGELOG.md) · [Contributing](https://github.com/eddiethedean/semblance/blob/main/CONTRIBUTING.md)
+[Documentation](https://semblance.readthedocs.io/en/latest/) · [Examples](#examples) · [API security profiles](#simulate-api-security)
 
 ## Quick start
 
@@ -86,7 +79,7 @@ Change `name`, `start_date`, or `end_date` in the query to change the response. 
 
 In the quick start, `FromInput("name")` copies the requested name and `DateRangeFrom(...)` generates timestamps within the requested range. The function body is a registration placeholder; Semblance ignores it and generates the response from the models.
 
-Register GET, POST, PUT, PATCH, and DELETE routes with the same pattern. Return a model, `list[Model]`, or a pagination wrapper; DELETE with `output=None` returns 204 No Content.
+Register GET, POST, PUT, PATCH, and DELETE routes with the same pattern. Use the route decorator's `output=` argument to specify a model, `list[Model]`, or a pagination wrapper. A successful DELETE with `output=None` returns 204 No Content.
 
 Generated lists have a default budget of 1,000 model generation attempts per response. Requests over that budget return HTTP 422. See the [pagination guide](https://semblance.readthedocs.io/en/latest/guides/pagination/#generation-budget) for how offsets and filters count toward the budget and how to configure it.
 
@@ -318,28 +311,15 @@ See the [CLI guide](https://semblance.readthedocs.io/en/latest/guides/cli/) for 
 
 ## Examples
 
-From a clone of this repository, run an example with:
+Run an example from a clone of this repository.
 
 ```bash
-semblance run examples.basic.app:api --port 8000
+semblance run examples.basic.app:api
 ```
 
-Replace `basic` with any module below:
+Replace `basic` with a module name below. Expand an example for its source, guide, and sample requests and responses.
 
-| Module | Demonstrates |
-| --- | --- |
-| [basic](https://semblance.readthedocs.io/en/latest/examples/basic/) | Input bindings and generated date ranges |
-| [pagination](https://semblance.readthedocs.io/en/latest/examples/pagination/) | Paginated response models |
-| [nested](https://semblance.readthedocs.io/en/latest/examples/nested/) | Links in nested models |
-| [advanced](https://semblance.readthedocs.io/en/latest/examples/advanced/) | Conditional links, computed fields, and filtering |
-| [stateful](https://semblance.readthedocs.io/en/latest/examples/stateful/) | Store created items and list them |
-| [stateful_crud](https://semblance.readthedocs.io/en/latest/examples/stateful_crud/) | Full CRUD with an in-memory store |
-| [put_patch_delete](https://semblance.readthedocs.io/en/latest/examples/put_patch_delete/) | Generated PUT, PATCH, and DELETE responses |
-| [error_simulation](https://semblance.readthedocs.io/en/latest/examples/error_simulation/) | Seeded success, 404, and 503 responses |
-| [request_links](https://semblance.readthedocs.io/en/latest/examples/request_links/) | Header and cookie bindings |
-| [plugins](https://semblance.readthedocs.io/en/latest/examples/plugins/) | Custom link types |
-
-Expand an example below for its inputs and captured outputs. Start one example server at a time on port 8000. Generated values can change with dependency versions; use the IDs returned by your running server when following a stateful sequence.
+Run one example server at a time on port 8000. In stateful examples, use the IDs returned by your server. Generated values can vary with dependency versions.
 
 <details>
 <summary>basic — input bindings and date ranges</summary>
