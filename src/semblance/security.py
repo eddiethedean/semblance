@@ -690,13 +690,17 @@ class SecurityRuntime:
             requirement,
         ), binding
 
-    def _challenge(self, policy: SecurityPolicy) -> dict[str, str]:
+    def _challenge(
+        self, policy: SecurityPolicy, *, invalid_bearer: bool = False
+    ) -> dict[str, str]:
         challenges: set[str] = set()
         for requirement in policy.alternatives():
             for name in requirement.schemes:
                 kind = self.profile.schemes[name].kind
                 if kind in {"oauth", "bearer"}:
-                    challenges.add("Bearer")
+                    challenges.add(
+                        'Bearer error="invalid_token"' if invalid_bearer else "Bearer"
+                    )
                 elif kind == "basic":
                     challenges.add('Basic realm="semblance"')
         return {"WWW-Authenticate": ", ".join(sorted(challenges))} if challenges else {}
@@ -716,7 +720,7 @@ class SecurityRuntime:
         valid: list[SecurityContext] = []
         conflicts: list[SecurityContext] = []
         anonymous = False
-        invalid = False
+        invalid: set[str] = set()
         for requirement in policy.alternatives():
             if not requirement.schemes:
                 anonymous = True
@@ -741,7 +745,7 @@ class SecurityRuntime:
                         or evidence.status_code != 401
                     ):
                         raise evidence
-                    invalid = True
+                    invalid.add(name)
                 elif evidence is not None:
                     verified[name] = evidence
             if len(verified) == len(requirement.schemes):
@@ -779,7 +783,14 @@ class SecurityRuntime:
         ):
             return empty
         reason = "invalid_credential" if invalid else "missing_credential"
-        raise SecurityError(401, reason, self._challenge(policy))
+        invalid_bearer = any(
+            self.profile.schemes[name].kind in {"oauth", "bearer"}
+            and _wire_credentials(request, self.profile.schemes[name])
+            for name in invalid
+        )
+        raise SecurityError(
+            401, reason, self._challenge(policy, invalid_bearer=invalid_bearer)
+        )
 
     async def authenticate(
         self,
@@ -820,7 +831,13 @@ class SecurityRuntime:
                 if isawaitable(after):
                     await after
             if policy is not None and not self._operation_granted(ctx, policy):
-                raise SecurityError(403, "missing_operation_grant")
+                headers = {}
+                if self._non_scope_grants_satisfied(ctx, policy) and any(
+                    self.profile.schemes[name].kind in {"oauth", "bearer"}
+                    for name in ctx.verified_credentials
+                ):
+                    headers["WWW-Authenticate"] = 'Bearer error="insufficient_scope"'
+                raise SecurityError(403, "missing_operation_grant", headers)
         except ControlDenied as exc:
             self._record(ctx, exc.status, exc.reason)
             raise SecurityError(exc.status, exc.reason, exc.headers) from None
@@ -832,11 +849,18 @@ class SecurityRuntime:
         self._record(ctx, 200, "operation_allowed")
         return ctx
 
+    @classmethod
+    def _operation_granted(cls, ctx: SecurityContext, policy: SecurityPolicy) -> bool:
+        return policy.scopes <= ctx.scopes and cls._non_scope_grants_satisfied(
+            ctx, policy
+        )
+
     @staticmethod
-    def _operation_granted(ctx: SecurityContext, policy: SecurityPolicy) -> bool:
+    def _non_scope_grants_satisfied(
+        ctx: SecurityContext, policy: SecurityPolicy
+    ) -> bool:
         return (
-            policy.scopes <= ctx.scopes
-            and policy.roles <= ctx.principal.roles
+            policy.roles <= ctx.principal.roles
             and policy.groups <= ctx.principal.groups
             and (
                 not policy.response_projections

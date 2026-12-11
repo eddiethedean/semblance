@@ -234,6 +234,45 @@ def test_fixture_user_binding_refresh_revocation_and_introspection() -> None:
         )
 
 
+def test_oidc_userinfo_distinguishes_scope_from_invalid_credentials() -> None:
+    pytest.importorskip("jwt")
+    pytest.importorskip("cryptography")
+    now = [3000.0]
+    provider = OIDCProvider("http://testserver", "fixture-api", clock=lambda: now[0])
+    engine = OAuthEngine(_CLIENTS, _POLICY, oidc=provider, clock=lambda: now[0])
+    endpoint = "/oauth/userinfo"
+    with _client(engine) as browser:
+        missing = browser.get(endpoint)
+        assert missing.status_code == 401
+        assert missing.headers["www-authenticate"] == "Bearer"
+        assert missing.json() == {}
+
+        user = _exchange(browser, _approve(browser, _begin(browser, scope="read")))
+        user_headers = {"Authorization": f"Bearer {user['access_token']}"}
+        insufficient = browser.get(endpoint, headers=user_headers)
+        assert insufficient.status_code == 403
+        assert insufficient.json() == {"error": "insufficient_scope"}
+        assert (
+            insufficient.headers["www-authenticate"]
+            == 'Bearer error="insufficient_scope", scope="openid"'
+        )
+
+        service = browser.post(
+            "/oauth/token",
+            data={"grant_type": "client_credentials"},
+            auth=("reader", "local-reader"),
+        )
+        assert service.status_code == 200
+        service_headers = {"Authorization": f"Bearer {service.json()['access_token']}"}
+        wrong_token_type = browser.get(endpoint, headers=service_headers)
+        now[0] += _POLICY.access_token_ttl
+        expired = browser.get(endpoint, headers=user_headers)
+        for invalid in (wrong_token_type, expired):
+            assert invalid.status_code == 401
+            assert invalid.headers["www-authenticate"] == 'Bearer error="invalid_token"'
+            assert invalid.json() == {"error": "invalid_token"}
+
+
 def test_oidc_discovery_token_type_nonce_and_key_rotation() -> None:
     pytest.importorskip("jwt")
     pytest.importorskip("cryptography")

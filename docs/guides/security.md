@@ -72,6 +72,13 @@ to describe the fields each role can receive. A restricted model omits fields it
 must hide, including required fields from the full model. `write_roles`
 controls which identities may set specific fields.
 
+For bearer and OAuth schemes, HTTP 401 includes a Bearer challenge. A rejected
+token adds `error="invalid_token"`. A verified bearer credential that satisfies
+the other operation grants but lacks the required scopes receives HTTP 403 with
+`error="insufficient_scope"` in the Bearer challenge. Role and group denials
+use a plain HTTP 403. Other configured challenges, such as Basic, can appear
+alongside Bearer on HTTP 401. [OAuth bearer token errors](https://www.rfc-editor.org/rfc/rfc6750.html#section-3.1)
+
 Run the two-tenant example with
 `python -m uvicorn examples.security_profiles.app:app`. See the example
 README for request sequences and credentials.

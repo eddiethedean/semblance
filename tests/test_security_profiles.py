@@ -61,6 +61,76 @@ class PublicInvoice(BaseModel):
     amount: int
 
 
+def test_bearer_challenges_distinguish_credentials_scopes_and_other_grants() -> None:
+    requirements = (("basic",), ("token",))
+    profile = SecurityProfile(
+        principals={"alice": Principal("alice")},
+        schemes={
+            "basic": CredentialScheme(
+                "basic",
+                credentials=(
+                    FixtureCredential(
+                        "basic", "alice", "basic-secret", username="alice"
+                    ),
+                ),
+            ),
+            "token": CredentialScheme(
+                "bearer",
+                credentials=(
+                    FixtureCredential("current", "alice", "current-token"),
+                    FixtureCredential(
+                        "expired", "alice", "expired-token", expires_at=10
+                    ),
+                ),
+            ),
+        },
+        operations={
+            "GET /scopes": SecurityPolicy(requirements, scopes=frozenset({"read"})),
+            "GET /roles": SecurityPolicy(requirements, roles=frozenset({"reader"})),
+            "GET /groups": SecurityPolicy(
+                requirements, scopes=frozenset({"read"}), groups=frozenset({"staff"})
+            ),
+        },
+        clock=lambda: 10,
+    )
+    api = SemblanceAPI(security_profile=profile)
+    for path in ("/scopes", "/roles", "/groups"):
+        api.get(path, input=Query, output=PublicInvoice)(lambda: None)
+
+    challenge = 'Basic realm="semblance", Bearer'
+    with make_client(api.as_fastapi()) as client:
+        missing = client.get("/scopes")
+        assert missing.status_code == 401
+        assert missing.headers["www-authenticate"] == challenge
+        invalid_basic = client.get("/scopes", auth=("alice", "wrong-basic"))
+        assert invalid_basic.status_code == 401
+        assert invalid_basic.headers["www-authenticate"] == challenge
+
+        for token in ("unknown-token", "expired-token"):
+            invalid = client.get(
+                "/scopes", headers={"Authorization": f"Bearer {token}"}
+            )
+            assert invalid.status_code == 401
+            assert (
+                invalid.headers["www-authenticate"]
+                == f'{challenge} error="invalid_token"'
+            )
+            assert token not in invalid.text
+
+        headers = {"Authorization": "Bearer current-token"}
+        denied = client.get("/scopes", headers=headers)
+        assert denied.status_code == 403
+        assert denied.headers["www-authenticate"] == 'Bearer error="insufficient_scope"'
+        assert "current-token" not in denied.text
+        for response in (
+            client.get("/scopes", auth=("alice", "basic-secret")),
+            client.get("/roles", headers=headers),
+            client.get("/groups", headers=headers),
+        ):
+            assert response.status_code == 403
+            assert "www-authenticate" not in response.headers
+
+
 @pytest.mark.parametrize(
     ("key", "missing_subjects"),
     [
