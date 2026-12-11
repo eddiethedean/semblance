@@ -668,6 +668,61 @@ def test_object_type_projection_applies_to_detail_list_and_callback(
         assert query.json() == expected
 
 
+@pytest.mark.parametrize("whole_list_projection", [False, True], ids=["items", "page"])
+def test_object_type_list_composes_independent_detail_and_list_projections(
+    whole_list_projection: bool,
+) -> None:
+    class DetailType(BaseModel):
+        api_name: str = Field(alias="apiName")
+        rid: str
+
+    class ListedType(BaseModel):
+        api_name: str = Field(alias="apiName")
+        display_name: str = Field(alias="displayName")
+
+    class ListedPage(BaseModel):
+        data: list[ListedType]
+        next_page_token: str | None = Field(default=None, alias="nextPageToken")
+
+    list_policy = "GET /api/v2/ontologies/{ontology}/objectTypes"
+    profile = SecurityProfile(
+        operations={
+            _TYPE_POLICY: SecurityPolicy(
+                requirements=((),),
+                response_projections=(ResponseProjection(DetailType),),
+            ),
+            list_policy: SecurityPolicy(
+                requirements=((),),
+                response_projections=(
+                    ResponseProjection(
+                        ListedPage if whole_list_projection else ListedType
+                    ),
+                ),
+                project_whole_response=whole_list_projection,
+            ),
+        },
+    )
+    mock = FoundryMock(FoundryMockConfig(security=profile)).load_bundled_fixture()
+    types = "/api/v2/ontologies/acme/objectTypes"
+    with TestClient(mock.as_fastapi()) as client:
+        detail = client.get(f"{types}/Employee")
+        assert detail.status_code == 200
+        assert detail.json().keys() == {"apiName", "rid"}
+
+        first = client.get(types, params={"pageSize": 1})
+        assert first.status_code == 200
+        token = first.json()["nextPageToken"]
+        assert first.json() == {
+            "data": [{"apiName": "Employee"}],
+            "nextPageToken": token,
+        }
+        assert first.headers["cache-control"] == "private, no-store"
+
+        second = client.get(types, params={"pageSize": 1, "pageToken": token})
+        assert second.status_code == 200
+        assert second.json() == {"data": [{"apiName": "Office"}]}
+
+
 def test_dependent_object_type_check_keeps_verified_credential_evidence() -> None:
     profile = SecurityProfile(
         principals={"reader": Principal("reader")},

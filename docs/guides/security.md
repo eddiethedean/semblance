@@ -220,7 +220,9 @@ list, and search routes also require the object type to pass the policy for
 `GET /api/v2/ontologies/{ontology}/objectTypes/{objectType}`. The object-type
 list honors that policy alongside its own list policy. Type detail
 projections also shape the metadata returned by the type list and exposed
-to query callbacks. Callback records use empty defaults for omitted fields.
+to query callbacks. When both type list and detail projections are
+configured, the list includes the fields allowed by both projections.
+Callback records use empty defaults for omitted fields.
 
 Link traversal checks the source and target object types and the link type.
 Configure the link-type policy with the key

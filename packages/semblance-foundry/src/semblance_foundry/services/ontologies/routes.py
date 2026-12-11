@@ -516,6 +516,10 @@ def create_ontology_router() -> APIRouter:
             default_page_size=default_ps,
             max_page_size=max_ps,
         )
+        result = ListObjectTypesResponse(
+            data=[_object_type_v2(rec) for rec in page],
+            nextPageToken=token,
+        )
         context = security_context(request)
         runtime = cast(SecurityRuntime | None, _mock(request).security)
         if context is not None and runtime is not None:
@@ -532,13 +536,22 @@ def create_ontology_router() -> APIRouter:
                 }
                 if token is not None:
                     payload["nextPageToken"] = token
+                if context.policy is not None and context.policy.response_projections:
+                    list_projection = runtime.project(
+                        context,
+                        jsonable_encoder(result, exclude_none=True),
+                        items_field=None
+                        if context.policy.project_whole_response
+                        else "data",
+                    )
+                    payload = _intersect_properties(
+                        jsonable_encoder(list_projection), payload
+                    )
+                request.state.security_resource_projected = True
                 return JSONResponse(
                     payload, headers={"cache-control": "private, no-store"}
                 )
-        return ListObjectTypesResponse(
-            data=[_object_type_v2(i) for i in page],
-            nextPageToken=token,
-        )
+        return result
 
     @router.get(
         _OBJECT_TYPE_PATH,
