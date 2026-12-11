@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from sys import maxsize
 from typing import Annotated, Literal
+from uuid import UUID
 
 import pytest
 from fastapi import Request
@@ -514,6 +515,61 @@ def test_security_profiles_filter_project_and_protect_state() -> None:
     assert operation["security"] == [{"key": []}]
     schemas = operation["responses"]["200"]["content"]["application/json"]["schema"]
     assert {"$ref": "#/components/schemas/PublicInvoice"} in schemas["anyOf"]
+
+
+@pytest.mark.parametrize("method", ["GET", "PATCH", "DELETE"])
+@pytest.mark.parametrize("verbose_errors", [False, True])
+def test_stateful_concealed_and_missing_responses_match(
+    method: str, verbose_errors: bool
+) -> None:
+    path = "/invoices/{id}"
+    profile = SecurityProfile(
+        operations={
+            f"{method} {path}": SecurityPolicy(
+                requirements=((),),
+                conceal=True,
+                resource_check=lambda _, item: (
+                    isinstance(item, Invoice) and item.tenant == "blue"
+                ),
+            ),
+        },
+    )
+    api = SemblanceAPI(
+        stateful=True, security_profile=profile, verbose_errors=verbose_errors
+    )
+    api.post("/invoices", input=InvoiceInput, output=Invoice)(lambda: None)
+    api.get(path, input=Query, output=Invoice)(lambda: None)
+    api.patch(path, input=InvoiceInput, output=Invoice)(lambda: None)
+    api.delete(path, input=Query)(lambda: None)
+    app = api.as_fastapi()
+    with make_client(app) as client:
+        for tenant in ("blue", "red"):
+            created = client.post(
+                "/invoices", json={"id": tenant, "tenant": tenant, "amount": 37}
+            )
+            assert created.status_code == 200
+
+        body = {"tenant": "blue", "amount": 71} if method == "PATCH" else None
+        present = client.request(method, "/invoices/blue", json=body)
+        assert present.status_code == (204 if method == "DELETE" else 200)
+        missing = client.request(method, "/invoices/absent", json=body)
+        concealed = client.request(method, "/invoices/red", json=body)
+
+    assert missing.status_code == concealed.status_code == 404
+    assert missing.json() == concealed.json() == {"detail": "Not found"}
+    assert missing.headers.keys() == concealed.headers.keys()
+    for response, reason in (
+        (missing, "resource_not_found"),
+        (concealed, "resource_denied"),
+    ):
+        assert response.headers["Content-Type"] == "application/json"
+        request_id = response.headers["X-Request-ID"]
+        assert UUID(request_id).hex == request_id
+        assert [
+            event.reason
+            for event in app.state.security.audit_events
+            if event.request_id == request_id and event.status == 404
+        ] == [reason]
 
 
 def test_combined_identity_cannot_borrow_client_scopes_or_tenant() -> None:

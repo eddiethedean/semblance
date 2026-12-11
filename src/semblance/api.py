@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable, Coroutine, Sequence
 from functools import reduce
 from operator import or_
-from typing import Annotated, Any, Self, cast, get_origin
+from typing import Annotated, Any, NoReturn, Self, cast, get_origin
 from uuid import uuid4
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
@@ -200,7 +200,7 @@ class SemblanceAPI:
             fields; raise ValueError with details if not. Default False for
             backward compatibility.
         verbose_errors: If True, stateful 404 responses include collection path
-            and id field/value in the detail for easier debugging.
+            and id field/value in the detail, except on operations with concealment.
         max_generation_attempts: Maximum models generated for a list response,
             including filter_by oversampling. Defaults to 1000 and can also be
             set in configuration.
@@ -776,6 +776,25 @@ class SemblanceAPI:
             runtime, context = security
             runtime.authorize(context, resource=resource)
 
+    def _raise_stateful_not_found(
+        self, request: Request, collection_path: str, id_field: str, id_value: str
+    ) -> NoReturn:
+        security = self._security(request)
+        if security is not None:
+            runtime, context = security
+            if context.policy is not None and context.policy.conceal:
+                runtime.reject(context, 404, "resource_not_found")
+
+        detail: str | dict[str, str] = "Not found"
+        if self._verbose_errors:
+            detail = {
+                "detail": "Not found",
+                "collection": collection_path,
+                "id_field": id_field,
+                "id_value": id_value,
+            }
+        raise HTTPException(status_code=404, detail=detail)
+
     def _write_fields(
         self,
         request: Request,
@@ -1295,15 +1314,9 @@ class SemblanceAPI:
                         if item is not None:
                             self._authorize_resource(request, item)
                             return self._route_response(spec, request, item)
-                        detail: str | dict[str, Any] = "Not found"
-                        if self._verbose_errors:
-                            detail = {
-                                "detail": "Not found",
-                                "collection": collection_path,
-                                "id_field": id_field,
-                                "id_value": id_value,
-                            }
-                        raise HTTPException(status_code=404, detail=detail)
+                        self._raise_stateful_not_found(
+                            request, collection_path, id_field, id_value
+                        )
             response = self._generated_response(
                 spec,
                 request,
@@ -1475,15 +1488,9 @@ class SemblanceAPI:
                     if id_value is not None:
                         existing = store.get_by_id(collection_path, id_value, id_field)
                         if existing is None:
-                            detail_patch: str | dict[str, Any] = "Not found"
-                            if self._verbose_errors:
-                                detail_patch = {
-                                    "detail": "Not found",
-                                    "collection": collection_path,
-                                    "id_field": id_field,
-                                    "id_value": id_value,
-                                }
-                            raise HTTPException(status_code=404, detail=detail_patch)
+                            self._raise_stateful_not_found(
+                                request, collection_path, id_field, id_value
+                            )
                         self._authorize_resource(request, existing)
             response: BaseModel | list[BaseModel] = self._generated_response(
                 spec,
@@ -1583,15 +1590,9 @@ class SemblanceAPI:
                             if existing is not None:
                                 self._authorize_resource(request, existing)
                         if not store.remove(collection_path, id_value, id_field):
-                            detail_del: str | dict[str, Any] = "Not found"
-                            if self._verbose_errors:
-                                detail_del = {
-                                    "detail": "Not found",
-                                    "collection": collection_path,
-                                    "id_field": id_field,
-                                    "id_value": id_value,
-                                }
-                            raise HTTPException(status_code=404, detail=detail_del)
+                            self._raise_stateful_not_found(
+                                request, collection_path, id_field, id_value
+                            )
                         return Response(status_code=204)
             if output_annotation is None:
                 return Response(status_code=204)
