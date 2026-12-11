@@ -301,6 +301,8 @@ def test_oidc_discovery_token_type_nonce_and_key_rotation() -> None:
         discovery = browser.get("/.well-known/openid-configuration").json()
         assert discovery["issuer"] == provider.issuer
         assert discovery["jwks_uri"] == "http://testserver/oauth/jwks"
+        userinfo = browser.get("/openapi.json").json()["paths"]["/oauth/userinfo"]
+        assert userinfo["get"]["operationId"] != userinfo["post"]["operationId"]
         tokens = _exchange(
             browser,
             _approve(browser, _begin(browser, scope="openid read offline_access")),
@@ -317,9 +319,10 @@ def test_oidc_discovery_token_type_nonce_and_key_rotation() -> None:
             provider.verify_identity(identity, "another", nonce="client-nonce") is None
         )
         assert provider.verify_identity(identity, "browser", nonce="wrong") is None
-        assert browser.get(
-            "/oauth/userinfo", headers={"Authorization": f"Bearer {access}"}
-        ).json() == {"sub": "alice"}
+        for method in ("GET", "POST"):
+            assert browser.request(
+                method, "/oauth/userinfo", headers={"Authorization": f"Bearer {access}"}
+            ).json() == {"sub": "alice"}
         assert (
             browser.get(
                 "/oauth/userinfo", headers={"Authorization": f"Bearer {identity}"}
