@@ -19,6 +19,7 @@ from semblance.security import (
     SecurityError,
     SecurityProfile,
     SecurityRuntime,
+    _BearerScopeError,
 )
 from semblance.security_controls import ControlDenied
 
@@ -99,11 +100,13 @@ def native_verifiers(
                     scopes=frozenset(grant.scopes),
                 )
         access = issuer.resolve_access_token(token) if issuer is not None else None
-        if access is None or (scope and scope not in access.scopes):
+        if access is None:
             return None
         principal = profile.principals.get(access.subject)
         if principal is None or (principal.kind == "user") != access.user_authenticated:
             return None
+        if scope and scope not in access.scopes:
+            raise _BearerScopeError()
         return CredentialEvidence(
             subject=access.subject,
             credential_id=access.credential_id,
