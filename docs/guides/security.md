@@ -72,6 +72,12 @@ to describe the fields each role can receive. A restricted model omits fields it
 must hide, including required fields from the full model. `write_roles`
 controls which identities may set specific fields.
 
+On stateful by-ID GET, PATCH, and DELETE operations with `conceal=True`, missing
+and concealed records both return HTTP 404 with `{"detail": "Not found"}` and
+an `X-Request-ID` header. This response also applies when `verbose_errors=True`.
+Use the request ID to find the internal audit reason, `resource_not_found` for
+a missing record or `resource_denied` for a concealed one.
+
 For bearer and OAuth schemes, HTTP 401 includes a Bearer challenge. A rejected
 token adds `error="invalid_token"`. A verified bearer credential that satisfies
 the other operation grants but lacks the required scopes receives HTTP 403 with
