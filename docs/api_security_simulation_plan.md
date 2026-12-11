@@ -1,9 +1,10 @@
 # Phase 0.12 API security simulation
 
-**Status:** Implementation in review. This phase ships together as three independently published
-packages.
+**Status:** Released December 11, 2026, as three independently published packages.
+See the [Phase 0.12 release record](publishing.md#phase-012-release-record) for
+the release commit, workflow runs, and PyPI verification.
 
-| Package | Baseline on main | Target | Release tag |
+| Package | Previous version | Published version | Release tag |
 |---|---:|---:|---|
 | `semblance` | 0.11.0 | **0.12.0** | `v0.12.0` |
 | `semblance-databricks` | 0.4.0 | **0.5.0** | `databricks-v0.5.0` |
@@ -227,9 +228,7 @@ enabled.
   against the built wheels. Exercise each optional protocol through core and
   both adapters, and check that configuring a feature without its extra
   produces a clear setup error.
-- **Publish core first.** Once the implementation and release metadata are on
-  `main` and CI is green, publish `v0.12.0` and verify the core wheel is
-  installable from PyPI. Then publish `databricks-v0.5.0` and
-  `foundry-v0.4.0`. Verify each package from PyPI in a clean environment,
-  confirm its GitHub release, and update the roadmap status. Follow the
-  [publishing checklist](publishing.md).
+- **Publish core first.** Semblance 0.12.0 was published and verified from
+  PyPI before the Databricks 0.5.0 and Foundry 0.4.0 tags were pushed.
+  All three GitHub releases and clean PyPI installs were verified.
+  See the [release record](publishing.md#phase-012-release-record).

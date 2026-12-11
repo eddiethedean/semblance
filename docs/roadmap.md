@@ -23,17 +23,16 @@ compatibility cases, and release checks.
 
 ## Phase 0.12 — API security simulation
 
-**Target releases:** Semblance 0.12.0, Databricks 0.5.0, and Foundry 0.4.0.
-**Status:** Implementation in review.
+**Released December 11, 2026:** Semblance 0.12.0, Databricks 0.5.0, and Foundry 0.4.0.
+See the [Phase 0.12 release record](publishing.md#phase-012-release-record).
 
-- Add shared security profiles for fixture login, credentials, route and
+- Added shared security profiles for fixture login, credentials, route and
   resource permissions, token and session lifecycle, quotas, browser and
   transport controls, signed requests, webhooks, and audit events.
-- Apply the shared rules to Databricks workspace and Foundry ontology
-  operations. Keep documented vendor behavior selectable alongside
-  simulator-specific controls.
-- Gate releases on deterministic contract tests, pinned SDK and browser
-  checks, and verified package builds. Publish core before the adapters.
+- Applied the shared rules to Databricks workspace and Foundry ontology
+  operations alongside simulator-specific controls.
+- Passed deterministic contract tests, pinned SDK and browser checks, and
+  package build checks. Published and verified core before the adapters.
 
 See the [API security simulation plan](api_security_simulation_plan.md) for
 the package scope, implementation order, acceptance cases, and release tags.
@@ -52,8 +51,8 @@ by that engine. See the [OAuth guide](guides/oauth.md).
   and browser authorization with refresh tokens. CI runs both flows with the
   pinned Python SDK. See the [Databricks guide](guides/databricks.md).
 
-Both adapters require Semblance 0.11.0 or newer within the 0.x series.
-See the [publishing guide](publishing.md) for the release order and tags.
+Foundry 0.3.0 and Databricks 0.4.0 require Semblance 0.11.0 or newer within
+the 0.x series.
 
 ## Phase 0.10 — Python 3.11 minimum and typing
 

@@ -1,20 +1,32 @@
 # Publishing to PyPI
 
-This repository publishes independently versioned packages:
+This repository publishes three independently versioned packages.
 
-| Package | Prepared source version | Planned tag | PyPI |
+## Phase 0.12 release record
+
+All three packages were published on December 11, 2026, from the same
+commit on `main`. Its CI run passed all 20 jobs.
+[Release commit `6cc99e0`](https://github.com/eddiethedean/semblance/commit/6cc99e0eead06deae1f42aba3c27ac0ee28af1d6) ·
+[Main CI run](https://github.com/eddiethedean/semblance/actions/runs/48817843370)
+
+| Package | Published version | GitHub release | Release workflow |
 |---|---|---|---|
-| `semblance` | 0.12.0 | `v0.12.0` | https://pypi.org/project/semblance/ |
-| `semblance-foundry` | 0.4.0 | `foundry-v0.4.0` | https://pypi.org/project/semblance-foundry/ |
-| `semblance-databricks` | 0.5.0 | `databricks-v0.5.0` | https://pypi.org/project/semblance-databricks/ |
+| `semblance` | [0.12.0](https://pypi.org/project/semblance/0.12.0/) | [`v0.12.0`](https://github.com/eddiethedean/semblance/releases/tag/v0.12.0) | [Passed](https://github.com/eddiethedean/semblance/actions/runs/48820545625) |
+| `semblance-foundry` | [0.4.0](https://pypi.org/project/semblance-foundry/0.4.0/) | [`foundry-v0.4.0`](https://github.com/eddiethedean/semblance/releases/tag/foundry-v0.4.0) | [Passed](https://github.com/eddiethedean/semblance/actions/runs/48821372534) |
+| `semblance-databricks` | [0.5.0](https://pypi.org/project/semblance-databricks/0.5.0/) | [`databricks-v0.5.0`](https://github.com/eddiethedean/semblance/releases/tag/databricks-v0.5.0) | [Passed](https://github.com/eddiethedean/semblance/actions/runs/48821372769) |
 
-Publish core Semblance 0.12.0 first. Confirm its wheel is available from PyPI
-before tagging either adapter. Both require `semblance>=0.12.0,<1.0`.
+The Semblance 0.12.0 wheel passed a clean Python 3.11 install from PyPI before
+either adapter was tagged. Both adapters then passed clean PyPI installs
+with that exact core version, dependency checks, and CLI smoke tests. The
+adapter packages declare `semblance>=0.12.0,<1.0`.
+
+## Release tags
+
+Use `vX.Y.Z` for Semblance, `foundry-vX.Y.Z` for the Foundry adapter, and
+`databricks-vX.Y.Z` for the Databricks adapter.
 Python support details are in the [Python 3.11 migration plan](python_311_migration_plan.md).
 
 Pushing a matching tag starts the [release workflow](https://github.com/eddiethedean/semblance/blob/main/.github/workflows/release.yml). It runs linting, type checks, installed package checks, tests, and security scans before building and uploading the package that matches the tag. The tag version must match the version in that package's `pyproject.toml`.
-
-Do **not** tag `v0.1.0` for Foundry or Databricks — that pattern is reserved for core Semblance and would fail the version check.
 
 ## Prerequisites
 
@@ -39,23 +51,23 @@ Configure the publisher for each project in that project's PyPI settings before 
 The `build-core`, `build-and-publish-foundry`, and `build-and-publish-databricks`
 jobs each require both reusable workflows below to pass for their tag. The core
 `publish-core` job runs after `build-core` succeeds. See the
-[Phase 0.12 release workflow](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/release.yml).
+[Phase 0.12 release workflow](https://github.com/eddiethedean/semblance/blob/6cc99e0eead06deae1f42aba3c27ac0ee28af1d6/.github/workflows/release.yml).
 
 - **Security profile installations.** Each matrix job installs the core, Foundry,
   and Databricks wheels and runs their security tests. The four configurations
   install core with no security extras (`base`), with `[oidc]`, with
   `[signatures]`, or with both (`[oidc,signatures]`). See the
-  [security profiles workflow](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/security-profiles.yml).
+  [security profiles workflow](https://github.com/eddiethedean/semblance/blob/6cc99e0eead06deae1f42aba3c27ac0ee28af1d6/.github/workflows/security-profiles.yml).
 - **Pinned SDK compatibility** runs two jobs.
 
     - **Foundry.** The job tests the Python SDK (`foundry-platform-sdk` 1.101.0)
       and the TypeScript SDK in Chromium. It installs the browser dependencies
       from the npm lockfiles and builds and type-checks the browser OAuth example.
-      See the [Foundry SDK job](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/sdk-compatibility.yml#L46-L100).
+      See the [Foundry SDK job](https://github.com/eddiethedean/semblance/blob/6cc99e0eead06deae1f42aba3c27ac0ee28af1d6/.github/workflows/sdk-compatibility.yml#L46-L100).
     - **Databricks.** The job tests the Python SDK (`databricks-sdk` 0.57.0)
       and device sign-in using Databricks CLI 1.29.0. It verifies the CLI download
       against a pinned SHA-256 checksum. See the
-      [Databricks SDK job](https://github.com/eddiethedean/semblance/blob/07f036f3c0bcc54c86c959ba5298554bdcc526d3/.github/workflows/sdk-compatibility.yml#L10-L44).
+      [Databricks SDK job](https://github.com/eddiethedean/semblance/blob/6cc99e0eead06deae1f42aba3c27ac0ee28af1d6/.github/workflows/sdk-compatibility.yml#L10-L44).
 
 ## Release checklist
 
@@ -64,21 +76,9 @@ jobs each require both reusable workflows below to pass for their tag. The core
 3. Changelog section dated (not `Unreleased`) with compare/tag links.
 4. Foundry README / docs still say unofficial / not affiliated with Palantir.
 5. Databricks README / docs still say unofficial / not affiliated with Databricks.
-6. Tag the release commit on `main` after its CI run passes.
-
-```bash
-# Core Semblance
-git tag v0.12.0
-git push origin v0.12.0
-
-# Foundry adapter, after Semblance 0.12.0 is available on PyPI
-git tag foundry-v0.4.0
-git push origin foundry-v0.4.0
-
-# Databricks adapter, after Semblance 0.12.0 is available on PyPI
-git tag databricks-v0.5.0
-git push origin databricks-v0.5.0
-```
+6. After CI passes, create and push the package's release tag at the release commit on `main`.
+7. Confirm that the release workflow succeeds and the exact version installs from PyPI in a clean environment.
+8. When releasing adapters that require a new core version, complete steps 6 and 7 for core before tagging the adapters.
 
 You cannot reuse a version number once it has been published.
 
