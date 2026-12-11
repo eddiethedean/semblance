@@ -10,9 +10,19 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from importlib import import_module
+from shlex import join as shell_join
 from typing import Annotated, Any, Protocol, cast, get_args, get_origin
 
-from pydantic import BaseModel
+from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, TypeAdapter
+from pydantic.fields import FieldInfo
+from starlette.routing import compile_path
+
+from semblance._request_samples import RequestSample, prepare_sample
+from semblance._route_signature import model_type
+from semblance._routing import dependency_graph
+from semblance.api import EndpointSpec
 
 try:
     from hypothesis import given
@@ -147,21 +157,244 @@ def _repro_python(
     return f'client.request("{method}", "{url}")'
 
 
+def _wire_field(field: FieldInfo, *, header: bool = False) -> st.SearchStrategy[Any]:
+    annotation = field.rebuild_annotation()
+    model = model_type(annotation)
+    if model is not None:
+        return _wire_model(model)
+    adapter: TypeAdapter[Any] = TypeAdapter(annotation)
+    schema = adapter.json_schema()
+    if (pattern := schema.get("pattern")) is not None:
+        return st.from_regex(pattern).filter(
+            lambda value: (
+                schema.get("minLength", 0)
+                <= len(value)
+                <= schema.get("maxLength", len(value))
+            )
+        )
+    if header and schema.get("type") == "string":
+        return st.text(
+            alphabet=st.characters(min_codepoint=33, max_codepoint=126),
+            min_size=schema.get("minLength", 0),
+            max_size=schema.get("maxLength"),
+        )
+    return st.from_type(annotation).map(jsonable_encoder)
+
+
+def _wire_model(model: type[BaseModel]) -> st.SearchStrategy[dict[str, Any]]:
+    required: dict[str, st.SearchStrategy[Any]] = {}
+    optional: dict[str, st.SearchStrategy[Any]] = {}
+    for name, field in model.model_fields.items():
+        alias = (
+            field.validation_alias
+            if isinstance(field.validation_alias, str)
+            else field.alias or name
+        )
+        (required if field.is_required() else optional)[alias] = _wire_field(field)
+    return st.fixed_dictionaries(required, optional=optional)
+
+
+def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
+    binding = spec._binding
+    if binding is None:
+        raise TypeError("get the endpoint spec from SemblanceAPI.get_spec()")
+    method = spec.methods[0]
+    _, _, convertors = compile_path(spec.path)
+    required: dict[str, dict[str, st.SearchStrategy[Any]]] = {
+        zone: {} for zone in ("path", "query", "headers", "cookies")
+    }
+    optional: dict[str, dict[str, st.SearchStrategy[Any]]] = {
+        zone: {} for zone in required
+    }
+    body_strategy: st.SearchStrategy[Any] | None = None
+    body_required = False
+
+    for node in dependency_graph(binding.graph):
+        for zone, fields in (
+            ("path", node.path_params),
+            ("query", node.query_params),
+            ("headers", node.header_params),
+            ("cookies", node.cookie_params),
+        ):
+            for field in fields:
+                info = field.field_info
+                model = model_type(info.annotation)
+                if zone == "query" and model is not None:
+                    for name, child in model.model_fields.items():
+                        bucket = required if child.is_required() else optional
+                        bucket[zone].setdefault(child.alias or name, _wire_field(child))
+                    continue
+                strategy = _wire_field(info, header=zone in {"headers", "cookies"})
+                alias = field.alias
+                if zone == "path":
+                    pattern = re.compile(convertors[alias].regex)
+
+                    def accepted(
+                        value: Any, pattern: re.Pattern[str] = pattern
+                    ) -> bool:
+                        return (
+                            value is not None
+                            and str(value) not in {".", ".."}
+                            and (pattern.fullmatch(str(value)) is not None)
+                        )
+
+                    strategy = strategy.filter(accepted)
+                bucket = required if info.is_required() else optional
+                bucket[zone].setdefault(alias, strategy)
+        for field in node.body_params:
+            if body_strategy is not None:
+                continue
+            info = field.field_info
+            body_required = info.is_required()
+            body_strategy = _wire_field(info)
+            if getattr(info, "embed", False):
+                body_strategy = st.fixed_dictionaries({field.alias: body_strategy})
+
+    if not binding.inferred:
+        for name, convertor in convertors.items():
+            if name in required["path"]:
+                continue
+            field_info = spec.input_model.model_fields.get(name)
+            if field_info is not None:
+                required["path"][name] = _wire_field(field_info)
+            else:
+                required["path"][name] = st.from_regex(
+                    convertor.regex, fullmatch=True
+                ).filter(lambda value: value not in {"", ".", ".."})
+
+    @st.composite
+    def sample(draw: st.DrawFn) -> RequestSample:
+        path = draw(st.fixed_dictionaries(required["path"], optional=optional["path"]))
+        query = draw(
+            st.fixed_dictionaries(required["query"], optional=optional["query"])
+        )
+        if not binding.inferred:
+            query = {name: value for name, value in query.items() if name not in path}
+        header_values = draw(
+            st.fixed_dictionaries(required["headers"], optional=optional["headers"])
+        )
+        headers = {
+            name: str(value)
+            for name, value in header_values.items()
+            if value is not None
+        }
+        cookies = draw(
+            st.fixed_dictionaries(required["cookies"], optional=optional["cookies"])
+        )
+        if cookies:
+            headers["cookie"] = "; ".join(
+                f"{name}={value}" for name, value in cookies.items()
+            )
+        result: RequestSample = {"path": path, "query": query, "headers": headers}
+        if body_strategy is not None and (body_required or draw(st.booleans())):
+            payload = draw(body_strategy)
+            if (
+                not binding.inferred
+                and method == "DELETE"
+                and isinstance(payload, dict)
+            ):
+                payload = {
+                    key: value for key, value in payload.items() if key not in path
+                }
+            result["json"] = payload
+        return result
+
+    return sample()
+
+
+def _test_spec(
+    client: _HTTPClientProtocol,
+    spec: EndpointSpec,
+    strategy: st.SearchStrategy[RequestSample] | None,
+    validate_response: bool,
+    invariants: tuple[Callable[..., bool], ...],
+) -> None:
+    validator = None
+    if validate_response and spec.response_model is not None:
+        try:
+            jsonschema = import_module("jsonschema")
+        except ImportError as exc:
+            raise ImportError(
+                "Property tests against an endpoint spec require jsonschema"
+            ) from exc
+        adapter: TypeAdapter[Any] = TypeAdapter(spec.response_model)
+        validator = jsonschema.Draft202012Validator(
+            adapter.json_schema(mode="serialization")
+        )
+    method = spec.methods[0]
+
+    @given(strategy if strategy is not None else _strategy_for_spec(spec))
+    def _run(sample: RequestSample) -> None:
+        request = prepare_sample(spec.path, sample)
+        response = client.request(method, request.url, **request.kwargs())
+        try:
+            assert response.status_code == spec.status_code, (
+                f"expected {spec.status_code}, got {response.status_code}: {response.text}"
+            )
+            if spec.status_code == 204:
+                assert not getattr(response, "content", response.text), (
+                    "204 has a response body"
+                )
+                return
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise AssertionError("expected a JSON response") from exc
+            if validator is not None:
+                errors = list(validator.iter_errors(payload))
+                assert not errors, errors[0].message
+            for invariant in invariants:
+                assert invariant(sample, payload), f"Invariant failed: {invariant}"
+        except AssertionError as exc:
+            command = ["curl", "-X", method, request.url]
+            for name, value in request.headers.items():
+                command.extend(["-H", f"{name}: {value}"])
+            if request.content is not None:
+                command.extend(["--data-binary", request.content])
+            args = ", ".join(
+                f"{name}={value!r}" for name, value in request.kwargs().items()
+            )
+            snippet = f"client.request({method!r}, {request.url!r}{', ' if args else ''}{args})"
+            raise AssertionError(
+                f"{exc}\n\nReproduce with curl:\n  {shell_join(command)}\n\nOr Python:\n  {snippet}"
+            ) from exc
+
+    _run()
+
+
 def test_endpoint(
     client: _HTTPClientProtocol,
-    method: str,
-    path: str,
-    input_strategy: st.SearchStrategy[BaseModel],
-    output_model: type,
+    method: str | None = None,
+    path: str | None = None,
+    input_strategy: st.SearchStrategy[Any] | None = None,
+    output_model: type | None = None,
     path_params: dict[str, str] | None = None,
     validate_response: bool = True,
-    invariants: tuple[Callable[[BaseModel, object], bool], ...] = (),
+    invariants: tuple[Callable[..., bool], ...] = (),
+    *,
+    spec: EndpointSpec | None = None,
 ) -> None:
     """
     Run a property-based test: draw input from input_strategy, call the
     endpoint, assert status and that response conforms to output_model.
-    Optional invariants are (input, output) -> bool; all must hold.
+    With spec=, the helper uses the route's wire inputs and declared success
+    contract. An optional input_strategy then produces RequestSample mappings.
+    Optional invariants receive the input and the decoded response.
     """
+    if spec is not None:
+        if any(
+            value is not None for value in (method, path, output_model, path_params)
+        ):
+            raise TypeError(
+                "use spec= or the model-based method, path, and output options"
+            )
+        _test_spec(client, spec, input_strategy, validate_response, invariants)
+        return
+    if method is None or path is None or input_strategy is None or output_model is None:
+        raise TypeError(
+            "provide spec= or method, path, input_strategy, and output_model"
+        )
+    route_method, route_path, response_model = method, path, output_model
     path_params = path_params or {}
     path_params_from_template = {
         k: (path_params.get(k) or "placeholder") for k in _parse_path_params(path)
@@ -170,30 +403,28 @@ def test_endpoint(
     @given(input_strategy)
     def _run(input_instance: BaseModel) -> None:
         data = input_instance.model_dump()
-        url = path
+        url = route_path
         for key, val in path_params_from_template.items():
             url = url.replace("{" + key + "}", str(val))
-        if method.upper() == "GET":
+        if route_method.upper() == "GET":
             from urllib.parse import urlencode
 
             query = urlencode(data)
             url = f"{url}?{query}" if query else url
             r = client.get(url)
-        elif method.upper() in ("POST", "PUT", "PATCH"):
-            r = client.request(method.upper(), url, json=data)
-        elif method.upper() == "DELETE":
+        elif route_method.upper() in ("POST", "PUT", "PATCH"):
+            r = client.request(route_method.upper(), url, json=data)
+        elif route_method.upper() == "DELETE":
             r = client.delete(url)
         else:
-            raise ValueError(f"Unsupported method {method}")
+            raise ValueError(f"Unsupported method {route_method}")
         try:
             assert r.status_code in (200, 201, 204), (r.status_code, r.text)
             if r.status_code == 204:
                 return
             body = r.json()
             if validate_response:
-                from pydantic import TypeAdapter
-
-                adapter: TypeAdapter[Any] = TypeAdapter(output_model)
+                adapter: TypeAdapter[Any] = TypeAdapter(response_model)
                 adapter.validate_python(body)
             for inv in invariants:
                 assert inv(input_instance, body), f"Invariant failed: {inv}"
@@ -205,13 +436,13 @@ def test_endpoint(
                 else data
             )
             curl_s = _repro_curl(
-                method.upper(),
+                route_method.upper(),
                 url,
-                data_serializable if method.upper() != "GET" else None,
+                data_serializable if route_method.upper() != "GET" else None,
             )
             py_s = _repro_python(
-                method.upper(),
-                path,
+                route_method.upper(),
+                route_path,
                 path_params_from_template,
                 data_serializable,
             )

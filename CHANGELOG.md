@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Infer requests and generated responses from typed route signatures. Accept
+  FastAPI dependencies, response model overrides, and declared success statuses.
+- Reuse scoped OAuth guards and named security-profile policies on simulated
+  and native FastAPI routes.
+- Export fixtures with wire request samples and run property tests against a
+  route spec's request bindings and public response contract.
+
+### Fixed
+
+- Prepare stateful write responses before committing records. Document the
+  empty 204 actually returned by stateful DELETE.
+- Correct grouped query aliases and OpenAPI parameters on FastAPI 0.115.0.
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

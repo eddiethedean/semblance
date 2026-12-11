@@ -1,0 +1,13 @@
+{
+  "POST /orders/{order_id}/items": {
+    "path": {"order_id": 42},
+    "query": {"notify": true},
+    "json": {"item": {"sku": "widget-01"}}
+  },
+  "GET /sandbox/status": {
+    "headers": {"X-Tenant": "sandbox"}
+  },
+  "GET /lookup/{id}": {
+    "path": {"id": 42}
+  }
+}

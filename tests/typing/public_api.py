@@ -1,9 +1,10 @@
 """Static consumer checks for typing information shipped in package wheels."""
 
 import random
-from typing import Any, assert_type
+from typing import Annotated, Any, assert_type
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, FastAPI, Query, Response, Security
+from pydantic import BaseModel
 
 from semblance import (
     LinkProtocol,
@@ -26,6 +27,7 @@ from semblance.oauth_http import (
     OAuthResponseFormatter,
     create_oauth_router,
 )
+from semblance.security import Principal, require_oauth
 from semblance_databricks import DatabricksMock
 from semblance_foundry import FoundryMock
 
@@ -88,3 +90,24 @@ class CustomLink:
 
 link_type: type[LinkProtocol] = CustomLink
 register_link(link_type)
+
+
+route_api = SemblanceAPI()
+order_access = require_oauth(create_oauth_router(issuer))
+OrderReader = Annotated[Principal, Security(order_access, scopes=["orders:read"])]
+
+
+class Order(BaseModel):
+    quantity: int
+
+
+@route_api.get("/orders")
+def orders(
+    principal: OrderReader, limit: Annotated[int, Query(gt=0)] = 1
+) -> list[Order]:
+    assert_type(principal, Principal)
+    return [Order(quantity=limit)]
+
+
+assert_type(orders(Principal("fixture")), list[Order])
+assert_type(route_api.mount_into(FastAPI(), "/simulation"), FastAPI)

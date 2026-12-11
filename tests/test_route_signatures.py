@@ -1,0 +1,420 @@
+"""Route contract regressions shared by the development and minimum FastAPI jobs."""
+
+from typing import Annotated
+
+import pytest
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+
+from semblance import FromInput, SemblanceAPI
+from semblance.testing import test_client as make_client
+
+
+class Label(BaseModel):
+    label: Annotated[str, FromInput("label")]
+
+
+class IdResult(BaseModel):
+    id: Annotated[int, FromInput("id")]
+
+
+class CountQuery(BaseModel):
+    limit: int = Field(8, alias="per-page", ge=1, le=20)
+    order: str = Field("newest", min_length=2)
+
+
+class StrictQuery(CountQuery):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Input(BaseModel):
+    label: str = "sample"
+
+
+def test_scalar_and_empty_routes_publish_the_fastapi_contract():
+    api = SemblanceAPI(validate_links=True)
+
+    @api.get("/orders/{id:int}", list_count="limit")
+    def orders(
+        id: Annotated[int, Path(gt=0)], limit: Annotated[int, Query(ge=1, le=20)] = 10
+    ) -> list[IdResult]:
+        raise AssertionError("declaration called")
+
+    @api.get("/empty", status_code=204)
+    def empty() -> None:
+        raise AssertionError("declaration called")
+
+    @api.post("/override", status_code=201, response_model=Label)
+    def override(item: Annotated[Input, Body(embed=True)]) -> "UnusedReturn":  # noqa: F821
+        raise AssertionError("declaration called")
+
+    app = api.as_fastapi()
+    paths = app.openapi()["paths"]
+    client = make_client(app)
+    assert client.get("/orders/0042?limit=3").json() == [{"id": 42}] * 3
+    assert client.get("/orders/42?limit=21").status_code == 422
+    assert (
+        paths["/orders/{id}"]["get"]["parameters"][0]["schema"]["exclusiveMinimum"] == 0
+    )
+    assert paths["/orders/{id}"]["get"]["parameters"][1]["schema"]["default"] == 10
+    assert api.get_spec("/orders/{id:int}", "GET") is not None
+    assert orders.__name__ == "orders"
+    assert client.get("/empty").content == b""
+    assert "requestBody" not in paths["/empty"]["get"]
+    assert "content" not in paths["/empty"]["get"]["responses"]["204"]
+    response = client.post("/override", json={"item": {"label": "saved"}})
+    assert response.status_code == 201
+    assert response.json() == {"label": "saved"}
+    assert "201" in paths["/override"]["post"]["responses"]
+
+
+@pytest.mark.parametrize("with_dependency", [False, True])
+def test_grouped_query_alias_constraints_and_schema(with_dependency):
+    seen = []
+
+    def trace(trace_id: Annotated[str, Query(alias="trace-id")]) -> None:
+        seen.append(trace_id)
+
+    api = SemblanceAPI()
+
+    @api.get(
+        "/items",
+        list_count="limit",
+        dependencies=[Depends(trace)] if with_dependency else [],
+    )
+    def items(filters: Annotated[CountQuery, Query()]) -> list[IdResult]:
+        raise AssertionError("declaration called")
+
+    app = api.as_fastapi()
+    client = make_client(app)
+    trace_query = "&trace-id=test" if with_dependency else ""
+    assert len(client.get(f"/items?per-page=3{trace_query}").json()) == 3
+    assert len(client.get(f"/items?order=oldest{trace_query}").json()) == 8
+    assert client.get(f"/items?per-page=21{trace_query}").status_code == 422
+    if with_dependency:
+        assert seen and all(value == "test" for value in seen)
+    params = {
+        param["name"]: param
+        for param in app.openapi()["paths"]["/items"]["get"]["parameters"]
+    }
+    assert set(params) == (
+        {"per-page", "order", "trace-id"} if with_dependency else {"per-page", "order"}
+    )
+    assert not params["per-page"]["required"]
+    assert params["per-page"]["schema"]["minimum"] == 1
+    assert params["per-page"]["schema"]["maximum"] == 20
+    assert params["per-page"]["schema"]["default"] == 8
+    if with_dependency:
+        assert params["trace-id"]["required"]
+
+
+def test_registration_errors_leave_builder_empty():
+    api = SemblanceAPI()
+
+    def bare(query: CountQuery) -> IdResult: ...
+    def strict(query: Annotated[StrictQuery, Query()]) -> IdResult: ...
+    def wrong_alias(id: Annotated[int, Path(alias="other")]) -> IdResult: ...
+    def absent() -> IdResult: ...
+    def empty() -> None: ...
+    def legacy_missing(guard: "MissingAnnotation") -> "MissingReturn": ...  # noqa: F821
+    def guard(q: int) -> None: ...
+    def ambiguous(label: str, payload: Input) -> Label: ...
+    def both(query: Annotated[str, Query()]) -> Label: ...
+
+    cases = [
+        (api.get("/bare"), bare, "Query"),
+        (api.get("/strict", dependencies=[Depends(guard)]), strict, "extra"),
+        (api.get("/items/{id}"), wrong_alias, "path template"),
+        (api.get("/items/{id}"), absent, "typed path"),
+        (api.get("/empty"), empty, "status_code=204"),
+        (api.get("/reset", status_code=205), absent, "2xx"),
+        (api.get("/bad", response_model=None), absent, "status_code=204"),
+        (api.get("/bad", output=Label, response_model=Label), absent, "choose output"),
+        (api.get("/bad", status_code=204), absent, "empty response"),
+        (
+            api.get("/legacy", input=Input, output=Label),
+            legacy_missing,
+            "parameter 'guard'",
+        ),
+        (api.post("/bad"), ambiguous, "ambiguous simulation field"),
+        (api.get("/bad", input=Input), both, "alongside input="),
+    ]
+    for decorator, declaration, diagnostic in cases:
+        with pytest.raises(TypeError, match=diagnostic):
+            decorator(declaration)
+    assert api.get_endpoint_specs() == []
+
+
+def test_delete_required_optional_embedded_and_legacy_body():
+    api = SemblanceAPI()
+
+    @api.delete("/required")
+    def required(payload: Input) -> Label: ...
+
+    @api.delete("/embedded")
+    def embedded(payload: Annotated[Input, Body(embed=True)]) -> Label: ...
+
+    @api.delete("/optional")
+    def optional(
+        payload: Annotated[Input | None, Body(embed=True)] = None,
+    ) -> Label: ...
+
+    @api.delete("/without", status_code=204)
+    def without() -> None: ...
+
+    @api.delete("/legacy", input=Input)
+    def legacy() -> Label: ...
+
+    app = api.as_fastapi()
+    paths = app.openapi()["paths"]
+    client = make_client(app)
+    assert client.request("DELETE", "/required", json={"label": "hello"}).json() == {
+        "label": "hello"
+    }
+    assert client.delete("/required").status_code == 422
+    assert (
+        client.request("DELETE", "/embedded", json={"label": "hello"}).status_code
+        == 422
+    )
+    assert client.request(
+        "DELETE", "/embedded", json={"payload": {"label": "hello"}}
+    ).json() == {"label": "hello"}
+    assert client.delete("/optional").status_code == 200
+    assert client.request(
+        "DELETE", "/optional", json={"payload": {"label": "hello"}}
+    ).json() == {"label": "hello"}
+    assert (
+        client.delete("/without").status_code
+        == client.delete("/legacy").status_code
+        == 204
+    )
+    assert paths["/required"]["delete"]["requestBody"]["required"]
+    assert paths["/embedded"]["delete"]["requestBody"]["required"]
+    assert not paths["/optional"]["delete"]["requestBody"].get("required", False)
+    assert "requestBody" not in paths["/without"]["delete"]
+
+
+def test_dependency_graph_body_and_mounted_overrides():
+    hits = []
+
+    async def shared(payload: Annotated[Input, Body(embed=True)]) -> str:
+        hits.append(payload.label)
+        return payload.label
+
+    def left(value: Annotated[str, Depends(shared)]) -> str:
+        return value
+
+    def right(value: str = Depends(shared)) -> str:
+        return value
+
+    def guard(tenant: Annotated[str, Header(alias="X-Tenant")]) -> None:
+        if tenant != "sandbox":
+            raise HTTPException(403)
+
+    api = SemblanceAPI()
+
+    @api.post(
+        "/items",
+        dependencies=[
+            Depends(left),
+            Depends(right),
+            Depends(shared, use_cache=False),
+            Depends(guard),
+        ],
+    )
+    def items() -> IdResult:
+        raise AssertionError("declaration called")
+
+    def other(input: Annotated[Input, Body()]) -> None: ...
+    def own(payload: Input) -> Label: ...
+
+    with pytest.raises(TypeError, match=r"single JSON body.*shared.payload"):
+        api.post("/bad", dependencies=[Depends(left)])(own)
+    with pytest.raises(
+        TypeError, match=r"single JSON body.*shared.payload.*other.input"
+    ):
+        api.post("/bad", dependencies=[Depends(left), Depends(other)])(items)
+
+    parent = FastAPI()
+    child = api.mount_into(parent, "/simulation")
+    parent.dependency_overrides[guard] = lambda: None
+    app_path = "/simulation/items"
+    client = make_client(parent)
+    assert client.post(app_path, json={"payload": {"label": "sent"}}).status_code == 422
+    assert (
+        client.post(
+            app_path, headers={"X-Tenant": "other"}, json={"payload": {"label": "sent"}}
+        ).status_code
+        == 403
+    )
+    hits.clear()
+    child.dependency_overrides[guard] = lambda: None
+    assert client.post(app_path, json={"payload": {"label": "sent"}}).status_code == 200
+    assert hits == ["sent", "sent"]
+    child.dependency_overrides.clear()
+    assert client.post(app_path).status_code == 422
+    operation = child.openapi()["paths"]["/items"]["post"]
+    assert operation["requestBody"]["required"]
+    assert operation["parameters"][0]["name"] == "X-Tenant"
+    spec = api.get_spec("/items", "POST")
+    assert spec is not None and spec.input_model.model_fields == {}
+
+
+class Order(BaseModel):
+    order_id: Annotated[int, FromInput("order_id")] = Field(serialization_alias="id")
+    label: Annotated[str, FromInput("label")]
+
+
+class OrderInput(Input):
+    order_id: int
+
+
+def test_stateful_collection_identity_and_converter_round_trip():
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders", status_code=201)
+    def create(payload: OrderInput) -> Order: ...
+
+    @api.get("/orders/{order_id:int}")
+    def get(order_id: Annotated[int, Path(gt=0)]) -> Order: ...
+
+    @api.patch("/orders/{order_id:int}", status_code=202)
+    def patch(order_id: int, payload: Input) -> Order: ...
+
+    @api.delete("/orders/{order_id:int}", status_code=204)
+    def delete(order_id: int) -> None: ...
+
+    @api.get("/orders")
+    def ls() -> list[Order]: ...
+
+    client = make_client(api.as_fastapi())
+    assert (
+        client.post("/orders", json={"order_id": 0, "label": "bad"}).status_code == 422
+    )
+    assert client.get("/orders").json() == []
+    response = client.post("/orders", json={"order_id": 42, "label": "first"})
+    assert response.status_code == 201 and response.json() == {
+        "id": 42,
+        "label": "first",
+    }
+    assert client.get("/orders/42").json() == response.json()
+    duplicate = client.post("/orders", json={"order_id": 42, "label": "duplicate"})
+    assert duplicate.status_code == 409
+    assert client.get("/orders/42").json() == response.json()
+    patched = client.patch("/orders/0042", json={"label": "second"})
+    assert patched.status_code == 202 and patched.json() == {
+        "id": 42,
+        "label": "second",
+    }
+    assert client.get("/orders/42").json() == patched.json()
+    assert client.delete("/orders/0042").content == b""
+    assert client.get("/orders").json() == []
+
+
+def test_stateful_id_validation_and_serialization_happen_before_commit():
+    class Fragile(BaseModel):
+        id: int = 42
+        label: Annotated[str, FromInput("label")]
+
+        @field_serializer("label")
+        def serialize_label(self, value: str) -> str:
+            if value == "fail":
+                raise ValueError("cannot serialize")
+            return value
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/records")
+    def create(payload: Input) -> Fragile: ...
+    @api.get("/records/{id}")
+    def get(id: int) -> Fragile: ...
+    @api.get("/records")
+    def ls() -> list[Fragile]: ...
+    @api.put("/records/{id}")
+    def put(id: int, payload: Input) -> Fragile: ...
+    @api.patch("/records/{id}")
+    def patch(id: int, payload: Input) -> Fragile: ...
+
+    client = make_client(api.as_fastapi(), raise_server_exceptions=False)
+    assert client.post("/records", json={"label": "fail"}).status_code == 500
+    assert client.get("/records").json() == []
+    assert client.put("/records/0042", json={"label": "ok"}).json()["id"] == 42
+    for method in ("PUT", "PATCH"):
+        assert (
+            client.request(method, "/records/0042", json={"label": "fail"}).status_code
+            == 500
+        )
+        assert client.get("/records/42").json() == {"id": 42, "label": "ok"}
+
+
+def test_stateful_id_registration_and_validation():
+    api = SemblanceAPI(stateful=True)
+
+    def no_id() -> Label: ...
+    def with_id(order_id: int) -> Order: ...
+    def list_out() -> list[Order]: ...
+    def empty() -> None: ...
+
+    default = "stateful writes require"
+    for decorator, declaration, match in [
+        (api.put("/orders"), no_id, default),
+        (api.patch("/orders/{order_id}"), lambda: None, "typed path"),
+        (api.post("/orders", status_code=204), empty, default),
+        (api.put("/orders"), list_out, default),
+        (
+            api.patch("/orders/{order_id}", response_model=Label),
+            with_id,
+            "Python field 'order_id'",
+        ),
+    ]:
+        with pytest.raises(TypeError, match=match):
+            decorator(declaration)
+
+    @api.post("/orders")
+    def collection() -> Label: ...
+
+    api.get("/orders/{order_id:int}")(with_id)
+    assert (
+        "response model must declare 'order_id'" in api._collection_identity_errors()[0]
+    )
+    with pytest.raises(ValueError, match="GET /orders/"):
+        api.as_fastapi()
+
+
+def test_legacy_stateful_delete_and_list_response_shapes():
+    api = SemblanceAPI(stateful=True)
+    api.post("/items", input=Input, output=list[IdResult])(lambda: None)
+    api.post("/items/{id}", input=Input, output=IdResult)(lambda: None)
+    api.get("/items", input=Input, output=list[IdResult])(lambda: None)
+    api.delete("/items/{id}", input=Input, output=IdResult)(lambda: None)
+    app = api.as_fastapi()
+    client = make_client(app)
+    assert client.post("/items", json={}).status_code == 200
+    assert client.get("/items").json() == []
+    assert client.post("/items/42", json={}).json() == {"id": 42}
+    response = client.delete("/items/42")
+    assert response.status_code == 204 and response.content == b""
+    assert client.get("/items").json() == []
+    responses = app.openapi()["paths"]["/items/{id}"]["delete"]["responses"]
+    assert "200" not in responses and "content" not in responses["204"]
+
+
+def test_stateful_rejects_identity_changed_by_output_model_validation():
+    class ChangedId(BaseModel):
+        id: int
+
+        @field_validator("id")
+        @classmethod
+        def change_id(cls, value: int) -> int:
+            return value + 1
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.put("/records/{id}")
+    def put(id: int) -> ChangedId: ...
+    @api.get("/records")
+    def ls() -> list[ChangedId]: ...
+
+    client = make_client(api.as_fastapi())
+    assert client.put("/records/42").status_code == 422
+    assert client.get("/records").json() == []

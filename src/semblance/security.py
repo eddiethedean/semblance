@@ -16,9 +16,13 @@ from time import monotonic
 from types import MappingProxyType
 from typing import Any, Literal, NoReturn
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.dependencies.models import Dependant
+from fastapi.encoders import jsonable_encoder
+from fastapi.security.base import SecurityBase
 from pydantic import BaseModel, ValidationError
 
+from semblance._routing import api_routes, dependency_graph, dependency_scopes
 from semblance.authorization import authorization_credential
 from semblance.oauth import OAuthEngine
 from semblance.security_controls import ControlDenied, Controls, ControlsRuntime
@@ -390,6 +394,147 @@ class SecurityProfile:
 
     def policy_for(self, operation: str) -> SecurityPolicy | None:
         return self.operations.get(_normalized_operation(operation), self.default)
+
+    def require(self, operation: str) -> Callable[[Request], Principal]:
+        """Select a configured policy for use with FastAPI Depends or Security."""
+        operation = _normalized_operation(operation)
+        if operation not in self.operations:
+            raise ValueError(f"{operation}: no operation policy is configured")
+        selection = _PolicySelection(self, operation)
+
+        def verify(request: Request) -> Principal:
+            context = getattr(request.state, "security_context", None)
+            selected = getattr(request.state, "_semblance_policy", None)
+            runtime = getattr(request.state, "_semblance_verified_runtime", None)
+            installed = (
+                getattr(request.app.state, "security_runtime", None),
+                getattr(request.app.state, "security", None),
+            )
+            if (
+                not isinstance(runtime, SecurityRuntime)
+                or runtime.profile is not self
+                or not any(runtime is engine for engine in installed)
+            ):
+                raise SecurityError(500, "operation_policy_wiring")
+            if (
+                not isinstance(context, SecurityContext)
+                or context.operation != operation
+                or not isinstance(selected, _PolicySelection)
+                or selected.profile is not self
+                or selected.operation != operation
+            ):
+                raise SecurityError(500, "operation_policy_wiring")
+            policy = selected.effective_policy()
+            if context.policy != policy or not runtime._operation_granted(
+                context, policy
+            ):
+                raise SecurityError(500, "operation_policy_wiring")
+            return context.principal
+
+        verify._semblance_policy = selection  # type: ignore[attr-defined]
+        return verify
+
+
+def require_oauth(router: APIRouter) -> Callable[..., Awaitable[Principal]]:
+    """Require a live OAuth access token and any scopes declared with Security."""
+    from semblance._oauth_dependency import OAuthGuard
+
+    return OAuthGuard(router)
+
+
+@dataclass(frozen=True)
+class _PolicySelection:
+    profile: SecurityProfile
+    operation: str
+    scopes: frozenset[str] = frozenset()
+
+    def validate(self, profile: SecurityProfile | None, operation: str) -> None:
+        if self.profile is not profile or self.operation != operation:
+            raise TypeError(
+                f"{operation}: use the configured security profile and its matching operation key"
+            )
+        self.effective_policy()
+
+    def effective_policy(self) -> SecurityPolicy:
+        policy = self.profile.operations[self.operation]
+        if not self.scopes:
+            return policy
+        alternatives = policy.alternatives()
+        scoped_schemes = {
+            name
+            for name, scheme in self.profile.schemes.items()
+            if scheme.kind in {"oauth", "bearer"}
+            or (scheme.schema() or {}).get("type") in {"oauth2", "openIdConnect"}
+        }
+        if not alternatives or any(
+            not scoped_schemes.intersection(requirement.schemes)
+            for requirement in alternatives
+        ):
+            raise TypeError(
+                f"{self.operation}: every credential alternative must enforce OAuth scopes"
+            )
+        return replace(policy, scopes=policy.scopes | self.scopes)
+
+
+def _policy_selection(graph: Dependant, operation: str) -> _PolicySelection | None:
+    selections = [
+        replace(selection, scopes=frozenset(dependency_scopes(node)))
+        for node in dependency_graph(graph)
+        if isinstance(
+            selection := getattr(node.call, "_semblance_policy", None), _PolicySelection
+        )
+    ]
+    if len(selections) > 1:
+        raise TypeError(
+            f"{operation}: declare one Semblance operation policy dependency"
+        )
+    return selections[0] if selections else None
+
+
+def _requires_resource(policy: SecurityPolicy | None) -> bool:
+    return policy is not None and any(
+        value is not None
+        for value in (
+            policy.owner_field,
+            policy.tenant_field,
+            policy.grant_field,
+            policy.resource_check,
+        )
+    )
+
+
+def _guard_requirements(
+    graph: Dependant,
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    schemas: dict[str, Any] = {}
+    requirements: dict[str, list[str]] = {}
+    for node in dependency_graph(graph):
+        guard = node.call
+        if not isinstance(guard, SecurityBase) or not getattr(
+            guard, "auto_error", True
+        ):
+            continue
+        name = guard.scheme_name
+        schema = jsonable_encoder(guard.model, by_alias=True, exclude_none=True)
+        if name in schemas and schemas[name] != schema:
+            raise TypeError(f"conflicting OpenAPI security scheme {name!r}")
+        schemas[name] = schema
+        scopes = (
+            dependency_scopes(node)
+            if schema["type"] in {"oauth2", "openIdConnect"}
+            else []
+        )
+        requirements[name] = sorted(set(requirements.get(name, ())) | set(scopes))
+    return schemas, requirements
+
+
+def _and_requirements(
+    policy: dict[str, list[str]], guards: dict[str, list[str]]
+) -> dict[str, list[str]]:
+    return {
+        name: sorted(set(policy.get(name, ())) | set(guards.get(name, ())))
+        for name in dict.fromkeys((*policy, *guards))
+    }
 
 
 def _normalized_operation(operation: str) -> str:
@@ -824,10 +969,18 @@ class SecurityRuntime:
         *,
         request_id: str | None = None,
         verifiers: Mapping[str, CredentialVerifier] | None = None,
+        _selection: _PolicySelection | None = None,
     ) -> SecurityContext:
         """Run request guards, identify the caller, and check operation grants."""
         operation = _normalized_operation(operation)
-        policy = self.profile.policy_for(operation)
+        request.state._semblance_verified_runtime = None
+        request.state._semblance_policy = _selection
+        policy: SecurityPolicy | None
+        if _selection is not None:
+            _selection.validate(self.profile, operation)
+            policy = _selection.effective_policy()
+        else:
+            policy = self.profile.policy_for(operation)
         ctx = SecurityContext(operation, request_id, policy=policy)
         request.state.security_context = ctx
         try:
@@ -872,6 +1025,7 @@ class SecurityRuntime:
                 raise SecurityError(401, exc.reason, self._challenge(policy)) from None
             raise
         self._record(ctx, 200, "operation_allowed")
+        request.state._semblance_verified_runtime = self
         return ctx
 
     @classmethod
@@ -1081,15 +1235,23 @@ class SecurityRuntime:
 
         def openapi() -> dict[str, Any]:
             schema = original()
-            schemas: dict[str, Any] = {}
+            profiles: dict[str, Any] = {}
             for name, scheme in self.profile.schemes.items():
                 generated = scheme.schema()
                 if generated is not None:
-                    schemas[name] = generated
-            if schemas:
-                schema.setdefault("components", {}).setdefault(
-                    "securitySchemes", {}
-                ).update(schemas)
+                    profiles[name] = generated
+            schemas = schema.setdefault("components", {}).setdefault(
+                "securitySchemes", {}
+            )
+            for name, generated in profiles.items():
+                if name in schemas and schemas[name] != generated:
+                    raise TypeError(f"conflicting OpenAPI security scheme {name!r}")
+                schemas[name] = generated
+            routes = {
+                (method, route.path_format): route
+                for route in api_routes(app.routes)
+                for method in route.methods or ()
+            }
             for path, operations in schema.get("paths", {}).items():
                 for method, operation in operations.items():
                     if method not in {
@@ -1104,28 +1266,51 @@ class SecurityRuntime:
                     }:
                         continue
                     verb = method.upper()
-                    template = (route_templates or {}).get((verb, path), path)
+                    route = routes.get((verb, path))
+                    template = (route_templates or {}).get(
+                        (verb, path), route.path if route is not None else path
+                    )
                     if applies_to is not None and not applies_to(verb, template):
                         continue
-                    policy = self.profile.policy_for(f"{verb} {template}")
+                    key = f"{verb} {template}"
+                    selection = (
+                        _policy_selection(route.dependant, key)
+                        if route is not None
+                        else None
+                    )
+                    if selection is not None:
+                        selection.validate(self.profile, key)
+                    policy = (
+                        selection.effective_policy()
+                        if selection is not None
+                        else self.profile.policy_for(key)
+                    )
                     if policy is None:
                         continue
+                    guard_schemas, guards = (
+                        _guard_requirements(route.dependant)
+                        if route is not None
+                        else ({}, {})
+                    )
+                    for name, generated in guard_schemas.items():
+                        if name in schemas and schemas[name] != generated:
+                            raise TypeError(
+                                f"{key}: conflicting OpenAPI security scheme {name!r}"
+                            )
                     alternatives = policy.alternatives()
                     requirements: list[dict[str, list[str]]] = []
                     unrepresentable: list[list[str]] = []
                     for alternative in alternatives:
-                        if any(name not in schemas for name in alternative.schemes):
+                        if any(name not in profiles for name in alternative.schemes):
                             unrepresentable.append(list(alternative.schemes))
                             continue
-                        requirements.append(
-                            {
-                                name: sorted(policy.scopes)
-                                if schemas[name].get("type")
-                                in {"oauth2", "openIdConnect"}
-                                else []
-                                for name in alternative.schemes
-                            }
-                        )
+                        requirement = {
+                            name: sorted(policy.scopes)
+                            if profiles[name].get("type") in {"oauth2", "openIdConnect"}
+                            else []
+                            for name in alternative.schemes
+                        }
+                        requirements.append(_and_requirements(requirement, guards))
                     if requirements:
                         operation["security"] = requirements
                     else:
@@ -1151,6 +1336,8 @@ class SecurityRuntime:
                             for projection in policy.response_projections
                         ],
                     }
+                    if guards:
+                        metadata["requiredGuards"] = guards
                     operation["x-semblance-security"] = metadata
                     if not alternatives:
                         metadata["denyAll"] = True
@@ -1169,6 +1356,10 @@ class SecurityRuntime:
                         operation["description"] = (
                             f"{description}\n\n{note}" if description else note
                         )
+            if not schemas:
+                schema["components"].pop("securitySchemes", None)
+                if not schema["components"]:
+                    schema.pop("components")
             return schema
 
         app.openapi = openapi  # type: ignore[method-assign]
