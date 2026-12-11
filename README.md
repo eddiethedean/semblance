@@ -1,4 +1,4 @@
-# <img src="https://raw.githubusercontent.com/eddiethedean/semblance/c13ef302963ebb13108de23c17ce28ec86fe0f8f/docs/assets/semblance-mark.svg" alt="" width="28" height="28"> Semblance
+# <img src="https://raw.githubusercontent.com/eddiethedean/semblance/c13ef302963ebb13108de23c17ce28ec86fe0f8f/docs/assets/semblance-mark.svg" alt="" width="28" height="28">&nbsp;Semblance
 
 [![CI](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eddiethedean/semblance/actions/workflows/ci.yml) [![PyPI version](https://img.shields.io/pypi/v/semblance.svg)](https://pypi.org/project/semblance/) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/eddiethedean/semblance/blob/main/pyproject.toml)
 
