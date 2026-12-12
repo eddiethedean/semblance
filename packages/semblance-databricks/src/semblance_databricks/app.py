@@ -7,6 +7,7 @@ from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
+from threading import Lock
 from typing import Any, Self
 
 from fastapi import FastAPI
@@ -49,6 +50,7 @@ class DatabricksMock:
     def __init__(self, config: DatabricksMockConfig | None = None) -> None:
         self.config = config or DatabricksMockConfig()
         self.state = DatabricksState(seed=self.config.seed)
+        self._dbfs_write_lock = Lock()
         self.page_token_codec = PageTokenCodec(token_secret(self.config.seed))
         self._rng = random.Random(self.config.seed)
         self._oauth = (

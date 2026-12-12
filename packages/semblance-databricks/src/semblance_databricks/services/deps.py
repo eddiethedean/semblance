@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from _thread import LockType
 from typing import Protocol, cast
 
 from fastapi import Request
@@ -16,6 +17,7 @@ class DatabricksMockLike(Protocol):
     config: DatabricksMockConfig
     state: DatabricksState
     page_token_codec: PageTokenCodec
+    _dbfs_write_lock: LockType
 
     def tick(self) -> None: ...
 
