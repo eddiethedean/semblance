@@ -340,6 +340,76 @@ class TestPutPatchDelete:
         assert response.status_code == 200
         assert response.json() == {"id": 23, "note": "initialized"}
 
+    @pytest.mark.parametrize("wire_key", ["id", "wireId"])
+    def test_path_merge_exposes_path_values_to_before_validators(self, wire_key):
+        class ItemInput(BaseModel):
+            id: int = Field(default=0, alias=wire_key)
+            label: str = ""
+
+            @model_validator(mode="before")
+            @classmethod
+            def derive_label(cls, values):
+                return {**values, "label": f"item-{values[wire_key]}"}
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            label: Annotated[str, FromInput("label")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post("/items/23", json={wire_key: 17})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "label": "item-23"}
+
+    def test_path_merge_replays_defaults_before_after_validators_transform_them(self):
+        serials = count(1)
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            label: str = Field(default_factory=lambda: f"blue-{next(serials)}")
+
+            @model_validator(mode="after")
+            def decorate(self) -> Self:
+                self.label += "!"
+                return self
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            label: Annotated[str, FromInput("label")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post("/items/23", json={})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "label": "blue-1!"}
+        assert next(serials) == 2
+
+    def test_path_merge_replays_nested_default_factories(self):
+        serials = count(1)
+
+        class Details(BaseModel):
+            serial: int = Field(default_factory=lambda: next(serials))
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            details: list[Details]
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            details: Annotated[list[dict[str, int]], FromInput("details")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"details": [{}, {}]}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "details": [{"serial": 1}, {"serial": 2}]}
+        assert next(serials) == 3
+
     @pytest.mark.parametrize("method", ["get", "delete"])
     def test_invalid_path_model_returns_422(self, method):
         api = SemblanceAPI()
