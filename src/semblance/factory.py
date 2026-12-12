@@ -9,7 +9,7 @@ outputs. Handles nested models, ComputedFrom, filter_by, and determinism via see
 from collections.abc import Callable
 from copy import deepcopy
 from random import Random
-from typing import Any, TypeVar, cast, get_origin
+from typing import TYPE_CHECKING, Any, TypeVar, cast, get_origin
 
 from polyfactory.factories.base import BaseFactory
 from polyfactory.factories.pydantic_factory import ModelFactory
@@ -20,6 +20,9 @@ from starlette.requests import Request
 
 from semblance.pagination import DEFAULT_MAX_GENERATION_ATTEMPTS, PaginatedResponse
 from semblance.resolver import _NestedList, get_output_model_for_type, resolve_overrides
+
+if TYPE_CHECKING:
+    from polyfactory.factories.base import BuildContext
 
 
 class ListGenerationLimitError(ValueError):
@@ -89,13 +92,15 @@ def _build_with_computed(
     build_kwargs: dict[str, Any] | None = None,
 ) -> BaseModel:
     rest, computed = _split_computed(overrides)
-    resolved = _evaluate_overrides(rest, output_model, seed=seed)
+    kwargs = dict(build_kwargs or {})
+    resolved = _evaluate_overrides(
+        rest, output_model, seed, kwargs.get("_build_context")
+    )
     if factory_class is None:
         factory_class = ModelFactory.create_factory(output_model)
     if seed is not None:
         factory_class.seed_random(seed)
     fields = _factory_fields(output_model, factory_class) if overrides else {}
-    kwargs = dict(build_kwargs or {})
     kwargs.update((fields[name].name, value) for name, value in resolved.items())
     if not computed:
         return factory_class.build(**kwargs)
@@ -132,7 +137,11 @@ _FactoryModel = TypeVar("_FactoryModel")
 
 
 def _build_nested_list(
-    output_model: type[BaseModel], name: str, spec: _NestedList, seed: int | None
+    output_model: type[BaseModel],
+    name: str,
+    spec: _NestedList,
+    seed: int | None,
+    build_context: "BuildContext | None",
 ) -> Any:
     """Keep Polyfactory's list and union selection and wrap its item factories."""
     item_overrides: dict[type[BaseModel], dict[str, Any]] = {}
@@ -181,26 +190,42 @@ def _build_nested_list(
 
     if seed is not None:
         ListFactory.seed_random(seed)
-    return ListFactory.get_field_value(_factory_fields(output_model, ListFactory)[name])
+    field = _factory_fields(output_model, ListFactory)[name]
+    if build_context is None:  # Older Polyfactory versions lack this keyword.
+        return ListFactory.get_field_value(field)
+    return ListFactory.get_field_value(field, build_context=build_context)
 
 
 def _evaluate_overrides(
     overrides: dict[str, Any],
     output_model: type[BaseModel],
-    seed: int | None = None,
+    seed: int | None,
+    build_context: "BuildContext | None",
 ) -> dict[str, Any]:
     """Replace callables and nested specs in overrides with their resolved values."""
     result: dict[str, Any] = {}
     list_seeds = Random(seed) if seed is not None else None
 
+    # Overrides run before Polyfactory records the enclosing model. Mirror that
+    # step on a copy so recursive fields see their ancestors but not siblings.
+    nested_kwargs = None
+    if hasattr(ModelFactory, "_get_build_context"):
+        build_context = ModelFactory._get_build_context(build_context)
+        build_context["seen_models"].add(output_model)
+        nested_kwargs = {"_build_context": build_context}
+
     for key, value in overrides.items():
         if isinstance(value, dict) and "_nested" in value and "_overrides" in value:
             nested_model = value["_nested"]
             nested_overrides = value["_overrides"]
-            result[key] = _build_with_computed(nested_model, nested_overrides, seed)
+            result[key] = _build_with_computed(
+                nested_model, nested_overrides, seed, build_kwargs=nested_kwargs
+            )
         elif isinstance(value, _NestedList):
             list_seed = list_seeds.getrandbits(64) if list_seeds is not None else None
-            items = _build_nested_list(output_model, key, value, list_seed)
+            items = _build_nested_list(
+                output_model, key, value, list_seed, build_context
+            )
             if items is not Null:
                 result[key] = items
         elif callable(value) and not isinstance(value, type):

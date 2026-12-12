@@ -301,6 +301,43 @@ def test_recursive_nested_list_still_uses_factory_cycle_breaking():
     assert model.model_dump() == {"items": [{"name": "Blue", "children": []}]}
 
 
+def test_linked_nonempty_list_breaks_optional_parent_cycle():
+    class Child(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        parent: "Parent | None" = None
+
+    class Parent(BaseModel):
+        children: list[Child] = Field(min_length=1, max_length=1)
+
+    Child.model_rebuild()
+    api = SemblanceAPI(seed=42, validate_links=True)
+    api.post("/group", input=UserQuery, output=Parent)(lambda: None)
+
+    with make_client(api.as_fastapi(), raise_server_exceptions=False) as client:
+        response = client.post("/group", json={"name": "Blue"})
+    assert response.status_code == 200
+    assert response.json() == {"children": [{"label": "Blue", "parent": None}]}
+
+
+def test_linked_list_keeps_ancestors_across_nested_models():
+    class Leaf(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        root: "Root | None" = None
+
+    class Branch(BaseModel):
+        leaf: Leaf
+
+    class Root(BaseModel):
+        branches: list[Branch] = Field(min_length=1, max_length=1)
+
+    Leaf.model_rebuild()
+    Branch.model_rebuild()
+    result = build_one(Root, UserQuery, UserQuery(name="Blue"), seed=42)
+    assert result.model_dump() == {
+        "branches": [{"leaf": {"label": "Blue", "root": None}}]
+    }
+
+
 def test_computed_from_generated_sibling():
     class Out(BaseModel):
         name: Annotated[str, FromInput("name")]
