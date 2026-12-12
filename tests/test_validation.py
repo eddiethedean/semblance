@@ -62,6 +62,30 @@ def test_as_fastapi_raises_on_invalid_from_input():
     assert "/users" in msg
 
 
+def test_validate_specs_checks_every_branch_of_a_list_and_model_union():
+    class Query(BaseModel):
+        name: str
+
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+
+    class Summary(BaseModel):
+        title: Annotated[str, FromInput("name")]
+
+    class Alternate(BaseModel):
+        detail: Annotated[str, FromInput("missing")]
+
+    class Output(BaseModel):
+        value: list[Item] | Summary | Alternate
+
+    api = SemblanceAPI()
+    api.get("/group", input=Query, output=Output)(lambda: None)
+    errors = validate_specs(api.get_endpoint_specs())
+    assert len(errors) == 1
+    assert "value.detail" in errors[0]
+    assert "missing" in errors[0]
+
+
 def test_validate_specs_valid_computed_from():
     class Query(BaseModel):
         first: str = "a"

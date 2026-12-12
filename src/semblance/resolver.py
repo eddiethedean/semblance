@@ -54,22 +54,6 @@ def _make_random_datetime_closure(
     return fn
 
 
-def _get_nested_model(field_annotation: object) -> type[BaseModel] | None:
-    """Extract BaseModel from field annotation (handles Optional[BaseModel])."""
-    origin = get_origin(field_annotation)
-    if origin is list:
-        return None
-    if origin is not None:
-        args = getattr(field_annotation, "__args__", ())
-        for arg in args:
-            if isinstance(arg, type) and issubclass(arg, BaseModel):
-                return arg
-        return None
-    if isinstance(field_annotation, type) and issubclass(field_annotation, BaseModel):
-        return field_annotation
-    return None
-
-
 def _annotation_variants(annotation: object) -> tuple[object, ...]:
     origin = get_origin(annotation)
     if origin is Annotated:
@@ -81,6 +65,23 @@ def _annotation_variants(annotation: object) -> tuple[object, ...]:
             for variant in _annotation_variants(arg)
         )
     return (annotation,)
+
+
+def _has_list_variant(annotation: object) -> bool:
+    return any(
+        get_origin(variant) is list for variant in _annotation_variants(annotation)
+    )
+
+
+def _get_nested_models(annotation: object) -> tuple[type[BaseModel], ...]:
+    """Get direct model branches, including each one in a list/model union."""
+    models = tuple(
+        variant
+        for variant in _annotation_variants(annotation)
+        if isinstance(variant, type) and issubclass(variant, BaseModel)
+    )
+    # Existing model-only fields are resolved using their first model.
+    return models if _has_list_variant(annotation) else models[:1]
 
 
 def _get_list_item_models(annotation: object) -> tuple[type[BaseModel], ...]:
@@ -98,8 +99,8 @@ def _get_list_item_models(annotation: object) -> tuple[type[BaseModel], ...]:
 
 
 @dataclass(frozen=True)
-class _NestedList:
-    item_models: frozenset[type[BaseModel]]
+class _NestedListField:
+    models: frozenset[type[BaseModel]]
     resolve: Callable[[type[BaseModel], int | None], dict[str, Any]]
 
 
@@ -113,10 +114,9 @@ def _has_output_links(
         if get_field_metadata(model, name) is not None:
             return True
         annotation = field_info.annotation or object
-        nested_models = _get_list_item_models(annotation)
-        nested = _get_nested_model(annotation)
-        if nested is not None:
-            nested_models += (nested,)
+        nested_models = _get_list_item_models(annotation) + _get_nested_models(
+            annotation
+        )
         if any(_has_output_links(model, ancestors) for model in nested_models):
             return True
     return False
@@ -181,16 +181,17 @@ def resolve_overrides(
                     raise HTTPException(status_code=500, detail="Fixture miss") from exc
             continue
 
-        if meta is None:
-            annotation = output_model.model_fields[name].annotation or object
-            item_models = frozenset(
+        annotation = output_model.model_fields[name].annotation or object
+        nested_models = _get_nested_models(annotation)
+        if meta is None and _has_list_variant(annotation):
+            linked_models = frozenset(
                 model
-                for model in _get_list_item_models(annotation)
+                for model in _get_list_item_models(annotation) + nested_models
                 if _has_output_links(model, ancestors)
             )
-            if item_models:
+            if linked_models:
 
-                def resolve_items(
+                def resolve_variant(
                     model: type[BaseModel], item_seed: int | None
                 ) -> dict[str, Any]:
                     return resolve_overrides(
@@ -202,13 +203,12 @@ def resolve_overrides(
                         ancestors=ancestors,
                     )
 
-                overrides[name] = _NestedList(item_models, resolve_items)
-                continue
+                overrides[name] = _NestedListField(linked_models, resolve_variant)
+            continue
 
-        field_info = output_model.model_fields.get(name)
-        if field_info is not None:
-            nested_model = _get_nested_model(field_info.annotation or object)
-            if nested_model is not None and nested_model not in ancestors:
+        if nested_models:
+            nested_model = nested_models[0]
+            if nested_model not in ancestors:
                 nested_overrides = resolve_overrides(
                     nested_model,
                     input_model,

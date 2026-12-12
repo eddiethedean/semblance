@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from polyfactory.factories.pydantic_factory import ModelFactory
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI
 from semblance.factory import (
@@ -251,6 +251,59 @@ def test_nested_list_resolves_links_in_all_union_variants():
     assert [item.label for item in result.items] == ["Blue"] * 12
 
 
+def test_mixed_list_and_model_union_preserves_links_in_both_branches():
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+
+    class Summary(BaseModel):
+        title: Annotated[str, FromInput("name")]
+
+    class Output(BaseModel):
+        value: list[Item] | Summary
+
+    api = SemblanceAPI(seed=2, validate_links=True)
+    api.get("/group", input=UserQuery, output=Output)(lambda: None)
+    response = make_client(api.as_fastapi()).get("/group", params={"name": "Blue"})
+    assert response.status_code == 200
+    assert response.json() in (
+        {"value": {"title": "Blue"}},
+        {"value": [{"label": "Blue"}]},
+    )
+
+    query = UserQuery(name="Blue")
+    found = set()
+    for seed in range(20):
+        result = build_one(Output, UserQuery, query, seed=seed)
+        found.add(type(result.value))
+        if isinstance(result.value, list):
+            assert result.value == [Item(label="Blue")]
+        else:
+            assert result.value == Summary(title="Blue")
+    assert found == {list, Summary}
+
+
+def test_nested_list_link_values_are_isolated_from_mutating_validators():
+    class Query(BaseModel):
+        tags: list[str]
+
+    class Item(BaseModel):
+        tags: Annotated[list[str], FromInput("tags")]
+
+        @field_validator("tags", mode="before")
+        @classmethod
+        def append_tag(cls, tags):
+            tags.append("x")
+            return tags
+
+    class Output(BaseModel):
+        items: list[Item] = Field(min_length=2, max_length=2)
+
+    query = Query(tags=["one"])
+    result = build_one(Output, Query, query, seed=42)
+    assert result.model_dump() == {"items": [{"tags": ["one", "x"]}] * 2}
+    assert query.tags == ["one"]
+
+
 def test_nested_list_applies_links_with_a_registered_model_factory():
     class Item(BaseModel):
         label: Annotated[str, FromInput("name")]
@@ -271,6 +324,64 @@ def test_nested_list_applies_links_with_a_registered_model_factory():
         result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
         assert result.items == [Item(label="Blue", serial=123)] * 2
         assert ModelFactory._factory_type_mapping[Item] is DefaultFactory
+
+
+def test_nested_list_matches_reordered_factory_fields_by_name_and_alias():
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")] = Field(alias="displayLabel")
+        sequence: int
+
+    class Output(BaseModel):
+        items: list[Item]
+
+    with patch.dict(ModelFactory._factory_type_mapping):
+
+        class ReversedFactory(ModelFactory[Item]):
+            __model__ = Item
+            __set_as_default_factory_for_type__ = True
+            sequence = 123
+
+            @classmethod
+            def get_model_fields(cls):
+                return list(reversed(super().get_model_fields()))
+
+        result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+        assert result.model_dump(by_alias=True) == {
+            "items": [{"displayLabel": "Blue", "sequence": 123}]
+        }
+
+
+def test_nested_list_computes_fields_using_values_from_custom_build():
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        serial: int
+        summary: Annotated[
+            str, ComputedFrom(("label", "serial"), lambda a, b: f"{a} #{b}")
+        ] = Field(alias="display")
+
+        @model_validator(mode="after")
+        def check_summary(self):
+            if self.summary != f"{self.label} #{self.serial}":
+                raise ValueError("summary must match the label and serial")
+            return self
+
+    class Output(BaseModel):
+        items: list[Item] = Field(min_length=2, max_length=2)
+
+    with patch.dict(ModelFactory._factory_type_mapping):
+
+        class CustomFactory(ModelFactory[Item]):
+            __model__ = Item
+            __set_as_default_factory_for_type__ = True
+
+            @classmethod
+            def build(cls, **kwargs):
+                return super().build(serial=123, **kwargs)
+
+        result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+        assert result.model_dump(by_alias=True) == {
+            "items": [{"label": "Blue", "serial": 123, "display": "Blue #123"}] * 2
+        }
 
 
 def test_empty_nested_list_skips_item_resolution(tmp_path):

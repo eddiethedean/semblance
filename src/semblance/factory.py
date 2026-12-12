@@ -19,7 +19,11 @@ from pydantic_core import SchemaValidator, core_schema
 from starlette.requests import Request
 
 from semblance.pagination import DEFAULT_MAX_GENERATION_ATTEMPTS, PaginatedResponse
-from semblance.resolver import _NestedList, get_output_model_for_type, resolve_overrides
+from semblance.resolver import (
+    _NestedListField,
+    get_output_model_for_type,
+    resolve_overrides,
+)
 
 if TYPE_CHECKING:
     from polyfactory.factories.base import BuildContext
@@ -78,9 +82,20 @@ def _model_fields_validator(output_model: type[BaseModel]) -> SchemaValidator:
 def _factory_fields(
     output_model: type[BaseModel], factory: type[BaseFactory[BaseModel]]
 ) -> dict[str, FieldMeta]:
-    # ModelFactory exposes fields in Pydantic order under the input names
-    # it will use when building, including any validation aliases.
-    return dict(zip(output_model.model_fields, factory.get_model_fields(), strict=True))
+    fields = {field.name: field for field in factory.get_model_fields()}
+    if not any(field.alias for field in output_model.model_fields.values()):
+        return fields
+    # Ask the installed Polyfactory version which input names it uses for
+    # aliases. Its standard factory preserves Pydantic's declaration order.
+    standard = ModelFactory.create_factory(
+        output_model, __by_name__=getattr(factory, "__by_name__", False)
+    )
+    names = (field.name for field in standard.get_model_fields())
+    return {
+        name: fields[input_name]
+        for name, input_name in zip(output_model.model_fields, names, strict=True)
+        if input_name in fields
+    }
 
 
 def _build_with_computed(
@@ -98,16 +113,37 @@ def _build_with_computed(
     )
     if factory_class is None:
         factory_class = ModelFactory.create_factory(output_model)
+    if computed:
+        # Run the calculation after the custom build method has supplied its
+        # inputs, before Polyfactory validates the final model.
+        def process_kwargs(
+            cls: type[BaseFactory[BaseModel]], **build_inputs: Any
+        ) -> dict[str, Any]:
+            parent = cast(Any, super(computed_factory, cls))
+            data = parent.process_kwargs(**build_inputs)
+            return _apply_computed(output_model, fields, computed, data)
+
+        computed_factory = factory_class.create_factory(
+            output_model,
+            __set_as_default_factory_for_type__=False,
+            process_kwargs=classmethod(process_kwargs),
+        )
+        factory_class = computed_factory
     if seed is not None:
         factory_class.seed_random(seed)
     fields = _factory_fields(output_model, factory_class) if overrides else {}
     kwargs.update((fields[name].name, value) for name, value in resolved.items())
-    if not computed:
-        return factory_class.build(**kwargs)
+    return factory_class.build(**kwargs)
 
+
+def _apply_computed(
+    output_model: type[BaseModel],
+    fields: dict[str, FieldMeta],
+    computed: dict[str, dict[str, Any]],
+    data: dict[str, Any],
+) -> dict[str, Any]:
     # Keep the original generated inputs for final validation, including when
     # a validator mutates its input.
-    data = factory_class.process_kwargs(**kwargs)
     fields_validator: SchemaValidator | None = None
     try:
         values = dict(output_model.model_validate(deepcopy(data)))
@@ -130,7 +166,7 @@ def _build_with_computed(
             pending_validation.clear()
         data[fields[key].name] = spec["_fn"](*(values[name] for name in dependencies))
         pending_validation.add(key)
-    return output_model.model_validate(data)
+    return data
 
 
 _FactoryModel = TypeVar("_FactoryModel")
@@ -139,12 +175,12 @@ _FactoryModel = TypeVar("_FactoryModel")
 def _build_nested_list(
     output_model: type[BaseModel],
     name: str,
-    spec: _NestedList,
+    spec: _NestedListField,
     seed: int | None,
     build_context: "BuildContext | None",
 ) -> Any:
-    """Keep Polyfactory's list and union selection and wrap its item factories."""
-    item_overrides: dict[type[BaseModel], dict[str, Any]] = {}
+    """Keep Polyfactory's list and union selection and wrap its model factories."""
+    model_overrides: dict[type[BaseModel], dict[str, Any]] = {}
     seed_rng = Random(seed) if seed is not None else None
 
     class ListFactory(ModelFactory[BaseModel]):
@@ -155,7 +191,7 @@ def _build_nested_list(
             cls, model: type[_FactoryModel]
         ) -> type[BaseFactory[_FactoryModel]]:
             native = super()._get_or_create_factory(model)
-            if model not in spec.item_models:
+            if model not in spec.models:
                 return native
 
             item_model = cast(type[BaseModel], model)
@@ -169,14 +205,14 @@ def _build_nested_list(
                 factory_use_construct: bool = False,
                 **kwargs: Any,
             ) -> BaseModel:
-                if item_model not in item_overrides:
-                    item_overrides[item_model] = spec.resolve(item_model, seed)
+                if item_model not in model_overrides:
+                    model_overrides[item_model] = spec.resolve(item_model, seed)
                 if factory_use_construct:
                     kwargs["factory_use_construct"] = True
                 item_seed = seed_rng.getrandbits(64) if seed_rng is not None else None
                 return _build_with_computed(
                     item_model,
-                    item_overrides[item_model],
+                    deepcopy(model_overrides[item_model]),
                     item_seed,
                     factory_class=item_factory,
                     build_kwargs=kwargs,
@@ -221,7 +257,7 @@ def _evaluate_overrides(
             result[key] = _build_with_computed(
                 nested_model, nested_overrides, seed, build_kwargs=nested_kwargs
             )
-        elif isinstance(value, _NestedList):
+        elif isinstance(value, _NestedListField):
             list_seed = list_seeds.getrandbits(64) if list_seeds is not None else None
             items = _build_nested_list(
                 output_model, key, value, list_seed, build_context

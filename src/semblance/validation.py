@@ -21,7 +21,7 @@ from semblance.links import (
 )
 from semblance.resolver import (
     _get_list_item_models,
-    _get_nested_model,
+    _get_nested_models,
     get_output_model_for_type,
 )
 
@@ -52,8 +52,7 @@ def _validate_output_links(
             field_info = output_model.model_fields.get(field_name)
             if field_info is not None:
                 ann = getattr(field_info, "annotation", None)
-                nested = _get_nested_model(ann or object)
-                if nested is not None:
+                for nested in _get_nested_models(ann or object):
                     _validate_output_links(
                         nested,
                         input_model,
