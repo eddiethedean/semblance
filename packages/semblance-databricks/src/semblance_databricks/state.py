@@ -81,6 +81,7 @@ class DatabricksState:
         self.seed = seed
         self.revision = 0
         self.seq = 0
+        self._next_job_id = 1000
         self.clusters: dict[str, ClusterRecord] = {}
         self.jobs: dict[str, JobRecord] = {}
         self.runs: dict[str, RunRecord] = {}
@@ -113,9 +114,22 @@ class DatabricksState:
         self.seq = max(self.seq, n)
         return str(n)
 
+    def allocate_job_id(self) -> str:
+        job_id = self.allocate_numeric_id(self.jobs, self._next_job_id)
+        self._next_job_id = int(job_id) + 1
+        return job_id
+
     def reindex_seq(self) -> None:
-        nums = [int(k) for k in self.jobs if str(k).isdigit()]
-        nums.extend(int(k) for k in self.runs if str(k).isdigit())
+        job_ids = [int(k) for k in self.jobs if str(k).isdigit()]
+        referenced_job_ids = (
+            int(run.job_id)
+            for run in self.runs.values()
+            if run.job_id is not None and run.job_id.isdigit()
+        )
+        self._next_job_id = (
+            max([self._next_job_id - 1, *job_ids, *referenced_job_ids]) + 1
+        )
+        nums = job_ids + [int(k) for k in self.runs if str(k).isdigit()]
         if nums:
             self.seq = max(self.seq, max(nums))
 
@@ -131,6 +145,7 @@ class DatabricksState:
         self.statements.clear()
         self.revision = 0
         self.seq = 0
+        self._next_job_id = 1000
 
     def tick(self) -> None:
         for cluster in self.clusters.values():
