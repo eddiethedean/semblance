@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Callable, Coroutine, Sequence
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from functools import lru_cache, reduce
 from inspect import signature
 from operator import or_
@@ -76,11 +76,22 @@ _CAN_DISABLE_PREBUILT = "_use_prebuilt" in signature(SchemaValidator).parameters
 class _NestedResult:
     value: Any
     snapshot: Any
+    original_state: Any
+
+    @classmethod
+    def capture(cls, value: Any) -> Self:
+        original_state = _validation_key(value)
+        try:
+            snapshot = _copy_validation_value(value, copy_models=True)
+        except Exception:
+            # Copying is optional. User types may explicitly disallow it.
+            snapshot = _MISSING_PATH_INPUT
+        return cls(value, snapshot, original_state)
 
     def replay(self) -> Any:
         # A validator may have returned a canonical instance. Only replace it
         # if an enclosing validator already mutated its initial state.
-        if _validation_key(self.value) == _validation_key(self.snapshot):
+        if _validation_key(self.value) == self.original_state:
             return self.value
         return self.snapshot
 
@@ -158,6 +169,9 @@ def _copy_validation_value(value: Any, *, copy_models: bool = False) -> Any:
             preserve_identity(vars(item))
             preserve_identity(item.model_extra)
             preserve_identity(getattr(item, "__pydantic_private__", None))
+        elif copy_models and is_dataclass(item) and not isinstance(item, type):
+            for field in fields(item):
+                preserve_identity(getattr(item, field.name))
         elif kind is not bytearray:
             memo[id(item)] = item
 
@@ -201,6 +215,8 @@ def _validation_key(value: Any) -> Any:
                 key(item.model_extra),
                 key(getattr(item, "__pydantic_private__", None)),
             )
+        if is_dataclass(item) and not isinstance(item, type):
+            return kind, tuple(key(getattr(item, field.name)) for field in fields(item))
         if kind is dict:
             return kind, tuple((key(k), key(v)) for k, v in item.items())
         if kind in (list, tuple):
@@ -212,7 +228,9 @@ def _validation_key(value: Any) -> Any:
     return key(value)
 
 
-def _reuse_nested_input(schema: core_schema.CoreSchema) -> core_schema.CoreSchema:
+def _reuse_nested_input(
+    schema: core_schema.CoreSchema, schema_id: int
+) -> core_schema.CoreSchema:
     """Reuse native validation results for unchanged nested inputs."""
 
     def validate(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
@@ -228,51 +246,118 @@ def _reuse_nested_input(schema: core_schema.CoreSchema) -> core_schema.CoreSchem
             counterpart = captured.copies.get(id(value))
             source = id(counterpart) if counterpart is not None else None
             result = handler(value)
-            if isinstance(result, (BaseModel, dict, list, tuple, set, frozenset)):
-                snapshot = _copy_validation_value(result, copy_models=True)
-                key = (id(schema), source, content)
+            if isinstance(
+                result, (BaseModel, dict, list, tuple, set, frozenset)
+            ) or is_dataclass(result):
+                key = (schema_id, source, content)
                 captured.nested.setdefault(key, deque()).append(
-                    _NestedResult(result, snapshot)
+                    _NestedResult.capture(result)
                 )
             return result
 
         # The same dictionary may appear more than once, each time with
         # different generated defaults. Consume each result exactly once.
         for source in (id(value), None):
-            queue = captured.nested.get((id(schema), source, content))
+            queue = captured.nested.get((schema_id, source, content))
             if queue:
-                return queue.popleft().replay()
+                result = queue.popleft().replay()
+                if result is not _MISSING_PATH_INPUT:
+                    return result
+                break
         return handler(value)
 
     return core_schema.no_info_wrap_validator_function(validate, schema)
 
 
-def _nested_input_schema(schema: core_schema.CoreSchema) -> core_schema.CoreSchema:
+def _reads_validation_info(
+    node: Any, definitions: dict[str, Any], seen: set[int]
+) -> bool:
+    """Check validation nodes, including referenced models, before caching a result."""
+    if isinstance(node, (list, tuple)):
+        return any(_reads_validation_info(item, definitions, seen) for item in node)
+    if not isinstance(node, dict) or id(node) in seen:
+        return False
+    seen.add(id(node))
+    kind = node.get("type")
+    if kind == "definition-ref":
+        return _reads_validation_info(
+            definitions.get(node["schema_ref"]), definitions, seen
+        )
+    if isinstance(kind, str) and kind.startswith("function-"):
+        if node["function"]["type"] != "no-info":
+            return True
+    for label in ("fields", "choices"):
+        children = node.get(label)
+        if isinstance(children, dict) and any(
+            _reads_validation_info(child, definitions, seen)
+            for child in children.values()
+        ):
+            return True
+    return any(
+        _reads_validation_info(value, definitions, seen)
+        for key, value in node.items()
+        if key not in {"metadata", "serialization", "config", "default"}
+    )
+
+
+def _nested_input_schema(
+    schema: core_schema.CoreSchema, definitions: dict[str, Any]
+) -> core_schema.CoreSchema:
     kind = schema["type"]
-    if kind in {"model", "definition-ref", "union", "tagged-union"}:
-        # The native validator still ranks union members during the initial
-        # pass, including the number of valid fields in each candidate.
-        return _reuse_nested_input(schema)
+    schema_id = id(schema)
+    if kind == "union":
+        # Returning a cached item changes smart-union scoring. Only wrap a
+        # collection branch when a JSON collection cannot match another branch.
+        choices = schema["choices"]
+        branches = [
+            choice[0] if isinstance(choice, tuple) else choice for choice in choices
+        ]
+        scalar_kinds = {"str", "int", "bool", "float", "none", "bytes"}
+        candidates = [
+            index
+            for index, branch in enumerate(branches)
+            if branch["type"] not in scalar_kinds
+        ]
+        if len(candidates) == 1:
+            index = candidates[0]
+            if branches[index]["type"] in {"list", "tuple", "dict", "set", "frozenset"}:
+                rewritten = _nested_input_schema(branches[index], definitions)
+                entries = list(choices)
+                choice = choices[index]
+                entries[index] = (
+                    (rewritten, choice[1]) if isinstance(choice, tuple) else rewritten
+                )
+                schema = {**schema, "choices": entries}
+    if kind in {"model", "dataclass", "definition-ref", "union", "tagged-union"}:
+        if _reads_validation_info(schema, definitions, set()):
+            return schema
+        return _reuse_nested_input(schema, schema_id)
     if kind in {"list", "set", "frozenset"}:
         items = schema.get("items_schema")
         if items is not None:
-            return {**schema, "items_schema": _nested_input_schema(items)}
+            return {**schema, "items_schema": _nested_input_schema(items, definitions)}
     if kind == "tuple":
         return {
             **schema,
             "items_schema": [
-                _nested_input_schema(item) for item in schema["items_schema"]
+                _nested_input_schema(item, definitions)
+                for item in schema["items_schema"]
             ],
         }
     if kind == "dict":
         values = schema.get("values_schema")
         if values is not None:
-            return {**schema, "values_schema": _nested_input_schema(values)}
+            return {
+                **schema,
+                "values_schema": _nested_input_schema(values, definitions),
+            }
     if kind in {"nullable", "function-before", "function-after", "function-wrap"}:
-        if schema.get("ref") is not None:
+        if schema.get("ref") is not None and not _reads_validation_info(
+            schema, definitions, set()
+        ):
             # Keep the model's own validators inside the reused result.
-            return _reuse_nested_input(schema)
-        return {**schema, "schema": _nested_input_schema(schema["schema"])}
+            return _reuse_nested_input(schema, schema_id)
+        return {**schema, "schema": _nested_input_schema(schema["schema"], definitions)}
     return schema
 
 
@@ -287,6 +372,8 @@ def _path_merge_schema(
             ref = schema["schema_ref"]
             schema = next(item for item in definitions if item.get("ref") == ref)
 
+    by_ref = {str(item["ref"]): item for item in definitions if "ref" in item}
+
     def replace(node: core_schema.CoreSchema) -> core_schema.CoreSchema:
         if node["type"] == "model-fields":
             fields = {}
@@ -295,7 +382,7 @@ def _path_merge_schema(
                 if inner["type"] == "default":
                     rewritten = {
                         **inner,
-                        "schema": _nested_input_schema(inner["schema"]),
+                        "schema": _nested_input_schema(inner["schema"], by_ref),
                     }
                     if "default_factory" in inner:
                         rewritten["default_factory"] = _request_default(
@@ -303,7 +390,7 @@ def _path_merge_schema(
                         )
                     inner = rewritten
                 else:
-                    inner = _nested_input_schema(inner)
+                    inner = _nested_input_schema(inner, by_ref)
                 if name in names:
                     inner = _path_merge_field(name, inner)
                 fields[name] = {**field, "schema": inner}

@@ -1,6 +1,7 @@
 """Tests for PUT, PATCH, DELETE, rate limiting, and response validation."""
 
 import time
+from dataclasses import dataclass, field
 from itertools import count
 from typing import Annotated, Self
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from pydantic import (
     Field,
     Json,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_serializer,
     model_validator,
@@ -550,16 +552,21 @@ class TestPutPatchDelete:
         assert response.status_code == 200
         assert response.json() == {"id": 23, "details": expected}
 
-    def test_path_merge_preserves_defaults_when_nested_rows_are_filtered(self):
+    @pytest.mark.parametrize("in_union", [False, True])
+    def test_path_merge_preserves_defaults_when_nested_rows_are_filtered(
+        self, in_union
+    ):
         serials = count(1)
 
         class Row(BaseModel):
             serial: int = Field(default_factory=lambda: next(serials))
             name: str
 
+        row_type = list[Row] | str if in_union else list[Row]
+
         class ItemInput(BaseModel):
             id: int = 0
-            rows: list[Row]
+            rows: row_type
 
             @model_validator(mode="before")
             @classmethod
@@ -586,6 +593,114 @@ class TestPutPatchDelete:
         assert response.status_code == 200
         assert response.json() == {"id": 23, "rows": [{"serial": 2, "name": "keep"}]}
         assert next(serials) == 3
+
+    def test_path_merge_preserves_union_scoring_after_filtering(self):
+        class Short(BaseModel):
+            x: int
+
+        class Long(Short):
+            y: int
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            rows: list[Short] | list[Long]
+
+            @model_validator(mode="before")
+            @classmethod
+            def filter_rows(cls, values):
+                if int(values.get("id", 0)) == 23:
+                    return {**values, "rows": values["rows"][1:]}
+                return values
+
+        class Output(BaseModel):
+            rows: Annotated[list[dict[str, int]], FromInput("rows")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        body = {"rows": [{"x": 1, "y": 1}, {"x": 2, "y": 2}]}
+        expected = ItemInput.model_validate({**body, "id": 23}).rows
+        response = make_client(api.as_fastapi()).post("/items/23", json=body)
+        assert response.status_code == 200
+        assert response.json() == {"rows": [row.model_dump() for row in expected]}
+
+    def test_path_merge_rechecks_nested_validator_with_parent_data(self):
+        checked_ids = []
+
+        class Detail(BaseModel):
+            code: int
+
+            @model_validator(mode="after")
+            def check_parent(self, info: ValidationInfo) -> Self:
+                parent = getattr(info, "data", None) or {}
+                checked_ids.append(parent.get("id"))
+                if "id" in parent and self.code != parent["id"]:
+                    raise ValueError("code must match parent id")
+                return self
+
+        class ItemInput(BaseModel):
+            id: int
+            detail: Detail
+
+        api = SemblanceAPI()
+        api.delete("/items/{id}", input=ItemInput)(lambda: None)
+        body = {"id": 17, "detail": {"code": 17}}
+        # Earlier Pydantic releases do not expose parent data here. Match the
+        # native validator on each version and check it runs in both passes.
+        ItemInput.model_validate(body)
+        exposes_parent = checked_ids.pop() == 17
+        response = make_client(api.as_fastapi()).request(
+            "DELETE", "/items/23", json=body
+        )
+        if exposes_parent:
+            assert response.status_code == 422
+            assert "code must match parent id" in response.text
+            assert checked_ids == [17, 23]
+        else:
+            assert response.status_code == 204
+            assert checked_ids == [None, None]
+
+    def test_path_merge_reuses_dataclass_default(self):
+        serials = count(1)
+
+        @dataclass
+        class Detail:
+            serial: int = field(default_factory=lambda: next(serials))
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: Detail
+
+        class Output(BaseModel):
+            detail: Annotated[dict[str, int], FromInput("detail")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        response = make_client(api.as_fastapi()).post("/items/23", json={"detail": {}})
+        assert response.status_code == 200
+        assert response.json() == {"detail": {"serial": 1}}
+        assert next(serials) == 2
+
+    def test_path_merge_accepts_nested_model_that_rejects_deepcopy(self):
+        class Detail(BaseModel):
+            code: int
+
+            def __deepcopy__(self, memo=None):
+                raise TypeError("model cannot be copied")
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: Detail
+
+        class Output(BaseModel):
+            detail: Annotated[dict[str, int], FromInput("detail")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"detail": {"code": 7}}
+        )
+        assert response.status_code == 200
+        assert response.json() == {"detail": {"code": 7}}
 
     def test_path_merge_preserves_factory_object_identity(self):
         sentinel = object()
