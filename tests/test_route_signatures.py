@@ -4,7 +4,14 @@ from typing import Annotated
 
 import pytest
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_serializer,
+)
 
 from semblance import FromInput, SemblanceAPI
 from semblance.testing import test_client as make_client
@@ -448,6 +455,92 @@ def test_collection_post_checks_the_serialized_id_before_commit(
     else:
         assert response.status_code == 422
         assert client.get("/records").json() == []
+
+
+def test_collection_post_rejects_ids_that_coerce_to_an_existing_record():
+    class Payload(BaseModel):
+        id: int | str
+        label: str
+
+    class Record(BaseModel):
+        id: Annotated[int | str, FromInput("id")]
+        label: Annotated[str, FromInput("label")]
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/records")
+    def create(payload: Payload) -> Record: ...
+
+    @api.get("/records/{id}")
+    def get(id: float) -> Record: ...
+
+    @api.get("/records")
+    def ls() -> list[Record]: ...
+
+    client = make_client(api.as_fastapi())
+    first = {"id": "1.0", "label": "first"}
+    assert client.post("/records", json=first).json() == first
+    assert client.post("/records", json={"id": 1, "label": "second"}).status_code == 409
+    assert client.get("/records/1").json() == first
+    assert client.get("/records").json() == [first]
+
+
+def test_collection_post_checks_the_route_that_matches_the_public_id():
+    class Payload(BaseModel):
+        id: str
+
+    class Record(BaseModel):
+        id: Annotated[str, FromInput("id")]
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.get("/records/current", status_code=204)
+    def current() -> None: ...
+
+    @api.post("/records")
+    def create(payload: Payload) -> Record: ...
+
+    @api.get("/records/{id}")
+    def get(id: str) -> Record: ...
+
+    @api.get("/records")
+    def ls() -> list[Record]: ...
+
+    app = FastAPI()
+    api.mount_into(app, "/mock")
+    client = make_client(app)
+    assert client.get("/mock/records/current").status_code == 204
+    assert client.post("/mock/records", json={"id": "current"}).status_code == 422
+    assert client.get("/mock/records").json() == []
+    assert client.post("/mock/records", json={"id": "other"}).status_code == 200
+    assert client.get("/mock/records/other").json() == {"id": "other"}
+
+
+def test_collection_post_checks_a_model_serializer_that_replaces_the_id_alias():
+    class Payload(BaseModel):
+        id: int
+
+    class Record(BaseModel):
+        id: Annotated[int, FromInput("id")] = Field(serialization_alias="publicId")
+
+        @model_serializer
+        def serialize(self) -> dict[str, str]:
+            return {"id": f"record-{self.id}"}
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/records")
+    def create(payload: Payload) -> Record: ...
+
+    @api.get("/records/{id}")
+    def get(id: int) -> Record: ...
+
+    @api.get("/records")
+    def ls() -> list[Record]: ...
+
+    client = make_client(api.as_fastapi())
+    assert client.post("/records", json={"id": 3}).status_code == 422
+    assert client.get("/records").json() == []
 
 
 def test_stateful_id_registration_and_validation():

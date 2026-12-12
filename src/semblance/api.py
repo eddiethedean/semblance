@@ -27,7 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from starlette.routing import compile_path
+from starlette.routing import Match, compile_path
 
 from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
 from semblance._route_signature import (
@@ -1153,7 +1153,9 @@ class SemblanceAPI:
                 result = runtime.project(context, value, items_field=items_field)
                 payload = jsonable_encoder(result)
                 if lookup is not None and isinstance(value, BaseModel):
-                    self._verify_public_collection_id(value, lookup, result, payload)
+                    self._verify_public_collection_id(
+                        request, value, lookup, result, payload
+                    )
                 return JSONResponse(
                     payload,
                     status_code=spec.status_code,
@@ -1166,7 +1168,9 @@ class SemblanceAPI:
             validated = adapter.validate_python(value, from_attributes=True)
             payload = adapter.dump_python(validated, mode="json", by_alias=True)
             if lookup is not None and isinstance(value, BaseModel):
-                self._verify_public_collection_id(value, lookup, validated, payload)
+                self._verify_public_collection_id(
+                    request, value, lookup, validated, payload
+                )
             return JSONResponse(payload, status_code=spec.status_code)
         return value
 
@@ -1667,7 +1671,12 @@ class SemblanceAPI:
         return record
 
     def _verify_collection_id(
-        self, value: object, lookup: _ItemLookup, *, public_segment: str | None = None
+        self,
+        value: object,
+        lookup: _ItemLookup,
+        *,
+        public_segment: str | None = None,
+        request: Request | None = None,
     ) -> None:
         reader = lookup.reader
         valid = value is not None and value != ""
@@ -1689,6 +1698,30 @@ class SemblanceAPI:
                 url = path.replace(f"{{{lookup.field}}}", segment)
                 if regex.fullmatch(url) is None:
                     raise ValueError("ID does not match the item route")
+                if request is not None:
+                    scope = {
+                        **request.scope,
+                        "method": "GET",
+                        "path": url,
+                        "root_path": "",
+                    }
+                    matched = next(
+                        (
+                            route
+                            for route in request.app.router.routes
+                            if route.matches(scope)[0] == Match.FULL
+                        ),
+                        None,
+                    )
+                    matched_spec: object = (
+                        getattr(matched.endpoint, "__semblance_spec__", None)
+                        if isinstance(matched, APIRoute)
+                        else None
+                    )
+                    if matched_spec is not reader or reader.status_code == 204:
+                        raise ValueError(
+                            "The public URL does not reach the item reader"
+                        )
                 bound = convertor.convert(segment)
                 info = (
                     next(
@@ -1708,6 +1741,15 @@ class SemblanceAPI:
                 valid = _ids_match(value, bound)
             except (AssertionError, TypeError, ValueError, OverflowError):
                 valid = False
+            if valid and request is not None:
+                item_path = self._stateful_item_path(reader.path)
+                assert item_path is not None
+                collection, field = item_path
+                if (
+                    self._read_item(request, (collection, field, bound), required=False)
+                    is not None
+                ):
+                    raise HTTPException(409, "A record with that ID already exists")
         if not valid:
             kind = "Generated" if public_segment is None else "Serialized"
             raise HTTPException(
@@ -1715,7 +1757,12 @@ class SemblanceAPI:
             )
 
     def _verify_public_collection_id(
-        self, record: BaseModel, lookup: _ItemLookup, exposed: Any, payload: Any
+        self,
+        request: Request,
+        record: BaseModel,
+        lookup: _ItemLookup,
+        exposed: Any,
+        payload: Any,
     ) -> None:
         if (
             lookup.reader is None
@@ -1735,7 +1782,9 @@ class SemblanceAPI:
                 else name
             )
             if key not in payload:
-                continue
+                key = name
+                if key not in payload:
+                    continue
             public_id = payload[key]
             if isinstance(public_id, bool):
                 segment = str(public_id).lower()
@@ -1744,7 +1793,10 @@ class SemblanceAPI:
             else:
                 segment = ""
             self._verify_collection_id(
-                getattr(record, lookup.field), lookup, public_segment=segment
+                getattr(record, lookup.field),
+                lookup,
+                public_segment=segment,
+                request=request,
             )
 
     def _write_record(
@@ -1884,6 +1936,7 @@ class SemblanceAPI:
             return self._route_response(spec, request, generated)
 
         handler.__signature__ = binding.signature  # type: ignore[attr-defined]
+        handler.__semblance_spec__ = spec  # type: ignore[attr-defined]
         if binding.inferred:
             handler.__name__ = getattr(
                 spec.handler, "__name__", type(spec.handler).__name__
