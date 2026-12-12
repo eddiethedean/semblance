@@ -62,6 +62,30 @@ def test_as_fastapi_raises_on_invalid_from_input():
     assert "/users" in msg
 
 
+def test_validate_specs_checks_every_branch_of_a_list_and_model_union():
+    class Query(BaseModel):
+        name: str
+
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+
+    class Summary(BaseModel):
+        title: Annotated[str, FromInput("name")]
+
+    class Alternate(BaseModel):
+        detail: Annotated[str, FromInput("missing")]
+
+    class Output(BaseModel):
+        value: list[Item] | Summary | Alternate
+
+    api = SemblanceAPI()
+    api.get("/group", input=Query, output=Output)(lambda: None)
+    errors = validate_specs(api.get_endpoint_specs())
+    assert len(errors) == 1
+    assert "value.detail" in errors[0]
+    assert "missing" in errors[0]
+
+
 def test_validate_specs_valid_computed_from():
     class Query(BaseModel):
         first: str = "a"
@@ -182,6 +206,27 @@ def test_validate_specs_reports_recursive_links_on_each_path() -> None:
     for error, side in zip(errors, ("left", "right"), strict=True):
         assert f"GET /tree: output field '{side}.leaves[].name'" in error
         assert "has no field 'missing'" in error
+
+
+def test_validate_links_on_all_variants_of_a_nullable_list():
+    class Query(BaseModel):
+        name: str
+
+    class First(BaseModel):
+        name: Annotated[str, FromInput("name")]
+
+    class Second(BaseModel):
+        name: Annotated[str, FromInput("missing")]
+
+    class Output(BaseModel):
+        items: list[First | Second] | None = None
+
+    api = SemblanceAPI()
+    api.get("/items", input=Query, output=Output)(lambda: None)
+    errors = validate_specs(api.get_endpoint_specs())
+    assert len(errors) == 1
+    assert "items[].name" in errors[0]
+    assert "FromInput('missing')" in errors[0]
 
 
 def test_get_duplicate_endpoint_errors():

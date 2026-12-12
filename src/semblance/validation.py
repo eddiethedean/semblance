@@ -6,7 +6,7 @@ so missing or invalid references surface at startup or via `semblance validate`.
 """
 
 from pathlib import Path
-from typing import Any, get_origin
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -19,20 +19,11 @@ from semblance.links import (
     WhenInput,
     get_field_metadata,
 )
-from semblance.resolver import _get_nested_model, get_output_model_for_type
-
-
-def _get_list_item_model(field_annotation: object) -> type[BaseModel] | None:
-    """Inner BaseModel for ``list[Model]`` annotations."""
-    if get_origin(field_annotation) is not list:
-        return None
-    args = getattr(field_annotation, "__args__", ())
-    if not args:
-        return None
-    arg = args[0]
-    if isinstance(arg, type) and issubclass(arg, BaseModel):
-        return arg
-    return _get_nested_model(arg)
+from semblance.resolver import (
+    _get_list_item_models,
+    _get_nested_models,
+    get_output_model_for_type,
+)
 
 
 def _validate_output_links(
@@ -61,8 +52,7 @@ def _validate_output_links(
             field_info = output_model.model_fields.get(field_name)
             if field_info is not None:
                 ann = getattr(field_info, "annotation", None)
-                nested = _get_nested_model(ann or object)
-                if nested is not None:
+                for nested in _get_nested_models(ann or object):
                     _validate_output_links(
                         nested,
                         input_model,
@@ -72,8 +62,7 @@ def _validate_output_links(
                         prefix=f"{field_prefix}.",
                         ancestors=ancestors,
                     )
-                list_item = _get_list_item_model(ann or object)
-                if list_item is not None:
+                for list_item in _get_list_item_models(ann or object):
                     _validate_output_links(
                         list_item,
                         input_model,

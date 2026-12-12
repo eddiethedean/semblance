@@ -120,43 +120,32 @@ def get_field_metadata(model_class: type, field_name: str) -> Any | None:
     FromJsonFixture, FromNestedFixture) or a registered custom link.
     Returns None if no link metadata is found.
     """
-    import typing
+    from typing import get_type_hints
 
-    hint = None
-    try:
-        # Prefer get_type_hints so we get full Annotated[T, ...] with __metadata__
-        annotations = typing.get_type_hints(model_class, include_extras=True)
-        hint = annotations.get(field_name)
-    except Exception:
-        pass
-    if (
-        hint is None
-        and hasattr(model_class, "model_fields")
-        and field_name in model_class.model_fields
-    ):
-        hint = getattr(model_class.model_fields[field_name], "annotation", None)
-    if hint is None:
-        return None
+    from semblance.plugins import is_registered
 
-    # Annotated[T, x, y, ...] has __metadata__ as tuple of the extra args
-    if hasattr(hint, "__metadata__"):
-        from semblance.plugins import is_registered
+    model_field = getattr(model_class, "model_fields", {}).get(field_name)
+    metadata = getattr(model_field, "metadata", ())
+    if not metadata:
+        try:
+            hint = get_type_hints(model_class, include_extras=True).get(field_name)
+        except (NameError, TypeError):
+            return None
+        metadata = getattr(hint, "__metadata__", ())
 
-        for meta in hint.__metadata__:
-            if isinstance(
-                meta,
-                (
-                    FromInput,
-                    DateRangeFrom,
-                    WhenInput,
-                    ComputedFrom,
-                    FromHeader,
-                    FromCookie,
-                    FromJsonFixture,
-                    FromNestedFixture,
-                ),
-            ):
-                return meta
-            if is_registered(meta):
-                return meta
+    for meta in metadata:
+        if isinstance(
+            meta,
+            (
+                FromInput,
+                DateRangeFrom,
+                WhenInput,
+                ComputedFrom,
+                FromHeader,
+                FromCookie,
+                FromJsonFixture,
+                FromNestedFixture,
+            ),
+        ) or is_registered(meta):
+            return meta
     return None

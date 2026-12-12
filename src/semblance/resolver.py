@@ -9,8 +9,10 @@ callables) for the Polyfactory layer.
 
 import random
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Any, Protocol, get_origin
+from types import UnionType
+from typing import Annotated, Any, Protocol, Union, get_args, get_origin
 
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -52,20 +54,72 @@ def _make_random_datetime_closure(
     return fn
 
 
-def _get_nested_model(field_annotation: object) -> type[BaseModel] | None:
-    """Extract BaseModel from field annotation (handles Optional[BaseModel])."""
-    origin = get_origin(field_annotation)
-    if origin is list:
-        return None
-    if origin is not None:
-        args = getattr(field_annotation, "__args__", ())
-        for arg in args:
-            if isinstance(arg, type) and issubclass(arg, BaseModel):
-                return arg
-        return None
-    if isinstance(field_annotation, type) and issubclass(field_annotation, BaseModel):
-        return field_annotation
-    return None
+def _annotation_variants(annotation: object) -> tuple[object, ...]:
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _annotation_variants(get_args(annotation)[0])
+    if origin in (Union, UnionType):
+        return tuple(
+            variant
+            for arg in get_args(annotation)
+            for variant in _annotation_variants(arg)
+        )
+    return (annotation,)
+
+
+def _has_list_variant(annotation: object) -> bool:
+    return any(
+        get_origin(variant) is list for variant in _annotation_variants(annotation)
+    )
+
+
+def _get_nested_models(annotation: object) -> tuple[type[BaseModel], ...]:
+    """Get direct model branches, including each one in a list/model union."""
+    models = tuple(
+        variant
+        for variant in _annotation_variants(annotation)
+        if isinstance(variant, type) and issubclass(variant, BaseModel)
+    )
+    # Existing model-only fields are resolved using their first model.
+    return models if _has_list_variant(annotation) else models[:1]
+
+
+def _get_list_item_models(annotation: object) -> tuple[type[BaseModel], ...]:
+    """Find all model variants inside a list, including nullable lists."""
+    return tuple(
+        dict.fromkeys(
+            item
+            for variant in _annotation_variants(annotation)
+            if get_origin(variant) is list
+            for arg in get_args(variant)
+            for item in _annotation_variants(arg)
+            if isinstance(item, type) and issubclass(item, BaseModel)
+        )
+    )
+
+
+@dataclass(frozen=True)
+class _NestedListField:
+    models: frozenset[type[BaseModel]]
+    resolve: Callable[[type[BaseModel], int | None], dict[str, Any]]
+
+
+def _has_output_links(
+    model: type[BaseModel], ancestors: frozenset[type[BaseModel]]
+) -> bool:
+    if model in ancestors:
+        return False
+    ancestors = ancestors | {model}
+    for name, field_info in model.model_fields.items():
+        if get_field_metadata(model, name) is not None:
+            return True
+        annotation = field_info.annotation or object
+        nested_models = _get_list_item_models(annotation) + _get_nested_models(
+            annotation
+        )
+        if any(_has_output_links(model, ancestors) for model in nested_models):
+            return True
+    return False
 
 
 def resolve_overrides(
@@ -74,6 +128,8 @@ def resolve_overrides(
     input_instance: BaseModel,
     seed: int | None = None,
     request: Request | None = None,
+    *,
+    ancestors: frozenset[type[BaseModel]] = frozenset(),
 ) -> dict[str, Any]:
     """
     Build a dict of field overrides for the output model.
@@ -84,6 +140,9 @@ def resolve_overrides(
     For nested BaseModel fields, value is {_nested: model, _overrides: dict}.
     When seed is set, uses a seeded RNG for determinism.
     """
+    if output_model in ancestors:
+        return {}
+    ancestors = ancestors | {output_model}
     overrides: dict[str, Any] = {}
     input_data = input_instance.model_dump()
     rng = random.Random(seed) if seed is not None else random
@@ -122,18 +181,41 @@ def resolve_overrides(
                     raise HTTPException(status_code=500, detail="Fixture miss") from exc
             continue
 
-        field_info = output_model.model_fields.get(name)
-        if field_info is not None:
-            nested_model = _get_nested_model(
-                getattr(field_info, "annotation", None) or object
+        annotation = output_model.model_fields[name].annotation or object
+        nested_models = _get_nested_models(annotation)
+        if meta is None and _has_list_variant(annotation):
+            linked_models = frozenset(
+                model
+                for model in _get_list_item_models(annotation) + nested_models
+                if _has_output_links(model, ancestors)
             )
-            if nested_model is not None:
+            if linked_models:
+
+                def resolve_variant(
+                    model: type[BaseModel], item_seed: int | None
+                ) -> dict[str, Any]:
+                    return resolve_overrides(
+                        model,
+                        input_model,
+                        input_instance,
+                        item_seed,
+                        request,
+                        ancestors=ancestors,
+                    )
+
+                overrides[name] = _NestedListField(linked_models, resolve_variant)
+            continue
+
+        if nested_models:
+            nested_model = nested_models[0]
+            if nested_model not in ancestors:
                 nested_overrides = resolve_overrides(
                     nested_model,
                     input_model,
                     input_instance,
                     seed=seed,
                     request=request,
+                    ancestors=ancestors,
                 )
                 overrides[name] = {
                     "_nested": nested_model,

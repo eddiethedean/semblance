@@ -68,6 +68,8 @@ Request `GET /user?name=alice&city=Boston` – the response `address.city` will 
 {"name": "alice", "address": {"city": "Boston"}}
 ```
 
+Links inside a list of nested models apply to every generated item. Use Pydantic's `Field(min_length=..., max_length=...)` to constrain how many items are generated.
+
 ## Combining Links
 
 You can mix links on different fields:
