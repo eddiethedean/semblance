@@ -175,7 +175,7 @@ def test_concurrent_puts_respect_workspace_capacity(
     monkeypatch.setattr(dbfs_routes, "_write_temp", pause_first_write)
     monkeypatch.setattr(dbfs_routes, "authorize_resource", mark_second_upload)
     url = "/api/2.0/dbfs/put"
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with first, second, ThreadPoolExecutor(max_workers=3) as pool:
         first_upload = pool.submit(
             first.post, url, json={"path": "/first.txt", "contents": "eA=="}
         )
@@ -185,6 +185,8 @@ def test_concurrent_puts_respect_workspace_capacity(
                 second.post, url, json={"path": "/second.txt", "contents": "eQ=="}
             )
             assert second_authorized.wait(timeout=10)
+            jobs = pool.submit(second.get, "/api/2.2/jobs/list")
+            assert jobs.result(timeout=2).status_code == 200
             try:
                 second_upload.result(timeout=0.5)
             except TimeoutError:

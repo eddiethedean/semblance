@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
+from starlette.concurrency import run_in_threadpool
 
 from semblance.security_adapter import (
     SecurityRoute,
@@ -166,8 +167,9 @@ def create_dbfs_router() -> APIRouter:
         authorize_resource(
             request, {"resource_kind": "dbfs", "path": prefix, "is_dir": True}
         )
+        dbfs = mock.state.dbfs.copy()
         files: list[dict[str, Any]] = []
-        for node in mock.state.dbfs.values():
+        for node in dbfs.values():
             parent = _parent(node.path)
             if parent == prefix:
                 if node.path == prefix or not resource_visible(
@@ -182,7 +184,7 @@ def create_dbfs_router() -> APIRouter:
                         "file_size": 0 if node.is_dir else len(node.data),
                     }
                 )
-        if prefix not in mock.state.dbfs and not files:
+        if prefix not in dbfs and not files:
             raise DatabricksError(404, "RESOURCE_DOES_NOT_EXIST", "Path not found")
         return {"files": files}
 
@@ -230,8 +232,12 @@ def create_dbfs_router() -> APIRouter:
             fields=tuple(body),
         )
         raw = str(body.get("contents", ""))
-        with mock._dbfs_write_lock:
-            _store_file(mock.state, mock.config, path, raw)
+
+        def write_file() -> None:
+            with mock._dbfs_write_lock:
+                _store_file(mock.state, mock.config, path, raw)
+
+        await run_in_threadpool(write_file)
         return {}
 
     return router
