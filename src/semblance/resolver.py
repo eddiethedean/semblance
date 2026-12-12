@@ -9,6 +9,7 @@ callables) for the Polyfactory layer.
 
 import random
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any, Protocol, get_origin
 
@@ -68,12 +69,44 @@ def _get_nested_model(field_annotation: object) -> type[BaseModel] | None:
     return None
 
 
+def _get_list_item_model(field_annotation: object) -> type[BaseModel] | None:
+    """Inner BaseModel for ``list[Model]`` annotations."""
+    if get_origin(field_annotation) is not list:
+        return None
+    args = getattr(field_annotation, "__args__", ())
+    return _get_nested_model(args[0]) if args else None
+
+
+@dataclass(frozen=True)
+class _NestedList:
+    item_model: type[BaseModel]
+    resolve: Callable[[int | None], dict[str, Any]]
+
+
+def _has_output_links(
+    model: type[BaseModel], ancestors: frozenset[type[BaseModel]]
+) -> bool:
+    if model in ancestors:
+        return False
+    ancestors = ancestors | {model}
+    for name, field_info in model.model_fields.items():
+        if get_field_metadata(model, name) is not None:
+            return True
+        annotation = field_info.annotation or object
+        nested = _get_list_item_model(annotation) or _get_nested_model(annotation)
+        if nested is not None and _has_output_links(nested, ancestors):
+            return True
+    return False
+
+
 def resolve_overrides(
     output_model: type[BaseModel],
     input_model: type[BaseModel],
     input_instance: BaseModel,
     seed: int | None = None,
     request: Request | None = None,
+    *,
+    ancestors: frozenset[type[BaseModel]] = frozenset(),
 ) -> dict[str, Any]:
     """
     Build a dict of field overrides for the output model.
@@ -84,6 +117,9 @@ def resolve_overrides(
     For nested BaseModel fields, value is {_nested: model, _overrides: dict}.
     When seed is set, uses a seeded RNG for determinism.
     """
+    if output_model in ancestors:
+        return {}
+    ancestors = ancestors | {output_model}
     overrides: dict[str, Any] = {}
     input_data = input_instance.model_dump()
     rng = random.Random(seed) if seed is not None else random
@@ -122,18 +158,38 @@ def resolve_overrides(
                     raise HTTPException(status_code=500, detail="Fixture miss") from exc
             continue
 
+        if meta is None:
+            annotation = output_model.model_fields[name].annotation or object
+            item_model = _get_list_item_model(annotation)
+            if item_model is not None and _has_output_links(item_model, ancestors):
+
+                def resolve_items(
+                    item_seed: int | None,
+                    model: type[BaseModel] = item_model,
+                ) -> dict[str, Any]:
+                    return resolve_overrides(
+                        model,
+                        input_model,
+                        input_instance,
+                        item_seed,
+                        request,
+                        ancestors=ancestors,
+                    )
+
+                overrides[name] = _NestedList(item_model, resolve_items)
+                continue
+
         field_info = output_model.model_fields.get(name)
         if field_info is not None:
-            nested_model = _get_nested_model(
-                getattr(field_info, "annotation", None) or object
-            )
-            if nested_model is not None:
+            nested_model = _get_nested_model(field_info.annotation or object)
+            if nested_model is not None and nested_model not in ancestors:
                 nested_overrides = resolve_overrides(
                     nested_model,
                     input_model,
                     input_instance,
                     seed=seed,
                     request=request,
+                    ancestors=ancestors,
                 )
                 overrides[name] = {
                     "_nested": nested_model,

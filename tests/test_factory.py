@@ -5,15 +5,17 @@ from typing import Annotated, Literal
 from unittest.mock import patch
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from semblance import FromInput
+from semblance import ComputedFrom, FromInput, SemblanceAPI
 from semblance.factory import (
     _build_with_computed,
     build_list,
     build_one,
     build_response,
 )
+from semblance.links import FromHeader
+from semblance.testing import test_client as make_client
 from tests.example_models import User, UserQuery
 
 
@@ -143,9 +145,83 @@ def test_nested_list_of_models_builds():
     assert isinstance(result.addresses, list)
 
 
-def test_computed_from_generated_sibling():
-    from semblance import ComputedFrom
+def test_nested_list_items_resolve_links_for_each_request():
+    class Query(BaseModel):
+        name: str
 
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        sample: int
+
+    class Output(BaseModel):
+        items: list[Item] = Field(min_length=2, max_length=2)
+
+    api = SemblanceAPI(seed=42, validate_links=True)
+    api.get("/group", input=Query, output=Output)(lambda: None)
+
+    with make_client(api.as_fastapi()) as client:
+        for name in ("Blue", "Green"):
+            response = client.get("/group", params={"name": name})
+            assert response.status_code == 200
+            items = response.json()["items"]
+            assert [item["label"] for item in items] == [name, name]
+            assert len({item["sample"] for item in items}) == 2
+            assert client.get("/group", params={"name": name}).json() == response.json()
+
+
+def test_nested_list_items_use_request_context_and_computed_siblings():
+    class Query(BaseModel):
+        name: str
+
+    class Item(BaseModel):
+        name: Annotated[str, FromInput("name")]
+        region: Annotated[str, FromHeader("x-region")]
+        display: Annotated[str, ComputedFrom(("name", "region"), "{} in {}".format)]
+
+    class Output(BaseModel):
+        items: list[Item] = Field(alias="results")
+
+    api = SemblanceAPI(seed=42, validate_links=True)
+    api.get("/group", input=Query, output=Output)(lambda: None)
+
+    response = make_client(api.as_fastapi()).get(
+        "/group", params={"name": "Blue"}, headers={"X-Region": "West"}
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "results": [{"name": "Blue", "region": "West", "display": "Blue in West"}]
+    }
+
+
+def test_empty_nested_list_skips_item_resolution(tmp_path):
+    from semblance.links import FromJsonFixture
+
+    source = tmp_path / "fixture.json"
+
+    class Item(BaseModel):
+        name: Annotated[str, FromJsonFixture(str(source), "/name", strict=True)]
+
+    class Output(BaseModel):
+        items: list[Item] = Field(max_length=0)
+
+    assert build_one(Output, UserQuery, UserQuery(name="blue")).model_dump() == {
+        "items": []
+    }
+
+
+def test_recursive_nested_list_still_uses_factory_cycle_breaking():
+    class Item(BaseModel):
+        name: Annotated[str, FromInput("name")]
+        children: list["Item"]
+
+    class Output(BaseModel):
+        items: list[Item]
+
+    model = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+    assert model.model_dump() == {"items": [{"name": "Blue", "children": []}]}
+
+
+def test_computed_from_generated_sibling():
     class Out(BaseModel):
         name: Annotated[str, FromInput("name")]
         suffix: str

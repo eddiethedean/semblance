@@ -11,13 +11,13 @@ from copy import deepcopy
 from random import Random
 from typing import Any, cast, get_origin
 
-from polyfactory.factories.pydantic_factory import ModelFactory
+from polyfactory.factories.pydantic_factory import ModelFactory, PydanticFieldMeta
 from pydantic import BaseModel, ValidationError
 from pydantic_core import SchemaValidator, core_schema
 from starlette.requests import Request
 
 from semblance.pagination import DEFAULT_MAX_GENERATION_ATTEMPTS, PaginatedResponse
-from semblance.resolver import get_output_model_for_type, resolve_overrides
+from semblance.resolver import _NestedList, get_output_model_for_type, resolve_overrides
 
 
 class ListGenerationLimitError(ValueError):
@@ -76,7 +76,7 @@ def _build_with_computed(
     seed: int | None,
 ) -> BaseModel:
     rest, computed = _split_computed(overrides)
-    resolved = _evaluate_overrides(rest, seed=seed)
+    resolved = _evaluate_overrides(rest, output_model, seed=seed)
     factory_class = ModelFactory.create_factory(output_model)
     if seed is not None:
         factory_class.seed_random(seed)
@@ -111,8 +111,43 @@ def _build_with_computed(
     return output_model.model_validate(data)
 
 
+def _build_nested_list(
+    output_model: type[BaseModel], name: str, spec: _NestedList, seed: int | None
+) -> tuple[str, Any]:
+    """Let Polyfactory choose the list shape and build each item with its links."""
+    item_overrides: dict[str, Any] | None = None
+    seed_rng = Random(seed) if seed is not None else None
+
+    class ItemFactory(ModelFactory[BaseModel]):
+        __model__ = spec.item_model
+
+        @classmethod
+        def build(cls, factory_use_construct: bool = False, **kwargs: Any) -> BaseModel:
+            nonlocal item_overrides
+            if item_overrides is None:
+                item_overrides = spec.resolve(seed)
+            item_seed = seed_rng.getrandbits(64) if seed_rng is not None else None
+            return _build_with_computed(spec.item_model, item_overrides, item_seed)
+
+    factory = ModelFactory.create_factory(
+        output_model, __base_factory_overrides__={spec.item_model: ItemFactory}
+    )
+    if seed is not None:
+        factory.seed_random(seed)
+    config = output_model.model_config
+    meta = PydanticFieldMeta.from_field_info(
+        field_info=output_model.model_fields[name],
+        field_name=name,
+        use_alias=not (
+            config.get("populate_by_name") or config.get("validate_by_name")
+        ),
+    )
+    return meta.name, factory.get_field_value(meta)
+
+
 def _evaluate_overrides(
     overrides: dict[str, Any],
+    output_model: type[BaseModel],
     seed: int | None = None,
 ) -> dict[str, Any]:
     """Replace callables and nested specs in overrides with their resolved values."""
@@ -126,6 +161,9 @@ def _evaluate_overrides(
             nested_model = value["_nested"]
             nested_overrides = value["_overrides"]
             result[key] = _build_with_computed(nested_model, nested_overrides, seed)
+        elif isinstance(value, _NestedList):
+            field_name, items = _build_nested_list(output_model, key, value, seed)
+            result[field_name] = items
         elif callable(value) and not isinstance(value, type):
             result[key] = value()
         else:
