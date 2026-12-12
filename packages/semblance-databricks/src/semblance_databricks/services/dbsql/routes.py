@@ -163,9 +163,11 @@ def create_dbsql_router() -> APIRouter:
         page_token: str | None = None,
     ) -> dict[str, Any]:
         mock = mock_from(request)
+        state = mock.state
+        revision = state.revision
         items = [
             item
-            for warehouse in mock.state.warehouses.values()
+            for warehouse in state.warehouses.values()
             for item in (_warehouse_payload(warehouse),)
             if workspace_visible(
                 request,
@@ -180,7 +182,7 @@ def create_dbsql_router() -> APIRouter:
             page_token=page_token,
             resource=security_page(request, "warehouses"),
             codec=mock.page_token_codec,
-            revision=mock.state.revision,
+            revision=revision,
             default_page_size=mock.config.default_page_size,
             max_page_size=mock.config.max_page_size,
         )

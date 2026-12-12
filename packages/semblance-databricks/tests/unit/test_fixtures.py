@@ -151,3 +151,64 @@ def test_reload_invalidates_job_page_tokens(
         fresh = client.get(url, params={"limit": 1})
         assert fresh.status_code == 200
         assert [job["job_id"] for job in fresh.json()["jobs"]] == [7]
+
+
+@pytest.mark.parametrize(
+    ("service", "resource", "url", "id_field", "name_field", "size_field"),
+    [
+        ("jobs", "jobs", "/api/2.2/jobs/list", "job_id", "name", "limit"),
+        (
+            "clusters",
+            "clusters",
+            "/api/2.1/clusters/list",
+            "cluster_id",
+            "cluster_name",
+            "page_size",
+        ),
+        ("dbsql", "warehouses", "/api/2.0/sql/warehouses", "id", "name", "page_size"),
+    ],
+)
+def test_in_flight_listing_uses_its_own_fixture_revision(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    service: str,
+    resource: str,
+    url: str,
+    id_field: str,
+    name_field: str,
+    size_field: str,
+) -> None:
+    fixture = tmp_path / "listing.json"
+
+    def write_fixture(*ids: str) -> None:
+        rows = [{id_field: row_id, name_field: row_id} for row_id in ids]
+        fixture.write_text(json.dumps({"version": 1, resource: rows}), encoding="utf-8")
+
+    write_fixture("1", "2")
+    mock = DatabricksMock().load_fixture(fixture)
+    original = mock.state
+    write_fixture("7", "8")
+
+    def reload_during_listing(*args: object) -> bool:
+        if mock.state is original:
+            mock.load_fixture(fixture)
+        return True
+
+    monkeypatch.setattr(
+        f"semblance_databricks.services.{service}.routes.workspace_visible",
+        reload_during_listing,
+    )
+    with TestClient(mock.as_fastapi()) as client:
+        first = client.get(url, params={size_field: 1})
+        assert first.status_code == 200
+        assert [str(row[id_field]) for row in first.json()[resource]] == ["1"]
+        assert mock.state is not original
+
+        token = first.json()["next_page_token"]
+        stale = client.get(url, params={size_field: 1, "page_token": token})
+        assert stale.status_code == 400
+        assert stale.json()["message"] == "Invalid page token"
+
+        fresh = client.get(url, params={size_field: 1})
+        assert fresh.status_code == 200
+        assert [str(row[id_field]) for row in fresh.json()[resource]] == ["7"]

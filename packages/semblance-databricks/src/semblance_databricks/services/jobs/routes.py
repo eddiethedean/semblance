@@ -53,12 +53,14 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
         page_token: str | None = None,
     ) -> dict[str, Any]:
         mock = mock_from(request)
-        mock.state.maybe_tick_real(mock.config.clock)
-        jobs = sorted(mock.state.jobs.values(), key=lambda rec: rec.job_id)
+        state = mock.state
+        state.maybe_tick_real(mock.config.clock)
+        revision = state.revision
+        jobs = sorted(state.jobs.values(), key=lambda rec: rec.job_id)
         items = [
             item
             for job in jobs
-            for item in [mock.state.job_json(job)]
+            for item in [state.job_json(job)]
             if workspace_visible(
                 request,
                 "jobs",
@@ -76,7 +78,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
             page_token=page_token,
             resource=security_page(request, "jobs"),
             codec=mock.page_token_codec,
-            revision=mock.state.revision,
+            revision=revision,
             default_page_size=mock.config.default_page_size,
             max_page_size=mock.config.max_page_size,
         )
