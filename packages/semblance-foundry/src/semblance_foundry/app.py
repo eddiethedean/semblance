@@ -78,6 +78,7 @@ class FoundryMock:
         staged_state = FoundryState(seed=self.config.seed)
         staged_state.query_callbacks.update(self.state.query_callbacks)
         apply_fixture(doc, staged_state)
+        staged_state.revision = max(staged_state.revision, self.state.revision + 1)
         self.state = staged_state
         self.ontologies._state = staged_state
         return self

@@ -143,7 +143,7 @@ class DatabricksState:
         self.workspace_objects.clear()
         self.permissions.clear()
         self.statements.clear()
-        self.revision = 0
+        self.bump()
         self.seq = 0
         self._next_job_id = 1000
 

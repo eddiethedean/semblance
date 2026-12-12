@@ -243,7 +243,7 @@ def test_dbfs_put_updates_the_revision_of_the_workspace_it_writes(
     assert original_state.dbfs[path].data == b"x"
     assert original_state.revision == revision + 1
     assert path not in mock.state.dbfs
-    assert mock.state.revision == revision
+    assert mock.state.revision == revision + 1
 
 
 def test_dbfs_failed_disk_replace_preserves_existing_file(
