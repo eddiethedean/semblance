@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI, WhenInput
 from semblance.resolver import resolve_overrides
@@ -103,6 +103,44 @@ def test_nested_computed_from_uses_generated_sibling():
     assert response.status_code == 200
     inner = response.json()["inner"]
     assert inner["doubled"] == inner["value"] * 2
+
+
+def test_computed_from_uses_validated_siblings():
+    class Query(BaseModel):
+        label: str
+
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("label")]
+        display: Annotated[str, ComputedFrom(("label",), lambda label: f"Item {label}")]
+        summary: Annotated[
+            str, ComputedFrom(("display",), lambda display: f"[{display}]")
+        ]
+
+        @field_validator("label")
+        @classmethod
+        def normalize_label(cls, value: str) -> str:
+            return value.upper() + "!"
+
+        @field_validator("display")
+        @classmethod
+        def normalize_display(cls, value: str) -> str:
+            return value.upper()
+
+    class Group(BaseModel):
+        item: Item
+
+    api = SemblanceAPI(seed=42)
+    api.get("/item", input=Query, output=Item)(lambda: None)
+    api.get("/group", input=Query, output=Group)(lambda: None)
+    client = make_client(api.as_fastapi())
+    expected = {"label": "BLUE!", "display": "ITEM BLUE!", "summary": "[ITEM BLUE!]"}
+
+    item = client.get("/item?label=blue")
+    group = client.get("/group?label=blue")
+
+    assert item.status_code == group.status_code == 200
+    assert item.json() == expected
+    assert group.json() == {"item": expected}
 
 
 def test_filter_by_filters_generated_field():

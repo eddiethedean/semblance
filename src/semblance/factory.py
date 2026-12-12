@@ -59,13 +59,21 @@ def _build_with_computed(
     factory_class = ModelFactory.create_factory(output_model)
     if seed is not None:
         factory_class.seed_random(seed)
-    instance = cast(BaseModel, factory_class.build(**resolved))
     if not computed:
-        return instance
-    data = instance.model_dump()
-    data.update(resolved)
+        return cast(BaseModel, factory_class.build(**resolved))
+
+    # Reuse the generated inputs for each validation so sibling values undergo
+    # the same transformations when evaluating links and building the response.
+    data = factory_class.process_kwargs(**resolved)
+    instance = output_model.model_validate(data)
+    pending_validation: set[str] = set()
     for key, spec in computed.items():
-        data[key] = spec["_fn"](*[data[f] for f in spec["_computed"]])
+        dependencies = spec["_computed"]
+        if pending_validation.intersection(dependencies):
+            instance = output_model.model_validate(data)
+            pending_validation.clear()
+        data[key] = spec["_fn"](*(getattr(instance, name) for name in dependencies))
+        pending_validation.add(key)
     return output_model.model_validate(data)
 
 
