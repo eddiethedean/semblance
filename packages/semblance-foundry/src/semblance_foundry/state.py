@@ -102,7 +102,7 @@ class FoundryState:
         self.action_types.clear()
         self.query_types.clear()
         self.query_callbacks.clear()
-        self.revision = 0
+        self.bump_revision()
 
     def resolve_ontology(self, identifier: str) -> OntologyRecord | None:
         if identifier in self.ontologies:

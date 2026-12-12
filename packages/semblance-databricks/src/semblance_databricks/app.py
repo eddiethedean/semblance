@@ -88,6 +88,7 @@ class DatabricksMock:
         staged_state.statement_callbacks.update(self.state.statement_callbacks)
         staged_state.user = dict(self.state.user)
         apply_fixture(doc, staged_state)
+        staged_state.revision = max(staged_state.revision, self.state.revision + 1)
         self.state = staged_state
         return self
 

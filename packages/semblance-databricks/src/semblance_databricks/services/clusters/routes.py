@@ -40,12 +40,14 @@ def create_clusters_router() -> APIRouter:
         request: Request, page_size: int | None, page_token: str | None
     ) -> dict[str, Any]:
         mock = mock_from(request)
-        mock.state.maybe_tick_real(mock.config.clock)
+        state = mock.state
+        state.maybe_tick_real(mock.config.clock)
+        revision = state.revision
         items = [
             item
-            for c in sorted(mock.state.clusters.values(), key=lambda r: r.cluster_id)
+            for c in sorted(state.clusters.values(), key=lambda r: r.cluster_id)
             if not c.deleted
-            for item in (mock.state.cluster_json(c),)
+            for item in (state.cluster_json(c),)
             if workspace_visible(
                 request,
                 "clusters",
@@ -59,7 +61,7 @@ def create_clusters_router() -> APIRouter:
             page_token=page_token,
             resource=security_page(request, "clusters"),
             codec=mock.page_token_codec,
-            revision=mock.state.revision,
+            revision=revision,
             default_page_size=mock.config.default_page_size,
             max_page_size=mock.config.max_page_size,
         )

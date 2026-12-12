@@ -207,3 +207,40 @@ def test_successful_reload_keeps_retained_mutation_facade_live() -> None:
 
     response = client.get("/api/v2/ontologies/acme/objects/Employee/after-reload")
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize("clear_before_reload", [False, True])
+def test_reload_invalidates_object_page_tokens(
+    tmp_path: Path, clear_before_reload: bool
+) -> None:
+    mock = FoundryMock().load_fixture(
+        _write_employee_fixture(tmp_path, [{"employeeId": "1"}, {"employeeId": "2"}])
+    )
+    with TestClient(mock.as_fastapi()) as client:
+        url = "/api/v2/ontologies/acme/objects/Employee"
+        first = client.get(url, params={"pageSize": 1})
+        assert first.status_code == 200
+        token = first.json()["nextPageToken"]
+
+        invalid = _write_employee_fixture(
+            tmp_path, [{"employeeId": "7"}, {"employeeId": "7"}]
+        )
+        with pytest.raises(ValueError, match="Duplicate primary key"):
+            mock.load_fixture(invalid)
+        second = client.get(url, params={"pageSize": 1, "pageToken": token})
+        assert second.status_code == 200
+        assert [obj["employeeId"] for obj in second.json()["data"]] == ["2"]
+
+        if clear_before_reload:
+            mock.state.clear()
+        mock.load_fixture(
+            _write_employee_fixture(
+                tmp_path, [{"employeeId": "7"}, {"employeeId": "8"}]
+            )
+        )
+        stale = client.get(url, params={"pageSize": 1, "pageToken": token})
+        assert stale.status_code == 400
+        assert stale.json()["errorName"] == "InvalidPageToken"
+        fresh = client.get(url, params={"pageSize": 1})
+        assert fresh.status_code == 200
+        assert [obj["employeeId"] for obj in fresh.json()["data"]] == ["7"]
