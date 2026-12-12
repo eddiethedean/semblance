@@ -23,11 +23,17 @@ def paginate(
     max_page_size: int = 100,
 ) -> tuple[list[T], str | None]:
     size = default_page_size if page_size is None else page_size
-    if size <= 0:
+    if type(size) is not int or size <= 0:
         raise DatabricksError(
             400,
             "INVALID_PARAMETER_VALUE",
             "page_size must be positive",
+        )
+    if type(max_page_size) is not int or max_page_size <= 0:
+        raise DatabricksError(
+            400,
+            "INVALID_PARAMETER_VALUE",
+            "max_page_size must be a positive integer",
         )
     size = min(size, max_page_size)
     offset = 0

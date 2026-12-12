@@ -23,12 +23,18 @@ def paginate(
     max_page_size: int = 1000,
 ) -> tuple[list[T], str | None]:
     size = default_page_size if page_size is None else page_size
-    if size <= 0:
+    if type(size) is not int or size <= 0:
         raise FoundryError(
             status_code=400,
             error_code="INVALID_ARGUMENT",
             error_name="InvalidPageSize",
-            parameters={"pageSize": size},
+            parameters={"pageSize": size} if type(size) is int else None,
+        )
+    if type(max_page_size) is not int or max_page_size <= 0:
+        raise FoundryError(
+            status_code=400,
+            error_code="INVALID_ARGUMENT",
+            error_name="InvalidPageSize",
         )
     size = min(size, max_page_size)
     offset = 0

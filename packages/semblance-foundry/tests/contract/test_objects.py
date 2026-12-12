@@ -1,4 +1,7 @@
+import pytest
 from fastapi.testclient import TestClient
+
+from semblance_foundry import FoundryMock, FoundryMockConfig
 
 
 def test_list_objects(client: TestClient) -> None:
@@ -46,6 +49,49 @@ def test_get_object_missing(client: TestClient) -> None:
     r = client.get("/api/v2/ontologies/acme/objects/Employee/999")
     assert r.status_code == 404
     assert r.json()["errorName"] == "ObjectNotFound"
+
+
+@pytest.mark.parametrize("field", ["default_page_size", "max_page_size"])
+@pytest.mark.parametrize("invalid_size", [0, -1, True, 1.5])
+def test_pagination_config_rejects_invalid_sizes(
+    field: str, invalid_size: int | float
+) -> None:
+    with pytest.raises(ValueError, match=f"{field} must be a positive integer"):
+        FoundryMockConfig(**{field: invalid_size})
+
+
+@pytest.mark.parametrize("invalid_cap", [0, -1])
+def test_pagination_rejects_mutated_invalid_cap(
+    mock: FoundryMock, client: TestClient, invalid_cap: int
+) -> None:
+    mock.config.max_page_size = invalid_cap
+    response = client.get("/api/v2/ontologies/acme/objects/Employee")
+
+    assert response.status_code == 400
+    assert response.json()["errorName"] == "InvalidPageSize"
+
+
+def test_pagination_with_cap_of_one_reaches_last_page() -> None:
+    mock = FoundryMock(FoundryMockConfig(max_page_size=1)).load_bundled_fixture()
+    client = TestClient(mock.as_fastapi())
+    url = "/api/v2/ontologies/acme/objects/Employee"
+    records = []
+    seen_tokens = set()
+    params = {}
+    for index in range(4):
+        response = client.get(url, params=params)
+        assert response.status_code == 200
+        body = response.json()
+        assert len(body["data"]) == 1
+        records.append(body["data"][0]["employeeId"])
+        token = body.get("nextPageToken")
+        if index == 3:
+            assert token is None
+        else:
+            assert token and token not in seen_tokens
+            seen_tokens.add(token)
+            params = {"pageToken": token}
+    assert len(set(records)) == 4
 
 
 def test_tampered_page_token(client: TestClient) -> None:
