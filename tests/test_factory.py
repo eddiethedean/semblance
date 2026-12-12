@@ -5,7 +5,8 @@ from typing import Annotated, Literal
 from unittest.mock import patch
 
 import pytest
-from pydantic import BaseModel, Field
+from polyfactory.factories.pydantic_factory import ModelFactory
+from pydantic import BaseModel, Field, model_validator
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI
 from semblance.factory import (
@@ -174,9 +175,11 @@ def test_nested_list_items_use_request_context_and_computed_siblings():
         name: str
 
     class Item(BaseModel):
-        name: Annotated[str, FromInput("name")]
+        name: Annotated[str, FromInput("name")] = Field(alias="label")
         region: Annotated[str, FromHeader("x-region")]
-        display: Annotated[str, ComputedFrom(("name", "region"), "{} in {}".format)]
+        display: Annotated[str, ComputedFrom(("name", "region"), "{} in {}".format)] = (
+            Field(alias="description")
+        )
 
     class Output(BaseModel):
         items: list[Item] = Field(alias="results")
@@ -189,8 +192,85 @@ def test_nested_list_items_use_request_context_and_computed_siblings():
     )
     assert response.status_code == 200
     assert response.json() == {
-        "results": [{"name": "Blue", "region": "West", "display": "Blue in West"}]
+        "results": [{"label": "Blue", "region": "West", "description": "Blue in West"}]
     }
+
+
+def test_seeded_sibling_lists_use_distinct_random_streams():
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        serial: int
+
+    class Output(BaseModel):
+        first: list[Item] = Field(min_length=2, max_length=2)
+        second: list[Item] = Field(min_length=2, max_length=2)
+
+        @model_validator(mode="after")
+        def check_disjoint(self):
+            assert {item.serial for item in self.first}.isdisjoint(
+                item.serial for item in self.second
+            )
+            return self
+
+    query = UserQuery(name="Blue")
+    result = build_one(Output, UserQuery, query, seed=42)
+    assert result == build_one(Output, UserQuery, query, seed=42)
+    assert [item.label for item in result.first + result.second] == ["Blue"] * 4
+
+
+def test_nullable_nested_list_keeps_none_and_resolves_present_items():
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+
+    class Output(BaseModel):
+        items: list[Item] | None = None
+
+    query = UserQuery(name="Blue")
+    samples = [
+        build_one(Output, UserQuery, query, seed=seed).items for seed in range(10)
+    ]
+    assert any(items is None for items in samples)
+    assert any(items for items in samples)
+    assert all(item.label == "Blue" for items in samples if items for item in items)
+
+
+def test_nested_list_resolves_links_in_all_union_variants():
+    class First(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        first: int
+
+    class Second(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        second: int
+
+    class Output(BaseModel):
+        items: list[First | Second] = Field(min_length=12, max_length=12)
+
+    result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+    assert {type(item) for item in result.items} == {First, Second}
+    assert [item.label for item in result.items] == ["Blue"] * 12
+
+
+def test_nested_list_applies_links_with_a_registered_model_factory():
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        serial: int
+
+    with patch.dict(ModelFactory._factory_type_mapping):
+
+        class DefaultFactory(ModelFactory[Item]):
+            __model__ = Item
+            __set_as_default_factory_for_type__ = True
+
+            label = "default label"
+            serial = 123
+
+        class Output(BaseModel):
+            items: list[Item] = Field(min_length=2, max_length=2)
+
+        result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+        assert result.items == [Item(label="Blue", serial=123)] * 2
+        assert ModelFactory._factory_type_mapping[Item] is DefaultFactory
 
 
 def test_empty_nested_list_skips_item_resolution(tmp_path):

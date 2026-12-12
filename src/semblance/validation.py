@@ -20,7 +20,7 @@ from semblance.links import (
     get_field_metadata,
 )
 from semblance.resolver import (
-    _get_list_item_model,
+    _get_list_item_models,
     _get_nested_model,
     get_output_model_for_type,
 )
@@ -63,8 +63,7 @@ def _validate_output_links(
                         prefix=f"{field_prefix}.",
                         ancestors=ancestors,
                     )
-                list_item = _get_list_item_model(ann or object)
-                if list_item is not None:
+                for list_item in _get_list_item_models(ann or object):
                     _validate_output_links(
                         list_item,
                         input_model,

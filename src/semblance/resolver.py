@@ -11,7 +11,8 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Any, Protocol, get_origin
+from types import UnionType
+from typing import Annotated, Any, Protocol, Union, get_args, get_origin
 
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -69,18 +70,37 @@ def _get_nested_model(field_annotation: object) -> type[BaseModel] | None:
     return None
 
 
-def _get_list_item_model(field_annotation: object) -> type[BaseModel] | None:
-    """Inner BaseModel for ``list[Model]`` annotations."""
-    if get_origin(field_annotation) is not list:
-        return None
-    args = getattr(field_annotation, "__args__", ())
-    return _get_nested_model(args[0]) if args else None
+def _annotation_variants(annotation: object) -> tuple[object, ...]:
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _annotation_variants(get_args(annotation)[0])
+    if origin in (Union, UnionType):
+        return tuple(
+            variant
+            for arg in get_args(annotation)
+            for variant in _annotation_variants(arg)
+        )
+    return (annotation,)
+
+
+def _get_list_item_models(annotation: object) -> tuple[type[BaseModel], ...]:
+    """Find all model variants inside a list, including nullable lists."""
+    return tuple(
+        dict.fromkeys(
+            item
+            for variant in _annotation_variants(annotation)
+            if get_origin(variant) is list
+            for arg in get_args(variant)
+            for item in _annotation_variants(arg)
+            if isinstance(item, type) and issubclass(item, BaseModel)
+        )
+    )
 
 
 @dataclass(frozen=True)
 class _NestedList:
-    item_model: type[BaseModel]
-    resolve: Callable[[int | None], dict[str, Any]]
+    item_models: frozenset[type[BaseModel]]
+    resolve: Callable[[type[BaseModel], int | None], dict[str, Any]]
 
 
 def _has_output_links(
@@ -93,8 +113,11 @@ def _has_output_links(
         if get_field_metadata(model, name) is not None:
             return True
         annotation = field_info.annotation or object
-        nested = _get_list_item_model(annotation) or _get_nested_model(annotation)
-        if nested is not None and _has_output_links(nested, ancestors):
+        nested_models = _get_list_item_models(annotation)
+        nested = _get_nested_model(annotation)
+        if nested is not None:
+            nested_models += (nested,)
+        if any(_has_output_links(model, ancestors) for model in nested_models):
             return True
     return False
 
@@ -160,12 +183,15 @@ def resolve_overrides(
 
         if meta is None:
             annotation = output_model.model_fields[name].annotation or object
-            item_model = _get_list_item_model(annotation)
-            if item_model is not None and _has_output_links(item_model, ancestors):
+            item_models = frozenset(
+                model
+                for model in _get_list_item_models(annotation)
+                if _has_output_links(model, ancestors)
+            )
+            if item_models:
 
                 def resolve_items(
-                    item_seed: int | None,
-                    model: type[BaseModel] = item_model,
+                    model: type[BaseModel], item_seed: int | None
                 ) -> dict[str, Any]:
                     return resolve_overrides(
                         model,
@@ -176,7 +202,7 @@ def resolve_overrides(
                         ancestors=ancestors,
                     )
 
-                overrides[name] = _NestedList(item_model, resolve_items)
+                overrides[name] = _NestedList(item_models, resolve_items)
                 continue
 
         field_info = output_model.model_fields.get(name)

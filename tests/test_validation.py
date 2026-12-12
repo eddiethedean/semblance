@@ -184,6 +184,27 @@ def test_validate_specs_reports_recursive_links_on_each_path() -> None:
         assert "has no field 'missing'" in error
 
 
+def test_validate_links_on_all_variants_of_a_nullable_list():
+    class Query(BaseModel):
+        name: str
+
+    class First(BaseModel):
+        name: Annotated[str, FromInput("name")]
+
+    class Second(BaseModel):
+        name: Annotated[str, FromInput("missing")]
+
+    class Output(BaseModel):
+        items: list[First | Second] | None = None
+
+    api = SemblanceAPI()
+    api.get("/items", input=Query, output=Output)(lambda: None)
+    errors = validate_specs(api.get_endpoint_specs())
+    assert len(errors) == 1
+    assert "items[].name" in errors[0]
+    assert "FromInput('missing')" in errors[0]
+
+
 def test_get_duplicate_endpoint_errors():
     class Query(BaseModel):
         name: str = "x"
