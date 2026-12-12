@@ -12,6 +12,7 @@ import hmac
 import random
 import re
 from collections.abc import Callable, Coroutine, Sequence
+from copy import deepcopy
 from functools import reduce
 from operator import or_
 from typing import Annotated, Any, NoReturn, Self, cast, get_origin
@@ -23,7 +24,14 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ValidationError
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 from starlette.routing import compile_path
 
 from semblance.authorization import read_bearer_token
@@ -54,6 +62,78 @@ from semblance.security import (
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
 from semblance.validation import validate_specs
+
+
+def _capture_path_input(value: Any, handler: ValidatorFunctionWrapHandler) -> BaseModel:
+    # Keep the input that FastAPI actually validated, including values hidden
+    # by serializers and nested aliases. Validators may mutate their input.
+    original = deepcopy(value) if isinstance(value, dict) else None
+    model = cast(BaseModel, handler(value))
+    if original is not None:
+        object.__setattr__(model, "_semblance_path_input", original)
+    return model
+
+
+def _path_input_type(model: type[BaseModel], route: str) -> Any:
+    _, _, converters = compile_path(route)
+    if converters.keys() & model.model_fields.keys():
+        return Annotated[model, WrapValidator(_capture_path_input)]
+    return model
+
+
+def _path_input_alias(
+    model: type[BaseModel], name: str, values: dict[str, Any]
+) -> AliasPath:
+    alias = model.model_fields[name].validation_alias
+    config = model.model_config
+    if alias is None or config.get("validate_by_alias") is False:
+        return AliasPath(name)
+
+    if isinstance(alias, AliasChoices):
+        choices = [
+            choice if isinstance(choice, AliasPath) else AliasPath(choice)
+            for choice in alias.choices
+        ]
+    else:
+        choices = [alias if isinstance(alias, AliasPath) else AliasPath(alias)]
+    if config.get("validate_by_name", config.get("populate_by_name", False)):
+        choices.append(AliasPath(name))
+    return next(
+        (choice for choice in choices if _has_path_input_value(values, choice.path)),
+        choices[0],
+    )
+
+
+def _has_path_input_value(data: Any, path: Sequence[str | int]) -> bool:
+    try:
+        for key in path:
+            if isinstance(data, dict):
+                data = data[key]
+            elif isinstance(data, (list, tuple)) and isinstance(key, int):
+                data = data[key]
+            else:
+                return False
+    except (IndexError, KeyError):
+        return False
+    return True
+
+
+def _set_path_input_value(data: Any, path: Sequence[str | int], value: Any) -> Any:
+    if not path:
+        return value
+    key, *rest = path
+    if isinstance(key, int):
+        items = data if isinstance(data, list) else []
+        padding = [None] * max(0, (key + 1 if key >= 0 else -key) - len(items))
+        if key < 0:
+            items[:0] = padding
+        else:
+            items.extend(padding)
+        items[key] = _set_path_input_value(items[key], rest, value)
+        return items
+    fields = data if isinstance(data, dict) else {}
+    fields[key] = _set_path_input_value(fields.get(key), rest, value)
+    return fields
 
 
 def _has_row_policy(policy: SecurityPolicy | None) -> bool:
@@ -943,23 +1023,40 @@ class SemblanceAPI:
             return 5
 
     def _merge_path_params(
-        self, input_model: type[BaseModel], data: BaseModel, path_params: dict[str, Any]
+        self,
+        input_model: type[BaseModel],
+        data: BaseModel | None,
+        path_params: dict[str, Any],
     ) -> BaseModel:
         """Merge path params into validated input for build_response."""
-        if not path_params:
-            return data
         allowed = {
             key: value
             for key, value in path_params.items()
             if key in input_model.model_fields
         }
-        merged = {**data.model_dump(), **allowed}
+        if data is not None and not allowed:
+            return data
+
+        values: dict[str, Any] = {}
+        if data is not None:
+            captured = vars(data).pop("_semblance_path_input", None)
+            values = captured if captured is not None else dict(data)
+        aliases = {
+            name: _path_input_alias(input_model, name, values) for name in allowed
+        }
+        for name, value in allowed.items():
+            _set_path_input_value(values, aliases[name].path, value)
         try:
-            return input_model.model_validate(merged)
+            merged = input_model.model_validate(values)
         except ValidationError as exc:
             raise HTTPException(
                 status_code=422, detail=_validation_error_detail(exc)
             ) from exc
+        if data is not None:
+            merged.model_fields_set.intersection_update(
+                data.model_fields_set | allowed.keys()
+            )
+        return merged
 
     def _check_rate_limit(self, spec: EndpointSpec) -> None:
         """Raise HTTPException 429 if rate limit exceeded."""
@@ -1267,7 +1364,7 @@ class SemblanceAPI:
         return kwargs
 
     def _register_get(self, app: FastAPI, spec: EndpointSpec) -> None:
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1281,7 +1378,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            query: Annotated[input_model, Query()],
+            query: Annotated[input_type, Query()],
         ) -> Any:
             assert output_annotation is not None
             merged, seed = await self._run_preamble(spec, request, query)
@@ -1342,7 +1439,7 @@ class SemblanceAPI:
 
     def _register_post(self, app: FastAPI, spec: EndpointSpec) -> None:
         assert spec.output_annotation is not None
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1351,7 +1448,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            body: input_model,
+            body: input_type,
         ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
             response: BaseModel | list[BaseModel] = self._generated_response(
@@ -1391,7 +1488,7 @@ class SemblanceAPI:
 
     def _register_put(self, app: FastAPI, spec: EndpointSpec) -> None:
         assert spec.output_annotation is not None
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1400,7 +1497,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            body: input_model,
+            body: input_type,
         ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
             checked_replacement = False
@@ -1466,7 +1563,7 @@ class SemblanceAPI:
 
     def _register_patch(self, app: FastAPI, spec: EndpointSpec) -> None:
         assert spec.output_annotation is not None
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1475,7 +1572,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            body: input_model,
+            body: input_type,
         ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
             checked_replacement = False
@@ -1549,34 +1646,26 @@ class SemblanceAPI:
 
     def _register_delete(self, app: FastAPI, spec: EndpointSpec) -> None:
         input_model = spec.input_model
+        input_type = _path_input_type(input_model, spec.path)
         output_annotation = spec.output_annotation
         store = self._store
         path = spec.path
 
         async def handler(
             request: Request,
-            body: input_model | None = Body(None),
+            body: input_type | None = Body(None),
         ) -> Any:
             self._check_rate_limit(spec)
             self._check_bearer(spec, request)
             if body is not None:
                 self._write_fields(request, body.model_fields_set)
             path_params = dict(request.path_params)
-            data: dict[str, Any] = body.model_dump() if body is not None else {}
-            allowed = {
-                key: value
-                for key, value in path_params.items()
-                if key in input_model.model_fields
-            }
             try:
-                merged = input_model.model_validate({**data, **allowed})
-            except ValidationError as exc:
-                detail = (
-                    "Invalid request input"
-                    if self._security(request) is not None
-                    else _validation_error_detail(exc)
-                )
-                raise HTTPException(status_code=422, detail=detail) from None
+                merged = self._merge_path_params(input_model, body, path_params)
+            except HTTPException:
+                if self._security(request) is not None:
+                    raise HTTPException(422, "Invalid request input") from None
+                raise
             seed = await self._after_validated_input(spec, merged)
             if store is not None:
                 path_param_names = _parse_path_params(path)

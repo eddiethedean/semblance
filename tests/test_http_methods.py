@@ -1,12 +1,24 @@
 """Tests for PUT, PATCH, DELETE, rate limiting, and response validation."""
 
 import time
+from typing import Annotated
 from unittest.mock import patch
 
 import pytest
-from pydantic import BaseModel, ValidationError, field_validator
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Json,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
-from semblance import SemblanceAPI
+from semblance import ErrorCase, FromInput, SemblanceAPI
 from semblance.testing import test_client as make_client
 from tests.example_models import User, UserQuery
 
@@ -31,6 +43,213 @@ class PositiveIdPath(BaseModel):
 
 
 class TestPutPatchDelete:
+    @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+    def test_path_merge_preserves_aliased_body_fields(self, method):
+        class Details(BaseModel):
+            note: str = Field(alias="wireNote")
+
+        class ItemInput(BaseModel):
+            model_config = ConfigDict(extra="forbid")
+
+            id: int = Field(default=0, alias="bodyId")
+            label: str = Field(alias="id", serialization_alias="outputLabel")
+            category: str = Field(validation_alias=AliasPath("properties", "category"))
+            details: Details
+            untouched: bool = False
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            label: Annotated[str, FromInput("label")]
+            category: Annotated[str, FromInput("category")]
+
+        def check_input(merged):
+            assert isinstance(merged.details, Details)
+            assert merged.details.note == "fragile"
+            assert merged.model_fields_set == {"id", "label", "category", "details"}
+            return False
+
+        api = SemblanceAPI()
+        api.post("/items", input=ItemInput, output=ItemOutput)(lambda: None)
+        getattr(api, method)(
+            "/items/{id}",
+            input=ItemInput,
+            output=ItemOutput,
+            errors=[ErrorCase(check_input, 400)],
+        )(lambda: None)
+        client = make_client(api.as_fastapi())
+        body = {
+            "id": "sale",
+            "properties": {"category": "orders"},
+            "details": {"wireNote": "fragile"},
+        }
+
+        collection = client.post("/items", json=body)
+        assert collection.status_code == 200
+        assert collection.json() == {"id": 0, "label": "sale", "category": "orders"}
+
+        for item_body in (body, {**body, "bodyId": 17}):
+            item = client.request(method.upper(), "/items/23", json=item_body)
+            assert item.status_code == 200
+            assert item.json() == {"id": 23, "label": "sale", "category": "orders"}
+
+    def test_path_merge_passes_dicts_to_nested_input_normalizers(self):
+        class Details(BaseModel):
+            note: str
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            details: Details
+
+            @model_validator(mode="before")
+            @classmethod
+            def normalize_details(cls, data):
+                note = data["details"].get("note", "")
+                return {**data, "details": {"note": note.strip()}}
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            details: Annotated[dict[str, str], FromInput("details")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={"details": {"note": " fragile "}})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "details": {"note": "fragile"}}
+
+    def test_path_merge_accepts_aliases_written_by_input_normalizers(self):
+        class ItemInput(BaseModel):
+            model_config = ConfigDict(populate_by_name=True)
+
+            id: int = 0
+            label: str = Field(alias="displayLabel")
+
+            @model_validator(mode="before")
+            @classmethod
+            def normalize_label(cls, data):
+                if "label" in data:
+                    data = dict(data)
+                    data["displayLabel"] = data.pop("label")
+                return data
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            label: Annotated[str, FromInput("label")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={"label": "sale"})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "label": "sale"}
+
+    def test_path_merge_round_trips_aliased_json_fields(self):
+        class ItemInput(BaseModel):
+            id: int = 0
+            values: Json[list[int]] = Field(alias="payload")
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            values: Annotated[list[int], FromInput("values")]
+
+        api = SemblanceAPI()
+        api.post("/items", input=ItemInput, output=ItemOutput)(lambda: None)
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+        body = {"payload": "[1, 2]"}
+
+        collection = client.post("/items", json=body)
+        item = client.post("/items/23", json=body)
+
+        assert collection.status_code == item.status_code == 200
+        assert collection.json() == {"id": 0, "values": [1, 2]}
+        assert item.json() == {"id": 23, "values": [1, 2]}
+
+    @pytest.mark.parametrize("scalar_serializer", [False, True])
+    def test_path_merge_preserves_input_hidden_by_serializers(self, scalar_serializer):
+        class ItemInput(BaseModel):
+            id: int = 0
+            amount: int
+            note: str = Field(alias="privateNote", exclude=True)
+
+            @model_serializer(mode="wrap")
+            def serialize(self, handler):
+                if scalar_serializer:
+                    return "<redacted>"
+                return {**handler(self), "amount": 0}
+
+        def check_input(merged):
+            assert merged.id == 23
+            assert merged.amount == 25
+            assert merged.note == "internal"
+            return False
+
+        api = SemblanceAPI()
+        api.delete(
+            "/items/{id}", input=ItemInput, errors=[ErrorCase(check_input, 400)]
+        )(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.request(
+            "DELETE", "/items/23", json={"amount": 25, "privateNote": "internal"}
+        )
+
+        assert response.status_code == 204
+
+    def test_path_merge_preserves_nested_aliases_that_overlap_field_names(self):
+        class Details(BaseModel):
+            label: str = Field(alias="number")
+            number: int = Field(alias="wireNumber")
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: Details
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            detail: Annotated[dict[str, str | int], FromInput("detail")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post(
+            "/items/23", json={"detail": {"number": "Blue", "wireNumber": 7}}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "detail": {"label": "Blue", "number": 7}}
+
+    def test_path_merge_overrides_the_supplied_validation_alias(self):
+        class ItemInput(BaseModel):
+            id: int = Field(
+                default=0,
+                validation_alias=AliasChoices(AliasPath("items", -1, "id"), "legacyId"),
+            )
+            note: str = Field(validation_alias=AliasPath("items", -1, "note"))
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            note: Annotated[str, FromInput("note")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+        bodies = [
+            {"items": [{"id": 7, "note": "fragile"}]},
+            {"items": [{"note": "fragile"}], "legacyId": 7},
+            {"items": [{"note": "fragile"}]},
+        ]
+
+        for body in bodies:
+            response = client.post("/items/23", json=body)
+            assert response.status_code == 200
+            assert response.json() == {"id": 23, "note": "fragile"}
+
     @pytest.mark.parametrize("method", ["get", "delete"])
     def test_invalid_path_model_returns_422(self, method):
         api = SemblanceAPI()
