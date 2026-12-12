@@ -44,6 +44,49 @@ def test_get_cluster_missing(client: TestClient) -> None:
     assert r.json()["error_code"] == "RESOURCE_DOES_NOT_EXIST"
 
 
+@pytest.mark.parametrize("field", ["default_page_size", "max_page_size"])
+@pytest.mark.parametrize("invalid_size", [0, -1, True, 1.5])
+def test_pagination_config_rejects_invalid_sizes(
+    field: str, invalid_size: int | float
+) -> None:
+    with pytest.raises(ValueError, match=f"{field} must be a positive integer"):
+        DatabricksMockConfig(**{field: invalid_size})
+
+
+@pytest.mark.parametrize("invalid_cap", [0, -1])
+def test_pagination_rejects_mutated_invalid_cap(
+    mock: DatabricksMock, client: TestClient, invalid_cap: int
+) -> None:
+    mock.config.max_page_size = invalid_cap
+    response = client.get("/api/2.1/clusters/list")
+
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+
+
+def test_pagination_with_cap_of_one_reaches_last_page() -> None:
+    mock = DatabricksMock(DatabricksMockConfig(max_page_size=1)).load_bundled_fixture()
+    client = TestClient(mock.as_fastapi())
+    url = "/api/2.1/clusters/list"
+    records = []
+    seen_tokens = set()
+    params = {}
+    for index in range(4):
+        response = client.get(url, params=params)
+        assert response.status_code == 200
+        body = response.json()
+        assert len(body["clusters"]) == 1
+        records.append(body["clusters"][0]["cluster_id"])
+        token = body.get("next_page_token")
+        if index == 3:
+            assert token is None
+        else:
+            assert token and token not in seen_tokens
+            seen_tokens.add(token)
+            params = {"page_token": token}
+    assert len(set(records)) == 4
+
+
 def test_tampered_page_token(client: TestClient) -> None:
     r = client.get("/api/2.1/clusters/list?page_token=not-a-token")
     assert r.status_code == 400

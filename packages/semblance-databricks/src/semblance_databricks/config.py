@@ -117,6 +117,12 @@ class DatabricksMockConfig:
             or self.oauth_simulator_revocation
         ) and not self.oauth_clients:
             raise ValueError("OAuth features require configured OAuth clients")
+        for field_name, size in (
+            ("default_page_size", self.default_page_size),
+            ("max_page_size", self.max_page_size),
+        ):
+            if type(size) is not int or size <= 0:
+                raise ValueError(f"{field_name} must be a positive integer")
         if self.error_codes is None:
             self.error_codes = [500]
         if self.auth not in ("disabled", "optional", "strict"):
