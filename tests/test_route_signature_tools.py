@@ -74,6 +74,7 @@ def test_spec_workflow_reproduces_wire_request_and_checks_status():
         {
             "path": {"order_id": 9},
             "query": {"send-notice": True},
+            "headers": {"X-Tag": ["one", "two"]},
             "json": {"data": {"sku": "widget"}},
         }
     )
@@ -83,11 +84,24 @@ def test_spec_workflow_reproduces_wire_request_and_checks_status():
     failure = str(caught.value)
     assert "/items/9?send-notice=true" in failure
     assert '"data": {"sku": "widget"}' in failure
+    assert "-H 'x-tag: one' -H 'x-tag: two'" in failure
+    assert "headers=[('x-tag', 'one'), ('x-tag', 'two')" in failure
     assert "Reproduce with curl" in failure and "Or Python" in failure
 
 
 @pytest.mark.parametrize(
-    "path", ["/header", "/choice", "/query", "/group", "/bounded", "/repeated"]
+    "path",
+    [
+        "/header",
+        "/choice",
+        "/query",
+        "/group",
+        "/bounded",
+        "/repeated",
+        "/numeric",
+        "/binary-header",
+        "/repeated-header",
+    ],
 )
 def test_spec_generates_wire_values_for_nullable_parameters(path):
     pytest.importorskip("jsonschema")
@@ -126,6 +140,24 @@ def test_spec_generates_wire_values_for_nullable_parameters(path):
     @api.get("/repeated")
     def repeated(
         regions: Annotated[list[str] | None, Query(alias="region-code")],
+    ) -> Item: ...
+
+    @api.get("/numeric")
+    def numeric(
+        count: Annotated[int | None, Query(gt=-20_000, lt=20_000, multiple_of=9_973)],
+        ratio: Annotated[float | None, Query(allow_inf_nan=False)],
+        increment: Annotated[float | None, Query(gt=0.1, le=1.0, multiple_of=0.3)],
+    ) -> Item: ...
+
+    @api.get("/binary-header")
+    def binary_header(
+        token: Annotated[bytes | None, Header(min_length=1, max_length=8)],
+    ) -> Item: ...
+
+    @api.get("/repeated-header")
+    def repeated_header(
+        values: Annotated[list[int] | None, Header(alias="X-Value", min_length=2)],
+        tags: Annotated[list[str] | None, Header(alias="X-Tag", min_length=2)],
     ) -> Item: ...
 
     spec = api.get_spec(path, "GET")
@@ -274,6 +306,25 @@ def test_fixture_required_header_uses_documented_example(tmp_path):
 
     export_fixtures(api.as_fastapi(), tmp_path)
     assert (tmp_path / "sample_GET.json").exists()
+
+
+@pytest.mark.parametrize("use_examples", [False, True])
+def test_fixtures_send_repeated_headers(tmp_path, use_examples):
+    class Selection(BaseModel):
+        values: Annotated[list[int], FromInput("values")]
+
+    api = SemblanceAPI()
+
+    @api.get("/sample")
+    def sample(
+        values: Annotated[list[int], Header(alias="X-Value", examples=[[1, 2]])],
+    ) -> Selection: ...
+
+    requests = (
+        None if use_examples else {"GET /sample": {"headers": {"X-Value": ["1", "2"]}}}
+    )
+    export_fixtures(api.as_fastapi(), tmp_path, requests=requests)
+    assert json.loads((tmp_path / "sample_GET.json").read_text()) == {"values": [1, 2]}
 
 
 def test_native_and_generated_examples_are_runnable(monkeypatch):

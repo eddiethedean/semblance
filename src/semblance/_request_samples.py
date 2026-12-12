@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, TypedDict
 from urllib.parse import quote, urlencode
@@ -9,13 +10,15 @@ from urllib.parse import quote, urlencode
 from fastapi.encoders import jsonable_encoder
 from starlette.routing import compile_path
 
+HeaderValue = str | list[str]
+
 
 class RequestSample(TypedDict, total=False):
     """Values for an HTTP request, keyed by their wire names."""
 
     path: dict[str, Any]
     query: dict[str, Any]
-    headers: dict[str, str]
+    headers: Mapping[str, HeaderValue]
     json: Any
 
 
@@ -30,13 +33,25 @@ def _on_wire(value: Any) -> Any:
 @dataclass(frozen=True)
 class SampleRequest:
     url: str
-    headers: dict[str, str]
+    headers: dict[str, HeaderValue]
     content: str | None
+
+    def header_items(self) -> Iterator[tuple[str, str]]:
+        for name, value in self.headers.items():
+            if isinstance(value, str):
+                yield name, value
+            else:
+                for item in value:
+                    yield name, item
 
     def kwargs(self) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
         if self.headers:
-            kwargs["headers"] = self.headers
+            kwargs["headers"] = (
+                list(self.header_items())
+                if any(isinstance(value, list) for value in self.headers.values())
+                else self.headers
+            )
         if self.content is not None:
             kwargs["content"] = self.content.encode()
         return kwargs

@@ -104,16 +104,18 @@ def _resolve_sample(
     legacy: bool,
     method: str,
 ) -> RequestSample:
+    headers = {key.lower(): value for key, value in supplied.get("headers", {}).items()}
     sample: RequestSample = {
         "path": dict(supplied.get("path", {})),
         "query": dict(supplied.get("query", {})),
-        "headers": {
-            key.lower(): value for key, value in supplied.get("headers", {}).items()
-        },
+        "headers": headers,
     }
     if "json" in supplied:
         sample["json"] = supplied["json"]
-    cookies: SimpleCookie = SimpleCookie(sample["headers"].get("cookie", ""))
+    cookie_header = headers.get("cookie", "")
+    cookies: SimpleCookie = SimpleCookie(
+        cookie_header if isinstance(cookie_header, str) else "; ".join(cookie_header)
+    )
     fields = {}
     for reference in [*parameters, *operation.get("parameters", [])]:
         param = _deref(reference, document)
@@ -125,7 +127,7 @@ def _resolve_sample(
         values = {
             "path": sample["path"],
             "query": sample["query"],
-            "header": sample["headers"],
+            "header": headers,
             "cookie": cookies,
         }.get(where)
         if values is None or name in values:
@@ -135,16 +137,19 @@ def _resolve_sample(
         if candidate is _MISSING:
             candidate = _example(schema, document)
         if candidate is not _MISSING:
-            values[name] = (
-                str(candidate) if where in {"header", "cookie"} else candidate
-            )
+            if where == "header" and isinstance(candidate, list):
+                values[name] = [str(value) for value in candidate]
+            else:
+                values[name] = (
+                    str(candidate) if where in {"header", "cookie"} else candidate
+                )
         elif "default" in schema:
             if where == "path":
                 values[name] = schema["default"]
         elif not legacy and param.get("required"):
             raise ValueError(f"missing {where} parameter {name!r}")
     if cookies:
-        sample["headers"]["cookie"] = "; ".join(
+        headers["cookie"] = "; ".join(
             morsel.OutputString() for morsel in cookies.values()
         )
     if legacy:
@@ -256,9 +261,14 @@ def _validate_requests(
             ):
                 raise ValueError(f"{key}: {section} must map wire names to values")
         if not all(
-            isinstance(value, str) for value in sample.get("headers", {}).values()
+            isinstance(value, str)
+            or isinstance(value, list)
+            and all(isinstance(item, str) for item in value)
+            for value in sample.get("headers", {}).values()
         ):
-            raise ValueError(f"{key}: header values must be strings")
+            raise ValueError(
+                f"{key}: header values must be strings or lists of strings"
+            )
 
 
 def export_fixtures(

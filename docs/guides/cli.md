@@ -131,7 +131,8 @@ exporting.
 Pass `--requests requests.json` to supply required inputs or guard headers.
 Each key is an uppercase method followed by the path from OpenAPI. A route
 declared as `/orders/{id:int}` uses the key `GET /orders/{id}`. The request's
-`path`, `query`, and `headers` objects use wire names. The `json` property
+`path`, `query`, and `headers` objects use wire names. Use an array of strings
+to send the same header more than once. The `json` property
 contains the complete JSON body, including an envelope if the route declares
 `Body(embed=True)`.
 

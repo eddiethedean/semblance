@@ -10,19 +10,22 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from fractions import Fraction
 from functools import reduce
 from importlib import import_module
+from math import ceil, floor, isfinite
 from operator import or_
 from shlex import join as shell_join
+from sys import float_info
 from types import UnionType
 from typing import Annotated, Any, Protocol, Union, cast, get_args, get_origin
 
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import AllowInfNan, BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 from starlette.routing import compile_path
 
-from semblance._request_samples import RequestSample, prepare_sample
+from semblance._request_samples import HeaderValue, RequestSample, prepare_sample
 from semblance._route_signature import model_type
 from semblance._routing import dependency_graph
 from semblance.api import EndpointSpec
@@ -160,34 +163,87 @@ def _repro_python(
     return f'client.request("{method}", "{url}")'
 
 
-def _wire_value(annotation: Any, *, header: bool = False) -> st.SearchStrategy[Any]:
+def _numeric_multiples(schema: dict[str, Any]) -> st.SearchStrategy[int | float]:
+    step = abs(Fraction(str(schema["multipleOf"])))
+    integers = schema["type"] == "integer"
+    if integers:
+        step = Fraction(step.numerator)
+    bounds = {
+        key: Fraction(str(schema[key])) / step
+        for key in ("minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum")
+        if key in schema
+    }
+    lower, upper = [], []
+    if "minimum" in bounds:
+        lower.append(ceil(bounds["minimum"]))
+    if "exclusiveMinimum" in bounds:
+        lower.append(floor(bounds["exclusiveMinimum"]) + 1)
+    if "maximum" in bounds:
+        upper.append(floor(bounds["maximum"]))
+    if "exclusiveMaximum" in bounds:
+        upper.append(ceil(bounds["exclusiveMaximum"]) - 1)
+    if not integers:
+        max_index = floor(Fraction(float_info.max) / step)
+        lower.append(-max_index)
+        upper.append(max_index)
+    indices = st.integers(
+        min_value=max(lower, default=None), max_value=min(upper, default=None)
+    )
+    if integers:
+        return indices.map(lambda index: index * step.numerator)
+    return indices.map(lambda index: float(index * step))
+
+
+def _wire_value(annotation: Any, *, zone: str | None = None) -> st.SearchStrategy[Any]:
     model = model_type(annotation)
     if model is not None:
         return _wire_model(model)
     adapter: TypeAdapter[Any] = TypeAdapter(annotation)
     schema = adapter.json_schema()
+
+    def matches_field(value: Any) -> bool:
+        try:
+            adapter.validate_python(value)
+        except ValidationError:
+            return False
+        return True
+
     if (pattern := schema.get("pattern")) is not None:
-
-        def matches_field(value: str) -> bool:
-            # Python and Pydantic can differ on matches such as '$' before a newline.
-            try:
-                adapter.validate_python(value)
-            except ValidationError:
-                return False
-            return True
-
+        # Python and Pydantic can differ on matches such as '$' before a newline.
         return st.from_regex(pattern).filter(matches_field)
+    bare = (
+        get_args(annotation)[0] if get_origin(annotation) is Annotated else annotation
+    )
+    if zone == "headers" and get_origin(bare) is list:
+        return st.lists(
+            _wire_value(get_args(bare)[0], zone=zone),
+            min_size=schema.get("minItems", 0),
+            max_size=schema.get("maxItems"),
+        )
     if (
-        header
+        zone in {"headers", "cookies"}
         and schema.get("type") == "string"
-        and schema.keys() <= {"type", "minLength", "maxLength"}
+        and (
+            schema.get("format") == "binary"
+            or schema.keys() <= {"type", "minLength", "maxLength"}
+        )
     ):
         return st.text(
             alphabet=st.characters(min_codepoint=33, max_codepoint=126),
             min_size=schema.get("minLength", 0),
             max_size=schema.get("maxLength"),
         )
-    return st.from_type(annotation).map(jsonable_encoder)
+    if (
+        zone is not None
+        and schema.get("type") in {"integer", "number"}
+        and "multipleOf" in schema
+    ):
+        return _numeric_multiples(schema).filter(matches_field)
+    strategy = st.from_type(annotation)
+    if zone is not None and bare is float and get_origin(annotation) is Annotated:
+        if AllowInfNan(allow_inf_nan=False) in get_args(annotation)[1:]:
+            strategy = strategy.filter(isfinite)
+    return strategy.map(jsonable_encoder)
 
 
 def _wire_parameter(field: FieldInfo, *, zone: str) -> st.SearchStrategy[Any]:
@@ -203,16 +259,22 @@ def _wire_parameter(field: FieldInfo, *, zone: str) -> st.SearchStrategy[Any]:
     if field.metadata:
         annotation = Annotated[annotation, *field.metadata]
 
-    header = zone in {"headers", "cookies"}
-    strategy = _wire_value(annotation, header=header).filter(
+    strategy = _wire_value(annotation, zone=zone).filter(
         lambda value: value is not None
     )
-    if header:
-        strategy = strategy.filter(
-            lambda value: all(" " <= char <= "~" for char in str(value))
-        )
-    if zone == "query" and field.is_required():
-        # Query encoding emits one key per item and skips empty sequences.
+    if zone in {"headers", "cookies"}:
+
+        def printable(value: Any) -> bool:
+            values = (
+                value
+                if zone == "headers" and isinstance(value, (list, tuple))
+                else (value,)
+            )
+            return all(" " <= char <= "~" for item in values for char in str(item))
+
+        strategy = strategy.filter(printable)
+    if zone in {"headers", "query"} and field.is_required():
+        # Repeated parameters omit the key when their sequence is empty.
         strategy = strategy.filter(
             lambda value: not isinstance(value, (list, tuple)) or bool(value)
         )
@@ -313,8 +375,10 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
         header_values = draw(
             st.fixed_dictionaries(required["headers"], optional=optional["headers"])
         )
-        headers = {
-            name: str(value)
+        headers: dict[str, HeaderValue] = {
+            name: [str(item) for item in value]
+            if isinstance(value, (list, tuple))
+            else str(value)
             for name, value in header_values.items()
             if value is not None
         }
@@ -387,8 +451,8 @@ def _test_spec(
                 assert invariant(sample, payload), f"Invariant failed: {invariant}"
         except AssertionError as exc:
             command = ["curl", "-X", method, request.url]
-            for name, value in request.headers.items():
-                command.extend(["-H", f"{name}: {value}"])
+            for name, value in request.header_items():
+                command.extend(["-H", f"{name}: {value}" if value else f"{name};"])
             if request.content is not None:
                 command.extend(["--data-binary", request.content])
             args = ", ".join(
