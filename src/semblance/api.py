@@ -72,12 +72,25 @@ _MISSING_PATH_INPUT = object()
 _CAN_DISABLE_PREBUILT = "_use_prebuilt" in signature(SchemaValidator).parameters
 
 
+@dataclass(frozen=True)
+class _NestedResult:
+    value: Any
+    snapshot: Any
+
+    def replay(self) -> Any:
+        # A validator may have returned a canonical instance. Only replace it
+        # if an enclosing validator already mutated its initial state.
+        if _validation_key(self.value) == _validation_key(self.snapshot):
+            return self.value
+        return self.snapshot
+
+
 @dataclass
 class _PathInput:
     values: dict[str, Any]
     copies: dict[int, Any]
     defaults: dict[int, deque[Any]]
-    nested: dict[tuple[int, int], tuple[dict[str, Any], BaseModel]]
+    nested: dict[tuple[int, int | None, Any], deque[_NestedResult]]
 
 
 @dataclass(frozen=True)
@@ -166,47 +179,69 @@ def _request_default(factory: Callable[..., Any], key: int) -> Callable[..., Any
     return resolve
 
 
-def _same_wire_input(value: Any, snapshot: Any) -> bool:
-    if type(value) is not type(snapshot):
-        return False
-    if isinstance(value, dict):
-        return value.keys() == snapshot.keys() and all(
-            _same_wire_input(item, snapshot[key]) for key, item in value.items()
-        )
-    if isinstance(value, (list, tuple)):
-        return len(value) == len(snapshot) and all(
-            _same_wire_input(item, other) for item, other in zip(value, snapshot)
-        )
-    if isinstance(value, (str, int, float, bytes, type(None))):
-        return bool(value == snapshot)
-    return value is snapshot
+def _validation_key(value: Any) -> Any:
+    """Compare container state without invoking model serializers or equality."""
+    seen: dict[int, int] = {}
+
+    def key(item: Any) -> Any:
+        kind = type(item)
+        if kind in (str, int, float, bool, bytes, type(None)):
+            return kind, item
+        if kind is bytearray:
+            return kind, bytes(item)
+        # Nested models can refer back to their parent through private state.
+        if id(item) in seen:
+            return "ref", seen[id(item)]
+        seen[id(item)] = len(seen)
+        if isinstance(item, BaseModel):
+            return (
+                kind,
+                key(vars(item)),
+                key(item.model_fields_set),
+                key(item.model_extra),
+                key(getattr(item, "__pydantic_private__", None)),
+            )
+        if kind is dict:
+            return kind, tuple((key(k), key(v)) for k, v in item.items())
+        if kind in (list, tuple):
+            return kind, tuple(map(key, item))
+        if kind in (set, frozenset):
+            return kind, frozenset(map(key, item))
+        return kind, id(item)
+
+    return key(value)
 
 
 def _reuse_nested_input(schema: core_schema.CoreSchema) -> core_schema.CoreSchema:
-    """Reuse native validation results for unchanged nested wire objects."""
+    """Reuse native validation results for unchanged nested inputs."""
 
     def validate(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
-        if not isinstance(value, dict):
+        if not isinstance(value, (dict, list, tuple)):
             return handler(value)
 
         state = _PATH_VALIDATION.get()
         captured = state.captured
+        # Track the original row across filtering or reordering. Dictionaries
+        # rebuilt by a before validator have only their normalized content.
+        content = _validation_key(value)
         if state.record_defaults:
             counterpart = captured.copies.get(id(value))
-            if counterpart is None:
-                return handler(value)
-            original = deepcopy(value)
+            source = id(counterpart) if counterpart is not None else None
             result = handler(value)
-            if isinstance(result, BaseModel):
-                captured.nested[id(schema), id(counterpart)] = (
-                    original,
-                    _copy_validation_value(result, copy_models=True),
+            if isinstance(result, (BaseModel, dict, list, tuple, set, frozenset)):
+                snapshot = _copy_validation_value(result, copy_models=True)
+                key = (id(schema), source, content)
+                captured.nested.setdefault(key, deque()).append(
+                    _NestedResult(result, snapshot)
                 )
             return result
 
-        entry = captured.nested.get((id(schema), id(value)))
-        if entry is not None and _same_wire_input(value, entry[0]):
-            return entry[1]
+        # The same dictionary may appear more than once, each time with
+        # different generated defaults. Consume each result exactly once.
+        for source in (id(value), None):
+            queue = captured.nested.get((id(schema), source, content))
+            if queue:
+                return queue.popleft().replay()
         return handler(value)
 
     return core_schema.no_info_wrap_validator_function(validate, schema)

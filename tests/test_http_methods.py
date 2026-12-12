@@ -410,6 +410,121 @@ class TestPutPatchDelete:
         assert response.json() == {"id": 23, "details": [{"serial": 1}, {"serial": 2}]}
         assert next(serials) == 3
 
+    def test_path_merge_keeps_separate_defaults_for_repeated_input(self):
+        serials = count(1)
+
+        class Row(BaseModel):
+            serial: int = Field(default_factory=lambda: next(serials))
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            rows: list[Row]
+
+            @model_validator(mode="before")
+            @classmethod
+            def expand_rows(cls, values):
+                return {**values, "rows": values["rows"] * 2}
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            rows: Annotated[list[dict[str, int]], FromInput("rows")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post("/items/23", json={"rows": [{}]})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "rows": [{"serial": 1}, {"serial": 2}]}
+        assert next(serials) == 3
+
+    def test_path_merge_reuses_defaults_in_rebuilt_nested_input(self):
+        serials = count(1)
+
+        class Details(BaseModel):
+            name: str
+            serial: int = Field(default_factory=lambda: next(serials))
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: Details
+
+            @model_validator(mode="before")
+            @classmethod
+            def normalize(cls, values):
+                detail = values["detail"]
+                return {**values, "detail": {**detail, "name": detail["name"].strip()}}
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            detail: Annotated[dict[str, str | int], FromInput("detail")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"detail": {"name": " blue "}}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "detail": {"name": "blue", "serial": 1}}
+        assert next(serials) == 2
+
+    def test_path_merge_reuses_defaults_in_union_collection(self):
+        serials = count(1)
+
+        class Details(BaseModel):
+            serial: int = Field(default_factory=lambda: next(serials))
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: list[Details] | str
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            detail: Annotated[list[dict[str, int]], FromInput("detail")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"detail": [{}]}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "detail": [{"serial": 1}]}
+        assert next(serials) == 2
+
+    def test_path_merge_preserves_registered_nested_model_identity(self):
+        class Registered(BaseModel):
+            code: int
+
+            @model_validator(mode="wrap")
+            @classmethod
+            def lookup(cls, value, handler):
+                return registry[handler(value).code]
+
+        registry = {7: Registered.model_construct(code=7)}
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: Registered
+
+            @model_validator(mode="after")
+            def check_identity(self) -> Self:
+                if self.detail is not registry[self.detail.code]:
+                    raise ValueError("expected the registered object")
+                return self
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"detail": {"code": 7}}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23}
+
     def test_path_merge_preserves_native_nested_union_selection(self):
         class Short(BaseModel):
             a: int
