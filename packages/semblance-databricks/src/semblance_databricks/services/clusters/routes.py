@@ -170,10 +170,15 @@ def create_clusters_router() -> APIRouter:
             payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
             fields=tuple(body),
         )
+        num_workers = (
+            require_int(body["num_workers"], 1, "num_workers")
+            if "num_workers" in body
+            else None
+        )
         if "cluster_name" in body:
             rec.cluster_name = str(body["cluster_name"])
-        if "num_workers" in body:
-            rec.num_workers = require_int(body["num_workers"], 1, "num_workers")
+        if num_workers is not None:
+            rec.num_workers = num_workers
         mock.state.bump()
         return {}
 
