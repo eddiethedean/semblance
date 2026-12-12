@@ -2,10 +2,13 @@
 
 from datetime import datetime
 from typing import Annotated
+from unittest.mock import patch
 
+import pytest
 from pydantic import BaseModel
 
 from semblance import FromCookie, FromHeader, FromInput, SemblanceAPI
+from semblance.factory import build_response
 from semblance.testing import test_client as make_client
 from tests.example_models import User, UserQuery
 
@@ -100,6 +103,39 @@ def test_seed_from_numeric_field():
     r2 = client.get("/items?name=a&seed=100")
     assert r1.status_code == 200 and r2.status_code == 200
     assert r1.json() == r2.json()
+
+
+@pytest.mark.parametrize(
+    ("query_seed", "api_seed", "expected_seed"),
+    [
+        ("inf", None, None),
+        ("-inf", None, None),
+        ("nan", None, None),
+        ("42.75", None, 42),
+        ("-42.75", None, -42),
+        ("inf", 999, 999),
+        ("42.75", 999, 999),
+    ],
+)
+def test_seed_from_float(
+    query_seed: str, api_seed: int | None, expected_seed: int | None
+) -> None:
+    class QueryWithSeed(BaseModel):
+        seed: float
+
+    class Item(BaseModel):
+        value: int
+
+    api = SemblanceAPI(seed=api_seed)
+    api.get("/item", input=QueryWithSeed, output=Item, seed_from="seed")(lambda: None)
+    client = make_client(api.as_fastapi(), raise_server_exceptions=False)
+
+    with patch("semblance.api.build_response", wraps=build_response) as build:
+        response = client.get("/item", params={"seed": query_seed})
+
+    assert response.status_code == 200
+    assert build.call_count == 1
+    assert build.call_args.kwargs["seed"] == expected_seed
 
 
 def test_api_seed_takes_precedence_over_seed_from():
