@@ -902,7 +902,7 @@ class SemblanceAPI:
             if val is not None:
                 try:
                     return int(val)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     pass
         return None
 
