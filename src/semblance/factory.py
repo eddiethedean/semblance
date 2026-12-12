@@ -7,6 +7,7 @@ outputs. Handles nested models, ComputedFrom, filter_by, and determinism via see
 """
 
 from collections.abc import Callable
+from random import Random
 from typing import Any, cast, get_origin
 
 from polyfactory.factories.pydantic_factory import ModelFactory
@@ -128,22 +129,26 @@ def build_list(
 
     if count <= 0:
         return []
-    if filter_by or item_visible is not None:
-        target_val = input_instance.model_dump().get(filter_by) if filter_by else None
-        oversample = max_generation_attempts if item_visible is not None else count * 5
-        result: list[BaseModel] = []
-        for _ in range(oversample):
-            item = _build_with_computed(output_model, overrides, seed)
-            if filter_by and getattr(item, filter_by, None) != target_val:
-                continue
-            if item_visible is not None and not item_visible(item):
-                continue
-            result.append(item)
-            if len(result) >= count:
-                break
-        return result
+    target_val = input_instance.model_dump().get(filter_by) if filter_by else None
+    attempts = count * 5 if filter_by else count
+    if item_visible is not None:
+        attempts = max_generation_attempts
 
-    return [_build_with_computed(output_model, overrides, seed) for _ in range(count)]
+    seed_rng = Random(seed) if seed is not None else None
+    result: list[BaseModel] = []
+    for attempt in range(attempts):
+        candidate_seed = (
+            seed_rng.getrandbits(64) if attempt and seed_rng is not None else seed
+        )
+        item = _build_with_computed(output_model, overrides, candidate_seed)
+        if filter_by and getattr(item, filter_by, None) != target_val:
+            continue
+        if item_visible is not None and not item_visible(item):
+            continue
+        result.append(item)
+        if len(result) >= count:
+            break
+    return result
 
 
 def _get_paginated_inner(annotation: type) -> type[BaseModel] | None:

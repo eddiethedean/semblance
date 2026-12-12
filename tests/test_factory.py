@@ -1,13 +1,19 @@
 """Tests for semblance.factory - build_response, seed determinism, filter_by."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
+from unittest.mock import patch
 
 import pytest
 from pydantic import BaseModel
 
 from semblance import FromInput
-from semblance.factory import build_list, build_one, build_response
+from semblance.factory import (
+    _build_with_computed,
+    build_list,
+    build_one,
+    build_response,
+)
 from tests.example_models import User, UserQuery
 
 
@@ -60,8 +66,6 @@ def test_evaluate_overrides_callable_path():
 
 
 def test_build_list_with_filter_by_on_generated_field():
-    from typing import Literal
-
     class UserWithRole(BaseModel):
         name: Annotated[str, FromInput("name")]
         role: Literal["admin", "guest"]
@@ -77,6 +81,52 @@ def test_build_list_with_filter_by_on_generated_field():
     assert len(result) == 5
     for item in result:
         assert item.role == "admin"
+
+
+def test_seeded_list_advances_candidates_and_repeats_the_sequence() -> None:
+    class Query(BaseModel):
+        role: str
+
+    class Item(BaseModel):
+        role: Literal["admin", "guest"]
+        id: int
+
+    seed = 42
+    initial_query = Query(role="guest")
+    first = build_one(Item, Query, initial_query, seed=seed)
+    assert isinstance(first, Item)
+    query = Query(role="guest" if first.role == "admin" else "admin")
+
+    candidates = build_list(Item, Query, query, count=25, seed=seed)
+    assert candidates[0] == first
+    assert len({item.model_dump_json() for item in candidates}) > 1
+    assert build_list(Item, Query, query, count=25, seed=seed) == candidates
+
+    expected = [item for item in candidates if item.role == query.role][:5]
+    assert expected
+    for _ in range(2):
+        assert (
+            build_list(Item, Query, query, count=5, seed=seed, filter_by="role")
+            == expected
+        )
+
+
+def test_seeded_filter_stops_at_attempt_budget_when_no_candidate_matches() -> None:
+    class Query(BaseModel):
+        role: str = "unknown"
+
+    class Item(BaseModel):
+        role: Literal["admin", "guest"]
+
+    with patch(
+        "semblance.factory._build_with_computed", wraps=_build_with_computed
+    ) as build:
+        assert (
+            build_list(Item, Query, Query(), count=2, seed=42, filter_by="role") == []
+        )
+
+    assert build.call_count == 10
+    assert len({call.args[2] for call in build.call_args_list}) == 10
 
 
 def test_nested_list_of_models_builds():
