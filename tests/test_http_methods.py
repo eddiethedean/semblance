@@ -1,7 +1,8 @@
 """Tests for PUT, PATCH, DELETE, rate limiting, and response validation."""
 
 import time
-from typing import Annotated
+from itertools import count
+from typing import Annotated, Self
 from unittest.mock import patch
 
 import pytest
@@ -249,6 +250,95 @@ class TestPutPatchDelete:
             response = client.post("/items/23", json=body)
             assert response.status_code == 200
             assert response.json() == {"id": 23, "note": "fragile"}
+
+    def test_path_merge_changes_only_the_field_with_a_shared_alias(self):
+        class ItemInput(BaseModel):
+            id: int = Field(alias="code")
+            original: int = Field(alias="code")
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            original: Annotated[int, FromInput("original")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={"code": 17})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "original": 17}
+
+    def test_path_merge_leaves_an_unavailable_alias_path_untouched(self):
+        class ItemInput(BaseModel):
+            id: int = Field(
+                default=0,
+                validation_alias=AliasChoices(AliasPath("details", "id"), "wireId"),
+            )
+            details: str
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            details: Annotated[str, FromInput("details")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={"details": "note"})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "details": "note"}
+
+    def test_path_merge_reuses_validated_defaults(self):
+        serials = count(1)
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            serial: int = Field(default_factory=lambda: next(serials))
+            child: "ItemInput | None" = None
+
+            @model_validator(mode="after")
+            def check_serial(self) -> Self:
+                if self.serial < 1:
+                    raise ValueError("serial must be positive")
+                return self
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            serial: Annotated[int, FromInput("serial")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "serial": 1}
+        assert next(serials) == 2
+
+    def test_path_merge_runs_custom_input_initializers(self):
+        class ItemInput(BaseModel):
+            id: int = Field(default=0, alias="wireId")
+            note: str
+
+            def __init__(self, **data):
+                data.setdefault("note", "initialized")
+                super().__init__(**data)
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            note: Annotated[str, FromInput("note")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "note": "initialized"}
 
     @pytest.mark.parametrize("method", ["get", "delete"])
     def test_invalid_path_model_returns_422(self, method):

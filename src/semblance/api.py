@@ -12,8 +12,11 @@ import hmac
 import random
 import re
 from collections.abc import Callable, Coroutine, Sequence
+from contextvars import ContextVar
 from copy import deepcopy
-from functools import reduce
+from dataclasses import dataclass
+from functools import lru_cache, reduce
+from inspect import signature
 from operator import or_
 from typing import Annotated, Any, NoReturn, Self, cast, get_origin
 from uuid import uuid4
@@ -25,13 +28,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import (
-    AliasChoices,
-    AliasPath,
     BaseModel,
     ValidationError,
     ValidatorFunctionWrapHandler,
     WrapValidator,
 )
+from pydantic_core import SchemaValidator, core_schema
 from starlette.routing import compile_path
 
 from semblance.authorization import read_bearer_token
@@ -81,59 +83,118 @@ def _path_input_type(model: type[BaseModel], route: str) -> Any:
     return model
 
 
-def _path_input_alias(
-    model: type[BaseModel], name: str, values: dict[str, Any]
-) -> AliasPath:
-    alias = model.model_fields[name].validation_alias
-    config = model.model_config
-    if alias is None or config.get("validate_by_alias") is False:
-        return AliasPath(name)
+_USE_VALIDATED_DEFAULT = object()
+_CAN_DISABLE_PREBUILT = "_use_prebuilt" in signature(SchemaValidator).parameters
 
-    if isinstance(alias, AliasChoices):
-        choices = [
-            choice if isinstance(choice, AliasPath) else AliasPath(choice)
-            for choice in alias.choices
-        ]
-    else:
-        choices = [alias if isinstance(alias, AliasPath) else AliasPath(alias)]
-    if config.get("validate_by_name", config.get("populate_by_name", False)):
-        choices.append(AliasPath(name))
-    return next(
-        (choice for choice in choices if _has_path_input_value(values, choice.path)),
-        choices[0],
+
+@dataclass(frozen=True)
+class _PathInputValues:
+    path: dict[str, Any]
+    original: BaseModel | None
+    initializing: BaseModel | None = None
+
+
+_PATH_INPUT_VALUES: ContextVar[_PathInputValues] = ContextVar("_PATH_INPUT_VALUES")
+
+
+def _path_merge_field(
+    name: str, schema: core_schema.CoreSchema
+) -> core_schema.CoreSchema:
+    def validate(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+        inputs = _PATH_INPUT_VALUES.get()
+        if name in inputs.path:
+            return handler(inputs.path[name])
+        if value is _USE_VALIDATED_DEFAULT:
+            return getattr(inputs.original, name)
+        return handler(value)
+
+    return core_schema.with_default_schema(
+        core_schema.no_info_wrap_validator_function(validate, schema),
+        default=_USE_VALIDATED_DEFAULT,
+        validate_default=True,
     )
 
 
-def _has_path_input_value(data: Any, path: Sequence[str | int]) -> bool:
+def _path_merge_schema(
+    schema: core_schema.CoreSchema, names: frozenset[str], reuse_defaults: bool
+) -> core_schema.CoreSchema:
+    definitions: list[core_schema.CoreSchema] = []
+    if schema["type"] == "definitions":
+        definitions = schema["definitions"]
+        schema = schema["schema"]
+        if schema["type"] == "definition-ref":
+            ref = schema["schema_ref"]
+            schema = next(item for item in definitions if item.get("ref") == ref)
+
+    def replace(node: core_schema.CoreSchema) -> core_schema.CoreSchema:
+        if node["type"] == "model-fields":
+            fields = {
+                name: {**field, "schema": _path_merge_field(name, field["schema"])}
+                if name in names
+                or (reuse_defaults and field["schema"]["type"] == "default")
+                else field
+                for name, field in node["fields"].items()
+            }
+            return {**node, "fields": fields}
+        if node["type"] in {
+            "model",
+            "function-before",
+            "function-after",
+            "function-wrap",
+        }:
+            inner = replace(node["schema"])
+            if definitions and node["type"] == "model":
+                # Recursive references still validate using the original model schema.
+                inner = core_schema.definitions_schema(inner, definitions)
+            result = {**node, "schema": inner}
+            if definitions:
+                result.pop("ref", None)
+                if node["type"] == "model" and not _CAN_DISABLE_PREBUILT:
+                    # Compile the root model separately so an outer validator
+                    # can't substitute its prebuilt recursive validator.
+                    validator = SchemaValidator(cast(core_schema.CoreSchema, result))
+
+                    def validate(value: Any) -> Any:
+                        return validator.validate_python(
+                            value, self_instance=_PATH_INPUT_VALUES.get().initializing
+                        )
+
+                    return core_schema.no_info_plain_validator_function(validate)
+            return cast(core_schema.CoreSchema, result)
+        return node
+
+    return replace(schema)
+
+
+@lru_cache(maxsize=128)
+def _path_merge_validator(
+    model: type[BaseModel], names: frozenset[str], reuse_defaults: bool
+) -> SchemaValidator:
+    schema = _path_merge_schema(model.__pydantic_core_schema__, names, reuse_defaults)
+    if _CAN_DISABLE_PREBUILT:
+        return SchemaValidator(schema, _use_prebuilt=False)
+    return SchemaValidator(schema)
+
+
+def _validate_path_input(
+    model: type[BaseModel],
+    values: dict[str, Any],
+    path: dict[str, Any],
+    data: BaseModel | None,
+) -> BaseModel:
+    validator = _path_merge_validator(model, frozenset(path), data is not None)
+    instance = model.__new__(model) if model.__pydantic_custom_init__ else None
+    token = _PATH_INPUT_VALUES.set(_PathInputValues(path, data, instance))
     try:
-        for key in path:
-            if isinstance(data, dict):
-                data = data[key]
-            elif isinstance(data, (list, tuple)) and isinstance(key, int):
-                data = data[key]
-            else:
-                return False
-    except (IndexError, KeyError):
-        return False
-    return True
-
-
-def _set_path_input_value(data: Any, path: Sequence[str | int], value: Any) -> Any:
-    if not path:
-        return value
-    key, *rest = path
-    if isinstance(key, int):
-        items = data if isinstance(data, list) else []
-        padding = [None] * max(0, (key + 1 if key >= 0 else -key) - len(items))
-        if key < 0:
-            items[:0] = padding
-        else:
-            items.extend(padding)
-        items[key] = _set_path_input_value(items[key], rest, value)
-        return items
-    fields = data if isinstance(data, dict) else {}
-    fields[key] = _set_path_input_value(fields.get(key), rest, value)
-    return fields
+        if instance is None:
+            return cast(BaseModel, validator.validate_python(values))
+        # Let custom initializers keep their preprocessing while their call
+        # to BaseModel.__init__ uses the path-aware validator.
+        object.__setattr__(instance, "__pydantic_validator__", validator)
+        model.__init__(instance, **values)
+        return instance
+    finally:
+        _PATH_INPUT_VALUES.reset(token)
 
 
 def _has_row_policy(policy: SecurityPolicy | None) -> bool:
@@ -1041,13 +1102,13 @@ class SemblanceAPI:
         if data is not None:
             captured = vars(data).pop("_semblance_path_input", None)
             values = captured if captured is not None else dict(data)
-        aliases = {
-            name: _path_input_alias(input_model, name, values) for name in allowed
-        }
-        for name, value in allowed.items():
-            _set_path_input_value(values, aliases[name].path, value)
         try:
-            merged = input_model.model_validate(values)
+            if allowed:
+                # Override the field after alias lookup so other fields can
+                # keep any original input that uses the same alias.
+                merged = _validate_path_input(input_model, values, allowed, data)
+            else:
+                merged = input_model.model_validate(values)
         except ValidationError as exc:
             raise HTTPException(
                 status_code=422, detail=_validation_error_detail(exc)
@@ -1056,6 +1117,7 @@ class SemblanceAPI:
             merged.model_fields_set.intersection_update(
                 data.model_fields_set | allowed.keys()
             )
+        merged.model_fields_set.update(allowed)
         return merged
 
     def _check_rate_limit(self, spec: EndpointSpec) -> None:
