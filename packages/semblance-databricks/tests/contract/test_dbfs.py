@@ -1,6 +1,8 @@
 import base64
 import os
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -130,6 +132,78 @@ def test_put_rejects_oversize_content_before_base64_decode(monkeypatch) -> None:
     assert response.status_code == 400
     assert response.json()["error_code"] == "MAX_BLOCK_SIZE_EXCEEDED"
     assert "/too-large.txt" not in mock.state.dbfs
+
+
+@pytest.mark.parametrize(
+    ("max_files", "max_bytes", "message"),
+    [(1, 10, "DBFS file cap"), (10, 1, "DBFS size cap")],
+)
+def test_concurrent_puts_respect_workspace_capacity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    max_files: int,
+    max_bytes: int,
+    message: str,
+) -> None:
+    mock = DatabricksMock(
+        DatabricksMockConfig(
+            dbfs_temp_dir=str(tmp_path),
+            dbfs_max_files=max_files,
+            dbfs_max_bytes=max_bytes,
+        )
+    )
+    revision = mock.state.revision
+    first = TestClient(mock.as_fastapi())
+    second = TestClient(mock.as_fastapi())
+    first_writing = Event()
+    second_authorized = Event()
+    release_first = Event()
+    write = dbfs_routes._write_temp
+    authorize = dbfs_routes.authorize_resource
+
+    def pause_first_write(root: str, path: str, data: bytes) -> None:
+        if path == "/first.txt":
+            first_writing.set()
+            assert release_first.wait(timeout=10)
+        write(root, path, data)
+
+    def mark_second_upload(request, resource, **kwargs) -> None:
+        authorize(request, resource, **kwargs)
+        if resource["path"] == "/second.txt":
+            second_authorized.set()
+
+    monkeypatch.setattr(dbfs_routes, "_write_temp", pause_first_write)
+    monkeypatch.setattr(dbfs_routes, "authorize_resource", mark_second_upload)
+    url = "/api/2.0/dbfs/put"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_upload = pool.submit(
+            first.post, url, json={"path": "/first.txt", "contents": "eA=="}
+        )
+        try:
+            assert first_writing.wait(timeout=10)
+            second_upload = pool.submit(
+                second.post, url, json={"path": "/second.txt", "contents": "eQ=="}
+            )
+            assert second_authorized.wait(timeout=10)
+            try:
+                second_upload.result(timeout=0.5)
+            except TimeoutError:
+                pass
+        finally:
+            release_first.set()
+        assert first_upload.result(timeout=10).status_code == 200
+        rejected = second_upload.result(timeout=10)
+
+    assert rejected.status_code == 400
+    assert rejected.json() == {
+        "error_code": "MAX_BLOCK_SIZE_EXCEEDED",
+        "message": message,
+    }
+    assert set(mock.state.dbfs) == {"/first.txt"}
+    assert mock.state.dbfs["/first.txt"].data == b"x"
+    assert mock.state.revision == revision + 1
+    assert list(tmp_path.iterdir()) == [tmp_path / "first.txt"]
+    assert (tmp_path / "first.txt").read_bytes() == b"x"
 
 
 def test_dbfs_rejects_parent_segments(client: TestClient) -> None:

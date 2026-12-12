@@ -16,10 +16,11 @@ from semblance.security_adapter import (
     authorize_resource,
     resource_visible,
 )
+from semblance_databricks.config import DatabricksMockConfig
 from semblance_databricks.errors import DatabricksError
 from semblance_databricks.http import json_object
 from semblance_databricks.services.deps import mock_from, stub_unimplemented
-from semblance_databricks.state import DbfsNode
+from semblance_databricks.state import DatabricksState, DbfsNode
 
 
 def _normalize(path: str) -> str:
@@ -105,6 +106,54 @@ def _write_temp(root: str, dbfs_path: str, data: bytes) -> None:
             temp_path.unlink(missing_ok=True)
 
 
+def _store_file(
+    state: DatabricksState, config: DatabricksMockConfig, path: str, raw: str
+) -> None:
+    """Check capacity, write to disk if configured, and commit the in-memory file."""
+    dbfs = state.dbfs
+    existing = dbfs.get(path)
+    if (existing is not None and existing.is_dir) or any(
+        child_path.startswith(path + "/") for child_path in dbfs
+    ):
+        raise DatabricksError(
+            400, "INVALID_PARAMETER_VALUE", "Destination is a directory"
+        )
+    parent = _parent(path)
+    while parent != "/":
+        node = dbfs.get(parent)
+        if node is not None and not node.is_dir:
+            raise DatabricksError(
+                400, "INVALID_PARAMETER_VALUE", "Parent path is a file"
+            )
+        parent = _parent(parent)
+
+    if existing is None and len(dbfs) >= config.dbfs_max_files:
+        raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS file cap")
+    old_size = len(existing.data) if existing is not None else 0
+    existing_size = sum(len(node.data) for node in dbfs.values())
+    available_bytes = config.dbfs_max_bytes - (existing_size - old_size)
+    max_encoded_length = 4 * ((max(0, available_bytes) + 2) // 3)
+    if len(raw) > max_encoded_length:
+        raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
+    padding = len(raw) - len(raw.rstrip("="))
+    decoded_size_upper_bound = max(0, (len(raw) // 4) * 3 - min(padding, 2))
+    if decoded_size_upper_bound > available_bytes:
+        raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
+    try:
+        content = base64.b64decode(raw, validate=True)
+    except Exception as exc:
+        raise DatabricksError(
+            400, "INVALID_PARAMETER_VALUE", "contents must be base64"
+        ) from exc
+    total = existing_size - old_size + len(content)
+    if total > config.dbfs_max_bytes:
+        raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
+    if config.dbfs_temp_dir:
+        _write_temp(config.dbfs_temp_dir, path, content)
+    dbfs[path] = DbfsNode(path=path, is_dir=False, data=content)
+    state.bump()
+
+
 def create_dbfs_router() -> APIRouter:
     router = APIRouter(route_class=SecurityRoute)
 
@@ -180,50 +229,9 @@ def create_dbfs_router() -> APIRouter:
             {"resource_kind": "dbfs", "path": path, "is_dir": False},
             fields=tuple(body),
         )
-        state = mock.state
-        dbfs = state.dbfs
-        existing = dbfs.get(path)
-        if (existing is not None and existing.is_dir) or any(
-            child_path.startswith(path + "/") for child_path in dbfs
-        ):
-            raise DatabricksError(
-                400, "INVALID_PARAMETER_VALUE", "Destination is a directory"
-            )
-        parent = _parent(path)
-        while parent != "/":
-            node = dbfs.get(parent)
-            if node is not None and not node.is_dir:
-                raise DatabricksError(
-                    400, "INVALID_PARAMETER_VALUE", "Parent path is a file"
-                )
-            parent = _parent(parent)
-
-        if existing is None and len(dbfs) >= mock.config.dbfs_max_files:
-            raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS file cap")
         raw = str(body.get("contents", ""))
-        old_size = len(existing.data) if existing is not None else 0
-        existing_size = sum(len(node.data) for node in dbfs.values())
-        available_bytes = mock.config.dbfs_max_bytes - (existing_size - old_size)
-        max_encoded_length = 4 * ((max(0, available_bytes) + 2) // 3)
-        if len(raw) > max_encoded_length:
-            raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
-        padding = len(raw) - len(raw.rstrip("="))
-        decoded_size_upper_bound = max(0, (len(raw) // 4) * 3 - min(padding, 2))
-        if decoded_size_upper_bound > available_bytes:
-            raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
-        try:
-            content = base64.b64decode(raw, validate=True)
-        except Exception as exc:
-            raise DatabricksError(
-                400, "INVALID_PARAMETER_VALUE", "contents must be base64"
-            ) from exc
-        total = existing_size - old_size + len(content)
-        if total > mock.config.dbfs_max_bytes:
-            raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
-        if mock.config.dbfs_temp_dir:
-            _write_temp(mock.config.dbfs_temp_dir, path, content)
-        dbfs[path] = DbfsNode(path=path, is_dir=False, data=content)
-        state.bump()
+        with mock._dbfs_write_lock:
+            _store_file(mock.state, mock.config, path, raw)
         return {}
 
     return router
