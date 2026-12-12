@@ -130,7 +130,7 @@ def _add_jobs_routes(router: APIRouter, prefix: str) -> None:
             fields=tuple(body),
         )
         require_fail_stage(request, "before_write")
-        jid = mock.state.allocate_numeric_id(mock.state.jobs, 1000)
+        jid = mock.state.allocate_job_id()
         if isinstance(body.get("settings"), dict):
             settings = dict(body["settings"])
         else:
