@@ -416,6 +416,28 @@ def test_stateful_id_registration_and_validation():
         api.as_fastapi()
 
 
+def test_legacy_converter_delete_keeps_generated_response():
+    api = SemblanceAPI(stateful=True, seed=42)
+    api.post("/orders", input=OrderInput, output=Order)(lambda: None)
+    api.get("/orders", input=Input, output=list[Order])(lambda: None)
+    api.delete("/orders/{order_id:int}", input=Input, output=Order)(lambda: None)
+
+    app = api.as_fastapi()
+    client = make_client(app)
+    record = {"id": 23, "label": "first"}
+    created = client.post("/orders", json={"order_id": 23, "label": "first"})
+    assert created.status_code == 200
+    assert created.json() == record
+
+    response = client.delete("/orders/23")
+    assert response.status_code == 200
+    assert set(response.json()) == {"id", "label"}
+    assert client.get("/orders").json() == [record]
+
+    responses = app.openapi()["paths"]["/orders/{order_id}"]["delete"]["responses"]
+    assert "application/json" in responses["200"]["content"]
+
+
 def test_legacy_stateful_delete_and_list_response_shapes():
     api = SemblanceAPI(stateful=True)
     api.post("/items", input=Input, output=list[IdResult])(lambda: None)

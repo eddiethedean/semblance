@@ -1608,10 +1608,13 @@ class SemblanceAPI:
     ) -> tuple[str, str, object] | None:
         binding = spec._binding
         assert binding is not None
-        item = self._stateful_item_path(spec.path)
-        if item is None and spec._legacy_models and not binding.inferred:
+        if binding.inferred or not spec._legacy_models:
+            item = self._stateful_item_path(spec.path)
+        else:
             names = _parse_path_params(spec.path)
             item = (_collection_path(spec.path), names[0]) if names else None
+            if item is None and spec.methods[0] == "GET":
+                item = self._stateful_item_path(spec.path)
         if item is None:
             return None
         collection, field = item
