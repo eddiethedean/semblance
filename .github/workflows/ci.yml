@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, release/phase-0.12]
+    branches: [main, release/phase-0.12, codex/phase-0.13]
 
 permissions:
   contents: read
