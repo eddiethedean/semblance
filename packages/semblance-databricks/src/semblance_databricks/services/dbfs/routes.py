@@ -52,14 +52,25 @@ def _write_temp(root: str, dbfs_path: str, data: bytes) -> None:
         dest.relative_to(base)
     except ValueError as exc:
         raise DatabricksError(400, "INVALID_PARAMETER_VALUE", "Invalid path") from exc
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except (FileExistsError, NotADirectoryError) as exc:
+        raise DatabricksError(
+            400, "INVALID_PARAMETER_VALUE", "Parent path is a file"
+        ) from exc
     temp_path: Path | None = None
     temp_fd: int | None = None
     try:
         try:
-            dest_mode = stat.S_IMODE(dest.stat().st_mode)
+            mode = dest.stat().st_mode
         except FileNotFoundError:
             dest_mode = None
+        else:
+            if stat.S_ISDIR(mode):
+                raise DatabricksError(
+                    400, "INVALID_PARAMETER_VALUE", "Destination is a directory"
+                )
+            dest_mode = stat.S_IMODE(mode)
 
         for _ in range(100):
             candidate = dest.parent / f".dbfs-{secrets.token_hex(8)}.tmp"
@@ -169,13 +180,29 @@ def create_dbfs_router() -> APIRouter:
             {"resource_kind": "dbfs", "path": path, "is_dir": False},
             fields=tuple(body),
         )
-        replacing = path in mock.state.dbfs
-        if not replacing and len(mock.state.dbfs) >= mock.config.dbfs_max_files:
+        state = mock.state
+        dbfs = state.dbfs
+        existing = dbfs.get(path)
+        if (existing is not None and existing.is_dir) or any(
+            child_path.startswith(path + "/") for child_path in dbfs
+        ):
+            raise DatabricksError(
+                400, "INVALID_PARAMETER_VALUE", "Destination is a directory"
+            )
+        parent = _parent(path)
+        while parent != "/":
+            node = dbfs.get(parent)
+            if node is not None and not node.is_dir:
+                raise DatabricksError(
+                    400, "INVALID_PARAMETER_VALUE", "Parent path is a file"
+                )
+            parent = _parent(parent)
+
+        if existing is None and len(dbfs) >= mock.config.dbfs_max_files:
             raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS file cap")
         raw = str(body.get("contents", ""))
-        existing = mock.state.dbfs.get(path)
         old_size = len(existing.data) if existing is not None else 0
-        existing_size = sum(len(node.data) for node in mock.state.dbfs.values())
+        existing_size = sum(len(node.data) for node in dbfs.values())
         available_bytes = mock.config.dbfs_max_bytes - (existing_size - old_size)
         max_encoded_length = 4 * ((max(0, available_bytes) + 2) // 3)
         if len(raw) > max_encoded_length:
@@ -195,8 +222,8 @@ def create_dbfs_router() -> APIRouter:
             raise DatabricksError(400, "MAX_BLOCK_SIZE_EXCEEDED", "DBFS size cap")
         if mock.config.dbfs_temp_dir:
             _write_temp(mock.config.dbfs_temp_dir, path, content)
-        mock.state.dbfs[path] = DbfsNode(path=path, is_dir=False, data=content)
-        mock.state.bump()
+        dbfs[path] = DbfsNode(path=path, is_dir=False, data=content)
+        state.bump()
         return {}
 
     return router

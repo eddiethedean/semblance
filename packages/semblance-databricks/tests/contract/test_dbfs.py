@@ -1,11 +1,13 @@
 import base64
 import os
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from semblance_databricks import DatabricksMock, DatabricksMockConfig
 from semblance_databricks.services.dbfs import routes as dbfs_routes
+from semblance_databricks.state import DbfsNode
 
 
 def test_list_dbfs(client: TestClient) -> None:
@@ -39,6 +41,74 @@ def test_put_and_read_base64(client: TestClient) -> None:
     assert put.status_code == 200
     read = client.get("/api/2.0/dbfs/read", params={"path": "/mnt/acme/out.txt"})
     assert base64.b64decode(read.json()["data"]) == b"world"
+
+
+@pytest.mark.parametrize("use_disk", [False, True])
+@pytest.mark.parametrize("directory", ["/mnt/acme", "/empty", "/implicit"])
+def test_put_rejects_directory_destination(
+    tmp_path: Path, use_disk: bool, directory: str
+) -> None:
+    config = DatabricksMockConfig(dbfs_temp_dir=str(tmp_path) if use_disk else None)
+    mock = DatabricksMock(config).load_bundled_fixture()
+    client = TestClient(mock.as_fastapi(), raise_server_exceptions=False)
+    mock.state.dbfs["/empty"] = DbfsNode(path="/empty", is_dir=True)
+    if directory == "/implicit":
+        child_put = client.post(
+            "/api/2.0/dbfs/put",
+            json={"path": "/implicit/child.txt", "contents": "eA=="},
+        )
+        assert child_put.status_code == 200
+
+    params = {"path": directory}
+    listing = client.get("/api/2.0/dbfs/list", params=params)
+    assert listing.status_code == 200
+    nodes = mock.state.dbfs.copy()
+    revision = mock.state.revision
+
+    put = client.post(
+        "/api/2.0/dbfs/put", json={"path": directory + "/.", "contents": "eQ=="}
+    )
+
+    assert put.status_code == 400
+    assert put.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert mock.state.dbfs == nodes
+    assert mock.state.revision == revision
+    assert client.get("/api/2.0/dbfs/read", params=params).status_code == 404
+    assert client.get("/api/2.0/dbfs/list", params=params).json() == listing.json()
+    for child in listing.json()["files"]:
+        assert (
+            client.get("/api/2.0/dbfs/read", params={"path": child["path"]}).status_code
+            == 200
+        )
+
+
+def test_put_rejects_file_ancestor(client: TestClient, mock: DatabricksMock) -> None:
+    nodes = mock.state.dbfs.copy()
+    revision = mock.state.revision
+
+    put = client.post(
+        "/api/2.0/dbfs/put",
+        json={"path": "/mnt/acme/readme.txt/nested/child.txt", "contents": "eA=="},
+    )
+
+    assert put.status_code == 400
+    assert put.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert mock.state.dbfs == nodes
+    assert mock.state.revision == revision
+
+
+def test_put_rejects_directory_already_on_disk(tmp_path: Path) -> None:
+    directory = tmp_path / "empty"
+    directory.mkdir()
+    mock = DatabricksMock(DatabricksMockConfig(dbfs_temp_dir=str(tmp_path)))
+    client = TestClient(mock.as_fastapi(), raise_server_exceptions=False)
+
+    put = client.post("/api/2.0/dbfs/put", json={"path": "/empty", "contents": "eA=="})
+
+    assert put.status_code == 400
+    assert put.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert directory.is_dir()
+    assert not mock.state.dbfs
 
 
 def test_put_rejects_oversize_content_before_base64_decode(monkeypatch) -> None:
@@ -128,7 +198,8 @@ def test_dbfs_overwrite_preserves_file_permissions(tmp_path) -> None:
     assert disk_path.stat().st_mode & 0o777 == 0o640
 
 
-def test_dbfs_failed_disk_write_does_not_commit_memory(tmp_path) -> None:
+@pytest.mark.parametrize("path", ["/blocked/child.txt", "/blocked/subdir/child.txt"])
+def test_dbfs_rejects_file_ancestor_on_disk(tmp_path: Path, path: str) -> None:
     dbfs_root = tmp_path / "dbfs"
     dbfs_root.mkdir()
     (dbfs_root / "blocked").write_bytes(b"parent file")
@@ -139,17 +210,40 @@ def test_dbfs_failed_disk_write_does_not_commit_memory(tmp_path) -> None:
     put = client.post(
         "/api/2.0/dbfs/put",
         json={
-            "path": "/blocked/child.txt",
+            "path": path,
             "contents": base64.b64encode(b"new").decode(),
         },
     )
 
-    assert put.status_code == 500
-    assert "/blocked/child.txt" not in mock.state.dbfs
+    assert put.status_code == 400
+    assert put.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert path not in mock.state.dbfs
     assert mock.state.revision == revision
-    read = client.get("/api/2.0/dbfs/read", params={"path": "/blocked/child.txt"})
+    read = client.get("/api/2.0/dbfs/read", params={"path": path})
     assert read.status_code == 404
     assert (dbfs_root / "blocked").read_bytes() == b"parent file"
+
+
+def test_dbfs_put_updates_the_revision_of_the_workspace_it_writes(
+    mock: DatabricksMock, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_state = mock.state
+    revision = original_state.revision
+    decode = base64.b64decode
+
+    def reload_during_upload(data: str, *, validate: bool) -> bytes:
+        mock.load_bundled_fixture()
+        return decode(data, validate=validate)
+
+    monkeypatch.setattr(dbfs_routes.base64, "b64decode", reload_during_upload)
+    path = "/snapshot.txt"
+    put = client.post("/api/2.0/dbfs/put", json={"path": path, "contents": "eA=="})
+
+    assert put.status_code == 200
+    assert original_state.dbfs[path].data == b"x"
+    assert original_state.revision == revision + 1
+    assert path not in mock.state.dbfs
+    assert mock.state.revision == revision
 
 
 def test_dbfs_failed_disk_replace_preserves_existing_file(
