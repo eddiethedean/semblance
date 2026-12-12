@@ -463,6 +463,11 @@ def resolve_binding(
     ]
     _validate_wire_parameters(nodes, group)
 
+    for field in all_scalars:
+        if field.name.startswith("_"):
+            raise TypeError(
+                f"inferred request field {field.name!r} cannot start with an underscore"
+            )
     fields: dict[str, Any] = {
         field.name: (field.field_info.rebuild_annotation(), ...)
         for field in all_scalars
