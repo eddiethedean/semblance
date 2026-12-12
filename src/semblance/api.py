@@ -13,6 +13,7 @@ import random
 import re
 from collections.abc import Callable, Coroutine, Sequence
 from functools import reduce
+from inspect import signature
 from operator import or_
 from typing import Annotated, Any, NoReturn, Self, cast, get_origin
 from uuid import uuid4
@@ -24,6 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ValidationError
+from pydantic_core import SchemaValidator, core_schema
 from starlette.routing import compile_path
 
 from semblance.authorization import read_bearer_token
@@ -54,6 +56,36 @@ from semblance.security import (
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
 from semblance.validation import validate_specs
+
+_VALIDATE_BY_NAME = "by_name" in signature(BaseModel.model_validate).parameters
+
+
+def _name_only_schema(schema: core_schema.CoreSchema) -> core_schema.CoreSchema:
+    """Accept Python field names at the root on Pydantic versions before 2.11."""
+    if schema["type"] == "definitions":
+        root = schema["schema"]
+        if root["type"] == "definition-ref":
+            definitions = [
+                _name_only_schema(item)
+                if item.get("ref") == root["schema_ref"]
+                else item
+                for item in schema["definitions"]
+            ]
+            return {**schema, "definitions": definitions}
+        return {**schema, "schema": _name_only_schema(root)}
+    if schema["type"] == "model-fields":
+        fields = {name: field.copy() for name, field in schema["fields"].items()}
+        for field in fields.values():
+            field.pop("validation_alias", None)
+        return {**schema, "fields": fields}
+    if schema["type"] in {
+        "model",
+        "function-before",
+        "function-after",
+        "function-wrap",
+    }:
+        return {**schema, "schema": _name_only_schema(schema["schema"])}
+    return schema
 
 
 def _has_row_policy(policy: SecurityPolicy | None) -> bool:
@@ -943,23 +975,56 @@ class SemblanceAPI:
             return 5
 
     def _merge_path_params(
-        self, input_model: type[BaseModel], data: BaseModel, path_params: dict[str, Any]
+        self,
+        input_model: type[BaseModel],
+        data: BaseModel | None,
+        path_params: dict[str, Any],
     ) -> BaseModel:
         """Merge path params into validated input for build_response."""
-        if not path_params:
-            return data
         allowed = {
             key: value
             for key, value in path_params.items()
             if key in input_model.model_fields
         }
-        merged = {**data.model_dump(), **allowed}
+        if data is not None and not allowed:
+            return data
+
+        # FastAPI has already validated wire aliases and nested values.
+        values: dict[str, Any] = {}
+        if data is not None:
+            values.update(data.model_extra or {})
+            values.update(
+                (name, getattr(data, name))
+                for name in input_model.model_fields
+                if hasattr(data, name)
+            )
+        values.update(allowed)
         try:
-            return input_model.model_validate(merged)
+            if not allowed:
+                merged = input_model.model_validate(values)
+            elif _VALIDATE_BY_NAME:
+                merged = input_model.model_validate(
+                    values, by_alias=False, by_name=True
+                )
+            elif any(
+                field.validation_alias is not None
+                for field in input_model.model_fields.values()
+            ):
+                validator = SchemaValidator(
+                    _name_only_schema(input_model.__pydantic_core_schema__)
+                )
+                merged = cast(BaseModel, validator.validate_python(values))
+            else:
+                merged = input_model.model_validate(values)
         except ValidationError as exc:
             raise HTTPException(
                 status_code=422, detail=_validation_error_detail(exc)
             ) from exc
+        if data is not None:
+            merged.model_fields_set.intersection_update(
+                data.model_fields_set | allowed.keys()
+            )
+        return merged
 
     def _check_rate_limit(self, spec: EndpointSpec) -> None:
         """Raise HTTPException 429 if rate limit exceeded."""
@@ -1562,21 +1627,12 @@ class SemblanceAPI:
             if body is not None:
                 self._write_fields(request, body.model_fields_set)
             path_params = dict(request.path_params)
-            data: dict[str, Any] = body.model_dump() if body is not None else {}
-            allowed = {
-                key: value
-                for key, value in path_params.items()
-                if key in input_model.model_fields
-            }
             try:
-                merged = input_model.model_validate({**data, **allowed})
-            except ValidationError as exc:
-                detail = (
-                    "Invalid request input"
-                    if self._security(request) is not None
-                    else _validation_error_detail(exc)
-                )
-                raise HTTPException(status_code=422, detail=detail) from None
+                merged = self._merge_path_params(input_model, body, path_params)
+            except HTTPException:
+                if self._security(request) is not None:
+                    raise HTTPException(422, "Invalid request input") from None
+                raise
             seed = await self._after_validated_input(spec, merged)
             if store is not None:
                 path_param_names = _parse_path_params(path)

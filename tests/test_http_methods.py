@@ -1,12 +1,13 @@
 """Tests for PUT, PATCH, DELETE, rate limiting, and response validation."""
 
 import time
+from typing import Annotated
 from unittest.mock import patch
 
 import pytest
-from pydantic import BaseModel, ValidationError, field_validator
+from pydantic import AliasPath, BaseModel, Field, ValidationError, field_validator
 
-from semblance import SemblanceAPI
+from semblance import ErrorCase, FromInput, SemblanceAPI
 from semblance.testing import test_client as make_client
 from tests.example_models import User, UserQuery
 
@@ -31,6 +32,53 @@ class PositiveIdPath(BaseModel):
 
 
 class TestPutPatchDelete:
+    @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+    def test_path_merge_preserves_aliased_body_fields(self, method):
+        class Details(BaseModel):
+            note: str = Field(alias="wireNote")
+
+        class ItemInput(BaseModel):
+            id: int = Field(default=0, alias="bodyId")
+            label: str = Field(alias="displayLabel", serialization_alias="outputLabel")
+            category: str = Field(validation_alias=AliasPath("properties", "category"))
+            details: Details
+            untouched: bool = False
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            label: Annotated[str, FromInput("label")]
+            category: Annotated[str, FromInput("category")]
+
+        def check_input(merged):
+            assert isinstance(merged.details, Details)
+            assert merged.details.note == "fragile"
+            assert merged.model_fields_set == {"id", "label", "category", "details"}
+            return False
+
+        api = SemblanceAPI()
+        api.post("/items", input=ItemInput, output=ItemOutput)(lambda: None)
+        getattr(api, method)(
+            "/items/{id}",
+            input=ItemInput,
+            output=ItemOutput,
+            errors=[ErrorCase(check_input, 400)],
+        )(lambda: None)
+        client = make_client(api.as_fastapi())
+        body = {
+            "displayLabel": "sale",
+            "properties": {"category": "orders"},
+            "details": {"wireNote": "fragile"},
+        }
+
+        collection = client.post("/items", json=body)
+        assert collection.status_code == 200
+        assert collection.json() == {"id": 0, "label": "sale", "category": "orders"}
+
+        for item_body in (body, {**body, "bodyId": 17}):
+            item = client.request(method.upper(), "/items/23", json=item_body)
+            assert item.status_code == 200
+            assert item.json() == {"id": 23, "label": "sale", "category": "orders"}
+
     @pytest.mark.parametrize("method", ["get", "delete"])
     def test_invalid_path_model_returns_422(self, method):
         api = SemblanceAPI()
