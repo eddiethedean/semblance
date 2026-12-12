@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from pydantic import (
+    AliasChoices,
     AliasPath,
     BaseModel,
     ConfigDict,
@@ -13,6 +14,7 @@ from pydantic import (
     Json,
     ValidationError,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -140,7 +142,7 @@ class TestPutPatchDelete:
         api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
         client = make_client(api.as_fastapi())
 
-        response = client.post("/items/23", json={"displayLabel": "sale"})
+        response = client.post("/items/23", json={"label": "sale"})
 
         assert response.status_code == 200
         assert response.json() == {"id": 23, "label": "sale"}
@@ -166,6 +168,87 @@ class TestPutPatchDelete:
         assert collection.status_code == item.status_code == 200
         assert collection.json() == {"id": 0, "values": [1, 2]}
         assert item.json() == {"id": 23, "values": [1, 2]}
+
+    @pytest.mark.parametrize("scalar_serializer", [False, True])
+    def test_path_merge_preserves_input_hidden_by_serializers(self, scalar_serializer):
+        class ItemInput(BaseModel):
+            id: int = 0
+            amount: int
+            note: str = Field(alias="privateNote", exclude=True)
+
+            @model_serializer(mode="wrap")
+            def serialize(self, handler):
+                if scalar_serializer:
+                    return "<redacted>"
+                return {**handler(self), "amount": 0}
+
+        def check_input(merged):
+            assert merged.id == 23
+            assert merged.amount == 25
+            assert merged.note == "internal"
+            return False
+
+        api = SemblanceAPI()
+        api.delete(
+            "/items/{id}", input=ItemInput, errors=[ErrorCase(check_input, 400)]
+        )(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.request(
+            "DELETE", "/items/23", json={"amount": 25, "privateNote": "internal"}
+        )
+
+        assert response.status_code == 204
+
+    def test_path_merge_preserves_nested_aliases_that_overlap_field_names(self):
+        class Details(BaseModel):
+            label: str = Field(alias="number")
+            number: int = Field(alias="wireNumber")
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: Details
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            detail: Annotated[dict[str, str | int], FromInput("detail")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post(
+            "/items/23", json={"detail": {"number": "Blue", "wireNumber": 7}}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "detail": {"label": "Blue", "number": 7}}
+
+    def test_path_merge_overrides_the_supplied_validation_alias(self):
+        class ItemInput(BaseModel):
+            id: int = Field(
+                default=0,
+                validation_alias=AliasChoices(AliasPath("items", -1, "id"), "legacyId"),
+            )
+            note: str = Field(validation_alias=AliasPath("items", -1, "note"))
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            note: Annotated[str, FromInput("note")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+        bodies = [
+            {"items": [{"id": 7, "note": "fragile"}]},
+            {"items": [{"note": "fragile"}], "legacyId": 7},
+            {"items": [{"note": "fragile"}]},
+        ]
+
+        for body in bodies:
+            response = client.post("/items/23", json=body)
+            assert response.status_code == 200
+            assert response.json() == {"id": 23, "note": "fragile"}
 
     @pytest.mark.parametrize("method", ["get", "delete"])
     def test_invalid_path_model_returns_422(self, method):

@@ -12,8 +12,8 @@ import hmac
 import random
 import re
 from collections.abc import Callable, Coroutine, Sequence
-from functools import lru_cache, reduce
-from inspect import signature
+from copy import deepcopy
+from functools import reduce
 from operator import or_
 from typing import Annotated, Any, NoReturn, Self, cast, get_origin
 from uuid import uuid4
@@ -24,8 +24,14 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ValidationError
-from pydantic_core import SchemaValidator, core_schema
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
 from starlette.routing import compile_path
 
 from semblance.authorization import read_bearer_token
@@ -57,67 +63,77 @@ from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
 from semblance.validation import validate_specs
 
-_CAN_DISABLE_PREBUILT = "_use_prebuilt" in signature(SchemaValidator).parameters
-_CAN_VALIDATE_BY_NAME = (
-    "by_name" in signature(SchemaValidator.validate_python).parameters
-)
+
+def _capture_path_input(value: Any, handler: ValidatorFunctionWrapHandler) -> BaseModel:
+    # Keep the input that FastAPI actually validated, including values hidden
+    # by serializers and nested aliases. Validators may mutate their input.
+    original = deepcopy(value) if isinstance(value, dict) else None
+    model = cast(BaseModel, handler(value))
+    if original is not None:
+        object.__setattr__(model, "_semblance_path_input", original)
+    return model
 
 
-def _prefer_field_names(node: Any) -> Any:
-    if isinstance(node, list):
-        return [_prefer_field_names(child) for child in node]
-    if isinstance(node, tuple):
-        return tuple(_prefer_field_names(child) for child in node)
-    if not isinstance(node, dict):
-        return node
+def _path_input_type(model: type[BaseModel], route: str) -> Any:
+    _, _, converters = compile_path(route)
+    if converters.keys() & model.model_fields.keys():
+        return Annotated[model, WrapValidator(_capture_path_input)]
+    return model
 
-    # Schema payloads can contain arbitrary user values and need no traversal.
-    payload_keys = (
-        {
-            "config",
-            "default",
-            "expected",
-            "function",
-            "metadata",
-            "serialization",
-        }
-        if isinstance(node.get("type"), str)
-        else set()
+
+def _path_input_alias(
+    model: type[BaseModel], name: str, values: dict[str, Any]
+) -> AliasPath:
+    alias = model.model_fields[name].validation_alias
+    config = model.model_config
+    if alias is None or config.get("validate_by_alias") is False:
+        return AliasPath(name)
+
+    if isinstance(alias, AliasChoices):
+        choices = [
+            choice if isinstance(choice, AliasPath) else AliasPath(choice)
+            for choice in alias.choices
+        ]
+    else:
+        choices = [alias if isinstance(alias, AliasPath) else AliasPath(alias)]
+    if config.get("validate_by_name", config.get("populate_by_name", False)):
+        choices.append(AliasPath(name))
+    return next(
+        (choice for choice in choices if _has_path_input_value(values, choice.path)),
+        choices[0],
     )
-    result = {
-        key: value if key in payload_keys else _prefer_field_names(value)
-        for key, value in node.items()
-    }
-    schema_type = result.get("type")
-    if schema_type in ("model-fields", "typed-dict"):
-        for name, field in result["fields"].items():
-            _prefer_field_name(name, field)
-    elif schema_type == "dataclass-args":
-        for field in result["fields"]:
-            _prefer_field_name(field["name"], field)
-    return result
 
 
-def _prefer_field_name(name: str, field: dict[str, Any]) -> None:
-    alias = field.get("validation_alias")
-    if isinstance(alias, str):
-        alias = [[alias]]
-    elif alias and not isinstance(alias[0], list):
-        alias = [alias]
-    if alias:
-        field["validation_alias"] = [[name], *alias]
+def _has_path_input_value(data: Any, path: Sequence[str | int]) -> bool:
+    try:
+        for key in path:
+            if isinstance(data, dict):
+                data = data[key]
+            elif isinstance(data, (list, tuple)) and isinstance(key, int):
+                data = data[key]
+            else:
+                return False
+    except (IndexError, KeyError):
+        return False
+    return True
 
 
-@lru_cache(maxsize=128)
-def _path_merge_validator(model: type[BaseModel]) -> SchemaValidator:
-    """Prefer internal names while accepting aliases emitted by before validators."""
-    schema = cast(
-        core_schema.CoreSchema, _prefer_field_names(model.__pydantic_core_schema__)
-    )
-    if _CAN_DISABLE_PREBUILT:
-        # Prebuilt model validators would reuse the original alias lookup.
-        return SchemaValidator(schema, _use_prebuilt=False)
-    return SchemaValidator(schema)
+def _set_path_input_value(data: Any, path: Sequence[str | int], value: Any) -> Any:
+    if not path:
+        return value
+    key, *rest = path
+    if isinstance(key, int):
+        items = data if isinstance(data, list) else []
+        padding = [None] * max(0, (key + 1 if key >= 0 else -key) - len(items))
+        if key < 0:
+            items[:0] = padding
+        else:
+            items.extend(padding)
+        items[key] = _set_path_input_value(items[key], rest, value)
+        return items
+    fields = data if isinstance(data, dict) else {}
+    fields[key] = _set_path_input_value(fields.get(key), rest, value)
+    return fields
 
 
 def _has_row_policy(policy: SecurityPolicy | None) -> bool:
@@ -1021,25 +1037,17 @@ class SemblanceAPI:
         if data is not None and not allowed:
             return data
 
-        # Round-trip serialization supplies dictionaries to before validators
-        # and restores encoded inputs such as Json[T] for revalidation.
-        values = (
-            data.model_dump(round_trip=True, by_alias=False) if data is not None else {}
-        )
-        values.update(allowed)
+        values: dict[str, Any] = {}
+        if data is not None:
+            captured = vars(data).pop("_semblance_path_input", None)
+            values = captured if captured is not None else dict(data)
+        aliases = {
+            name: _path_input_alias(input_model, name, values) for name in allowed
+        }
+        for name, value in allowed.items():
+            _set_path_input_value(values, aliases[name].path, value)
         try:
-            if allowed:
-                validator = _path_merge_validator(input_model)
-                # Some Pydantic versions reuse nested validators even for a
-                # freshly compiled schema. Let those accept field names too.
-                if _CAN_VALIDATE_BY_NAME and not _CAN_DISABLE_PREBUILT:
-                    merged = cast(
-                        BaseModel, validator.validate_python(values, by_name=True)
-                    )
-                else:
-                    merged = cast(BaseModel, validator.validate_python(values))
-            else:
-                merged = input_model.model_validate(values)
+            merged = input_model.model_validate(values)
         except ValidationError as exc:
             raise HTTPException(
                 status_code=422, detail=_validation_error_detail(exc)
@@ -1356,7 +1364,7 @@ class SemblanceAPI:
         return kwargs
 
     def _register_get(self, app: FastAPI, spec: EndpointSpec) -> None:
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1370,7 +1378,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            query: Annotated[input_model, Query()],
+            query: Annotated[input_type, Query()],
         ) -> Any:
             assert output_annotation is not None
             merged, seed = await self._run_preamble(spec, request, query)
@@ -1431,7 +1439,7 @@ class SemblanceAPI:
 
     def _register_post(self, app: FastAPI, spec: EndpointSpec) -> None:
         assert spec.output_annotation is not None
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1440,7 +1448,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            body: input_model,
+            body: input_type,
         ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
             response: BaseModel | list[BaseModel] = self._generated_response(
@@ -1480,7 +1488,7 @@ class SemblanceAPI:
 
     def _register_put(self, app: FastAPI, spec: EndpointSpec) -> None:
         assert spec.output_annotation is not None
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1489,7 +1497,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            body: input_model,
+            body: input_type,
         ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
             checked_replacement = False
@@ -1555,7 +1563,7 @@ class SemblanceAPI:
 
     def _register_patch(self, app: FastAPI, spec: EndpointSpec) -> None:
         assert spec.output_annotation is not None
-        input_model = spec.input_model
+        input_type = _path_input_type(spec.input_model, spec.path)
         output_annotation = spec.output_annotation
         list_count = spec.list_count
         filter_by = spec.filter_by
@@ -1564,7 +1572,7 @@ class SemblanceAPI:
 
         async def handler(
             request: Request,
-            body: input_model,
+            body: input_type,
         ) -> Any:
             merged, seed = await self._run_preamble(spec, request, body)
             checked_replacement = False
@@ -1638,13 +1646,14 @@ class SemblanceAPI:
 
     def _register_delete(self, app: FastAPI, spec: EndpointSpec) -> None:
         input_model = spec.input_model
+        input_type = _path_input_type(input_model, spec.path)
         output_annotation = spec.output_annotation
         store = self._store
         path = spec.path
 
         async def handler(
             request: Request,
-            body: input_model | None = Body(None),
+            body: input_type | None = Body(None),
         ) -> Any:
             self._check_rate_limit(spec)
             self._check_bearer(spec, request)
