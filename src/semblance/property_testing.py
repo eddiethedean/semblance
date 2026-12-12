@@ -10,12 +10,15 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from functools import reduce
 from importlib import import_module
+from operator import or_
 from shlex import join as shell_join
-from typing import Annotated, Any, Protocol, cast, get_args, get_origin
+from types import UnionType
+from typing import Annotated, Any, Protocol, Union, cast, get_args, get_origin
 
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 from starlette.routing import compile_path
 
@@ -157,25 +160,23 @@ def _repro_python(
     return f'client.request("{method}", "{url}")'
 
 
-def _wire_field(field: FieldInfo, *, header: bool = False) -> st.SearchStrategy[Any]:
-    annotation = field.rebuild_annotation()
+def _wire_value(annotation: Any, *, header: bool = False) -> st.SearchStrategy[Any]:
     model = model_type(annotation)
     if model is not None:
         return _wire_model(model)
     adapter: TypeAdapter[Any] = TypeAdapter(annotation)
     schema = adapter.json_schema()
-    if header and "anyOf" in schema:
-        present = [branch for branch in schema["anyOf"] if branch.get("type") != "null"]
-        if len(present) == 1:
-            schema = present[0]
     if (pattern := schema.get("pattern")) is not None:
-        return st.from_regex(pattern).filter(
-            lambda value: (
-                schema.get("minLength", 0)
-                <= len(value)
-                <= schema.get("maxLength", len(value))
-            )
-        )
+
+        def matches_field(value: str) -> bool:
+            # Python and Pydantic can differ on matches such as '$' before a newline.
+            try:
+                adapter.validate_python(value)
+            except ValidationError:
+                return False
+            return True
+
+        return st.from_regex(pattern).filter(matches_field)
     if (
         header
         and schema.get("type") == "string"
@@ -189,15 +190,31 @@ def _wire_field(field: FieldInfo, *, header: bool = False) -> st.SearchStrategy[
     return st.from_type(annotation).map(jsonable_encoder)
 
 
-def _wire_parameter(
-    field: FieldInfo, *, header: bool = False
-) -> st.SearchStrategy[Any]:
-    # Presence is handled by the enclosing dictionary. A present HTTP
-    # parameter needs a wire value even when its annotation permits None.
-    strategy = _wire_field(field, header=header).filter(lambda value: value is not None)
+def _wire_parameter(field: FieldInfo, *, zone: str) -> st.SearchStrategy[Any]:
+    # Remove None before applying constraints such as bounds or length.
+    # Optional parameters can be omitted by the enclosing dictionary.
+    annotation: Any = field.annotation
+    if get_origin(annotation) in (UnionType, Union):
+        members = get_args(annotation)
+        if type(None) in members:
+            annotation = reduce(
+                or_, (member for member in members if member is not type(None))
+            )
+    if field.metadata:
+        annotation = Annotated[annotation, *field.metadata]
+
+    header = zone in {"headers", "cookies"}
+    strategy = _wire_value(annotation, header=header).filter(
+        lambda value: value is not None
+    )
     if header:
         strategy = strategy.filter(
             lambda value: all(" " <= char <= "~" for char in str(value))
+        )
+    if zone == "query" and field.is_required():
+        # Query encoding emits one key per item and skips empty sequences.
+        strategy = strategy.filter(
+            lambda value: not isinstance(value, (list, tuple)) or bool(value)
         )
     return strategy
 
@@ -211,7 +228,9 @@ def _wire_model(model: type[BaseModel]) -> st.SearchStrategy[dict[str, Any]]:
             if isinstance(field.validation_alias, str)
             else field.alias or name
         )
-        (required if field.is_required() else optional)[alias] = _wire_field(field)
+        (required if field.is_required() else optional)[alias] = _wire_value(
+            field.rebuild_annotation()
+        )
     return st.fixed_dictionaries(required, optional=optional)
 
 
@@ -244,10 +263,10 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
                     for name, child in model.model_fields.items():
                         bucket = required if child.is_required() else optional
                         bucket[zone].setdefault(
-                            child.alias or name, _wire_parameter(child)
+                            child.alias or name, _wire_parameter(child, zone=zone)
                         )
                     continue
-                strategy = _wire_parameter(info, header=zone in {"headers", "cookies"})
+                strategy = _wire_parameter(info, zone=zone)
                 alias = field.alias
                 if zone == "path":
                     pattern = re.compile(convertors[alias].regex)
@@ -267,7 +286,7 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
                 continue
             info = field.field_info
             body_required = info.is_required()
-            body_strategy = _wire_field(info)
+            body_strategy = _wire_value(info.rebuild_annotation())
             if getattr(info, "embed", False):
                 body_strategy = st.fixed_dictionaries({field.alias: body_strategy})
 
@@ -277,7 +296,7 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
                 continue
             field_info = spec.input_model.model_fields.get(name)
             if field_info is not None:
-                required["path"][name] = _wire_parameter(field_info)
+                required["path"][name] = _wire_parameter(field_info, zone="path")
             else:
                 required["path"][name] = st.from_regex(
                     convertor.regex, fullmatch=True

@@ -86,7 +86,9 @@ def test_spec_workflow_reproduces_wire_request_and_checks_status():
     assert "Reproduce with curl" in failure and "Or Python" in failure
 
 
-@pytest.mark.parametrize("path", ["/header", "/choice", "/query", "/group"])
+@pytest.mark.parametrize(
+    "path", ["/header", "/choice", "/query", "/group", "/bounded", "/repeated"]
+)
 def test_spec_generates_wire_values_for_nullable_parameters(path):
     pytest.importorskip("jsonschema")
     from semblance.property_testing import test_endpoint
@@ -113,6 +115,18 @@ def test_spec_generates_wire_values_for_nullable_parameters(path):
 
     @api.get("/group")
     def group(filters: Annotated[Filters, Query()]) -> Item: ...
+
+    @api.get("/bounded")
+    def bounded(
+        code: Annotated[int | None, Header(gt=0, lt=5)],
+        label: Annotated[str | None, Query(min_length=3, max_length=5)],
+        region: Annotated[str | None, Query(pattern=r"^[A-Z]{2}$")],
+    ) -> Item: ...
+
+    @api.get("/repeated")
+    def repeated(
+        regions: Annotated[list[str] | None, Query(alias="region-code")],
+    ) -> Item: ...
 
     spec = api.get_spec(path, "GET")
     assert spec is not None
