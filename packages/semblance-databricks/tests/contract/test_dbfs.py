@@ -198,7 +198,8 @@ def test_dbfs_overwrite_preserves_file_permissions(tmp_path) -> None:
     assert disk_path.stat().st_mode & 0o777 == 0o640
 
 
-def test_dbfs_failed_disk_write_does_not_commit_memory(tmp_path) -> None:
+@pytest.mark.parametrize("path", ["/blocked/child.txt", "/blocked/subdir/child.txt"])
+def test_dbfs_rejects_file_ancestor_on_disk(tmp_path: Path, path: str) -> None:
     dbfs_root = tmp_path / "dbfs"
     dbfs_root.mkdir()
     (dbfs_root / "blocked").write_bytes(b"parent file")
@@ -209,17 +210,40 @@ def test_dbfs_failed_disk_write_does_not_commit_memory(tmp_path) -> None:
     put = client.post(
         "/api/2.0/dbfs/put",
         json={
-            "path": "/blocked/child.txt",
+            "path": path,
             "contents": base64.b64encode(b"new").decode(),
         },
     )
 
-    assert put.status_code == 500
-    assert "/blocked/child.txt" not in mock.state.dbfs
+    assert put.status_code == 400
+    assert put.json()["error_code"] == "INVALID_PARAMETER_VALUE"
+    assert path not in mock.state.dbfs
     assert mock.state.revision == revision
-    read = client.get("/api/2.0/dbfs/read", params={"path": "/blocked/child.txt"})
+    read = client.get("/api/2.0/dbfs/read", params={"path": path})
     assert read.status_code == 404
     assert (dbfs_root / "blocked").read_bytes() == b"parent file"
+
+
+def test_dbfs_put_updates_the_revision_of_the_workspace_it_writes(
+    mock: DatabricksMock, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_state = mock.state
+    revision = original_state.revision
+    decode = base64.b64decode
+
+    def reload_during_upload(data: str, *, validate: bool) -> bytes:
+        mock.load_bundled_fixture()
+        return decode(data, validate=validate)
+
+    monkeypatch.setattr(dbfs_routes.base64, "b64decode", reload_during_upload)
+    path = "/snapshot.txt"
+    put = client.post("/api/2.0/dbfs/put", json={"path": path, "contents": "eA=="})
+
+    assert put.status_code == 200
+    assert original_state.dbfs[path].data == b"x"
+    assert original_state.revision == revision + 1
+    assert path not in mock.state.dbfs
+    assert mock.state.revision == revision
 
 
 def test_dbfs_failed_disk_replace_preserves_existing_file(

@@ -52,7 +52,12 @@ def _write_temp(root: str, dbfs_path: str, data: bytes) -> None:
         dest.relative_to(base)
     except ValueError as exc:
         raise DatabricksError(400, "INVALID_PARAMETER_VALUE", "Invalid path") from exc
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except (FileExistsError, NotADirectoryError) as exc:
+        raise DatabricksError(
+            400, "INVALID_PARAMETER_VALUE", "Parent path is a file"
+        ) from exc
     temp_path: Path | None = None
     temp_fd: int | None = None
     try:
@@ -175,7 +180,8 @@ def create_dbfs_router() -> APIRouter:
             {"resource_kind": "dbfs", "path": path, "is_dir": False},
             fields=tuple(body),
         )
-        dbfs = mock.state.dbfs
+        state = mock.state
+        dbfs = state.dbfs
         existing = dbfs.get(path)
         if (existing is not None and existing.is_dir) or any(
             child_path.startswith(path + "/") for child_path in dbfs
@@ -217,7 +223,7 @@ def create_dbfs_router() -> APIRouter:
         if mock.config.dbfs_temp_dir:
             _write_temp(mock.config.dbfs_temp_dir, path, content)
         dbfs[path] = DbfsNode(path=path, is_dir=False, data=content)
-        mock.state.bump()
+        state.bump()
         return {}
 
     return router
