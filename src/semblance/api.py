@@ -27,7 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from starlette.routing import Match, compile_path
+from starlette.routing import compile_path
 
 from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
 from semblance._route_signature import (
@@ -37,7 +37,7 @@ from semblance._route_signature import (
     patch_request_schema,
     resolve_binding,
 )
-from semblance._routing import dependency_graph
+from semblance._routing import dependency_graph, matching_get_route
 from semblance.authorization import read_bearer_token
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
@@ -1699,20 +1699,7 @@ class SemblanceAPI:
                 if regex.fullmatch(url) is None:
                     raise ValueError("ID does not match the item route")
                 if request is not None:
-                    scope = {
-                        **request.scope,
-                        "method": "GET",
-                        "path": url,
-                        "root_path": "",
-                    }
-                    matched = next(
-                        (
-                            route
-                            for route in request.app.router.routes
-                            if route.matches(scope)[0] == Match.FULL
-                        ),
-                        None,
-                    )
+                    matched = matching_get_route(request, url)
                     matched_spec: object = (
                         getattr(matched.endpoint, "__semblance_spec__", None)
                         if isinstance(matched, APIRoute)

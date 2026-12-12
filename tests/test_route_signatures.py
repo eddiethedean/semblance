@@ -485,7 +485,8 @@ def test_collection_post_rejects_ids_that_coerce_to_an_existing_record():
     assert client.get("/records").json() == [first]
 
 
-def test_collection_post_checks_the_route_that_matches_the_public_id():
+@pytest.mark.parametrize("shadow_on_parent", [False, True])
+def test_collection_post_checks_the_route_that_matches_the_public_id(shadow_on_parent):
     class Payload(BaseModel):
         id: str
 
@@ -493,9 +494,14 @@ def test_collection_post_checks_the_route_that_matches_the_public_id():
         id: Annotated[str, FromInput("id")]
 
     api = SemblanceAPI(stateful=True)
+    app = FastAPI()
 
-    @api.get("/records/current", status_code=204)
     def current() -> None: ...
+
+    if shadow_on_parent:
+        app.get("/mock/records/current", status_code=204)(current)
+    else:
+        api.get("/records/current", status_code=204)(current)
 
     @api.post("/records")
     def create(payload: Payload) -> Record: ...
@@ -506,7 +512,6 @@ def test_collection_post_checks_the_route_that_matches_the_public_id():
     @api.get("/records")
     def ls() -> list[Record]: ...
 
-    app = FastAPI()
     api.mount_into(app, "/mock")
     client = make_client(app)
     assert client.get("/mock/records/current").status_code == 204
