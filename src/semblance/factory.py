@@ -9,12 +9,13 @@ outputs. Handles nested models, ComputedFrom, filter_by, and determinism via see
 from collections.abc import Callable
 from copy import deepcopy
 from random import Random
-from typing import TYPE_CHECKING, Any, TypeVar, cast, get_origin
+from typing import TYPE_CHECKING, Any, TypeVar, cast, get_args, get_origin
 
 from polyfactory.factories.base import BaseFactory
-from polyfactory.factories.pydantic_factory import ModelFactory
+from polyfactory.factories.pydantic_factory import ModelFactory, PydanticFieldMeta
 from polyfactory.field_meta import FieldMeta, Null
-from pydantic import BaseModel, ValidationError
+from pydantic import AliasChoices, BaseModel, ValidationError
+from pydantic.fields import FieldInfo
 from pydantic_core import SchemaValidator, core_schema
 from starlette.requests import Request
 
@@ -60,7 +61,9 @@ def _split_computed(
     return rest, computed
 
 
-def _model_fields_validator(output_model: type[BaseModel]) -> SchemaValidator:
+def _model_fields_validator(
+    output_model: type[BaseModel], *, only_field: str | None = None
+) -> SchemaValidator:
     """Compile the field validators and input normalization for a model."""
     schema = output_model.__pydantic_core_schema__
     definitions: list[core_schema.CoreSchema] = []
@@ -73,8 +76,22 @@ def _model_fields_validator(output_model: type[BaseModel]) -> SchemaValidator:
     while schema["type"] in {"function-after", "function-wrap"}:
         schema = schema["schema"]
     model = cast(core_schema.ModelSchema, schema)
+    fields_schema = model["schema"]
+    if only_field is not None:
+        # A custom build returned validated siblings. Keep them available to
+        # field validators without applying their transformations again.
+        model_fields = cast(core_schema.ModelFieldsSchema, fields_schema)
+        fields_schema = {
+            **model_fields,
+            "fields": {
+                name: core_schema.model_field(
+                    field["schema"] if name == only_field else core_schema.any_schema()
+                )
+                for name, field in model_fields["fields"].items()
+            },
+        }
     return SchemaValidator(
-        core_schema.definitions_schema(model["schema"], definitions),
+        core_schema.definitions_schema(fields_schema, definitions),
         config=model.get("config"),
     )
 
@@ -83,19 +100,25 @@ def _factory_fields(
     output_model: type[BaseModel], factory: type[BaseFactory[BaseModel]]
 ) -> dict[str, FieldMeta]:
     fields = {field.name: field for field in factory.get_model_fields()}
-    if not any(field.alias for field in output_model.model_fields.values()):
+    model_fields = output_model.model_fields
+    if not any(
+        field.alias or field.validation_alias for field in model_fields.values()
+    ):
         return fields
     # Ask the installed Polyfactory version which input names it uses for
     # aliases. Its standard factory preserves Pydantic's declaration order.
     standard = ModelFactory.create_factory(
         output_model, __by_name__=getattr(factory, "__by_name__", False)
     )
-    names = (field.name for field in standard.get_model_fields())
-    return {
-        name: fields[input_name]
-        for name, input_name in zip(output_model.model_fields, names, strict=True)
-        if input_name in fields
-    }
+    result = {}
+    for name, default in zip(model_fields, standard.get_model_fields(), strict=True):
+        alias = model_fields[name].validation_alias
+        validation_names = alias.choices if isinstance(alias, AliasChoices) else [alias]
+        for input_name in (default.name, *validation_names, name):
+            if isinstance(input_name, str) and input_name in fields:
+                result[name] = fields[input_name]
+                break
+    return result
 
 
 def _build_with_computed(
@@ -107,12 +130,16 @@ def _build_with_computed(
     build_kwargs: dict[str, Any] | None = None,
 ) -> BaseModel:
     rest, computed = _split_computed(overrides)
-    kwargs = dict(build_kwargs or {})
-    resolved = _evaluate_overrides(
-        rest, output_model, seed, kwargs.get("_build_context")
-    )
     if factory_class is None:
         factory_class = ModelFactory.create_factory(output_model)
+    kwargs = dict(build_kwargs or {})
+    resolved = _evaluate_overrides(
+        rest, output_model, seed, kwargs.get("_build_context"), factory_class
+    )
+    custom_build = getattr(factory_class.build, "__func__", None) is not getattr(
+        ModelFactory.build, "__func__"
+    )
+    computed_inputs: dict[str, tuple[Any, ...]] = {}
     if computed:
         # Run the calculation after the custom build method has supplied its
         # inputs, before Polyfactory validates the final model.
@@ -121,7 +148,9 @@ def _build_with_computed(
         ) -> dict[str, Any]:
             parent = cast(Any, super(computed_factory, cls))
             data = parent.process_kwargs(**build_inputs)
-            return _apply_computed(output_model, fields, computed, data)
+            return _apply_computed(
+                output_model, fields, computed, data, computed_inputs
+            )
 
         computed_factory = factory_class.create_factory(
             output_model,
@@ -133,7 +162,10 @@ def _build_with_computed(
         factory_class.seed_random(seed)
     fields = _factory_fields(output_model, factory_class) if overrides else {}
     kwargs.update((fields[name].name, value) for name, value in resolved.items())
-    return factory_class.build(**kwargs)
+    result = factory_class.build(**kwargs)
+    if computed and custom_build:
+        return _refresh_computed(result, computed, computed_inputs)
+    return result
 
 
 def _apply_computed(
@@ -141,6 +173,7 @@ def _apply_computed(
     fields: dict[str, FieldMeta],
     computed: dict[str, dict[str, Any]],
     data: dict[str, Any],
+    computed_inputs: dict[str, tuple[Any, ...]],
 ) -> dict[str, Any]:
     # Keep the original generated inputs for final validation, including when
     # a validator mutates its input.
@@ -164,9 +197,33 @@ def _apply_computed(
             validated_fields, _, _ = fields_validator.validate_python(deepcopy(data))
             values.update((name, validated_fields[name]) for name in pending_validation)
             pending_validation.clear()
-        data[fields[key].name] = spec["_fn"](*(values[name] for name in dependencies))
+        inputs = tuple(values[name] for name in dependencies)
+        computed_inputs[key] = inputs
+        data[fields[key].name] = spec["_fn"](*inputs)
         pending_validation.add(key)
     return data
+
+
+def _refresh_computed(
+    result: BaseModel,
+    computed: dict[str, dict[str, Any]],
+    computed_inputs: dict[str, tuple[Any, ...]],
+) -> BaseModel:
+    """Update links if a custom build supplied or changed their dependencies."""
+    values = dict(result)
+    updates = {}
+    output_model = type(result)
+    for key, spec in computed.items():
+        inputs = tuple(values[name] for name in spec["_computed"])
+        if key in computed_inputs and inputs == computed_inputs[key]:
+            continue
+        values[key] = spec["_fn"](*inputs)
+        validator = _model_fields_validator(output_model, only_field=key)
+        validated, _, _ = validator.validate_python(values)
+        values[key] = updates[key] = validated[key]
+    if updates:
+        return output_model.model_validate(result.model_copy(update=updates))
+    return result
 
 
 _FactoryModel = TypeVar("_FactoryModel")
@@ -178,58 +235,86 @@ def _build_nested_list(
     spec: _NestedListField,
     seed: int | None,
     build_context: "BuildContext | None",
+    parent_factory: type[BaseFactory[BaseModel]],
 ) -> Any:
     """Keep Polyfactory's list and union selection and wrap its model factories."""
     model_overrides: dict[type[BaseModel], dict[str, Any]] = {}
     seed_rng = Random(seed) if seed is not None else None
 
-    class ListFactory(ModelFactory[BaseModel]):
-        __model__ = output_model
+    def get_or_create_factory(
+        cls: type[BaseFactory[BaseModel]], model: type[_FactoryModel]
+    ) -> type[BaseFactory[_FactoryModel]]:
+        parent = cast(Any, super(list_factory, cls))
+        native = cast(
+            type[BaseFactory[_FactoryModel]], parent._get_or_create_factory(model)
+        )
+        if model not in spec.models:
+            return native
 
-        @classmethod
-        def _get_or_create_factory(
-            cls, model: type[_FactoryModel]
-        ) -> type[BaseFactory[_FactoryModel]]:
-            native = super()._get_or_create_factory(model)
-            if model not in spec.models:
-                return native
+        item_model = cast(type[BaseModel], model)
+        item_factory = cast(
+            type[BaseFactory[BaseModel]],
+            native.create_factory(model, __set_as_default_factory_for_type__=False),
+        )
 
-            item_model = cast(type[BaseModel], model)
-            item_factory = cast(
-                type[BaseFactory[BaseModel]],
-                native.create_factory(model, __set_as_default_factory_for_type__=False),
+        def build(
+            cls: type[BaseFactory[_FactoryModel]],
+            factory_use_construct: bool = False,
+            **kwargs: Any,
+        ) -> BaseModel:
+            if item_model not in model_overrides:
+                model_overrides[item_model] = spec.resolve(item_model, seed)
+            if factory_use_construct:
+                kwargs["factory_use_construct"] = True
+            item_seed = seed_rng.getrandbits(64) if seed_rng is not None else None
+            return _build_with_computed(
+                item_model,
+                deepcopy(model_overrides[item_model]),
+                item_seed,
+                factory_class=item_factory,
+                build_kwargs=kwargs,
             )
 
-            def build(
-                cls: type[BaseFactory[_FactoryModel]],
-                factory_use_construct: bool = False,
-                **kwargs: Any,
-            ) -> BaseModel:
-                if item_model not in model_overrides:
-                    model_overrides[item_model] = spec.resolve(item_model, seed)
-                if factory_use_construct:
-                    kwargs["factory_use_construct"] = True
-                item_seed = seed_rng.getrandbits(64) if seed_rng is not None else None
-                return _build_with_computed(
-                    item_model,
-                    deepcopy(model_overrides[item_model]),
-                    item_seed,
-                    factory_class=item_factory,
-                    build_kwargs=kwargs,
-                )
+        return native.create_factory(
+            model,
+            __set_as_default_factory_for_type__=False,
+            build=classmethod(build),
+        )
 
-            return native.create_factory(
-                model,
-                __set_as_default_factory_for_type__=False,
-                build=classmethod(build),
-            )
-
+    list_factory = parent_factory.create_factory(
+        output_model,
+        __set_as_default_factory_for_type__=False,
+        _get_or_create_factory=classmethod(get_or_create_factory),
+    )
     if seed is not None:
-        ListFactory.seed_random(seed)
-    field = _factory_fields(output_model, ListFactory)[name]
+        list_factory.seed_random(seed)
+    field = _factory_fields(output_model, list_factory)[name]
     if build_context is None:  # Older Polyfactory versions lack this keyword.
-        return ListFactory.get_field_value(field)
-    return ListFactory.get_field_value(field, build_context=build_context)
+        info = output_model.model_fields[name]
+        branches = [arg for arg in get_args(info.annotation) if arg is not type(None)]
+        if len(branches) > 1:
+            if list_factory.should_set_none_value(field):
+                return None
+            # Older versions select a union branch but then pass the whole
+            # union's metadata to the list generator. Build metadata for the
+            # selected branch so it has the correct list item type.
+            branch = list_factory.__random__.choice(branches)
+            branch_info = FieldInfo.merge_field_infos(
+                info, FieldInfo.from_annotation(branch)
+            )
+            field = PydanticFieldMeta.from_field_info(
+                field_name=field.name,
+                field_info=branch_info,
+                use_alias=False,
+                **{
+                    "random": list_factory.__random__,
+                    "randomize_collection_length": list_factory.__randomize_collection_length__,
+                    "min_collection_length": list_factory.__min_collection_length__,
+                    "max_collection_length": list_factory.__max_collection_length__,
+                },
+            )
+        return list_factory.get_field_value(field)
+    return list_factory.get_field_value(field, build_context=build_context)
 
 
 def _evaluate_overrides(
@@ -237,6 +322,7 @@ def _evaluate_overrides(
     output_model: type[BaseModel],
     seed: int | None,
     build_context: "BuildContext | None",
+    factory_class: type[BaseFactory[BaseModel]],
 ) -> dict[str, Any]:
     """Replace callables and nested specs in overrides with their resolved values."""
     result: dict[str, Any] = {}
@@ -260,7 +346,7 @@ def _evaluate_overrides(
         elif isinstance(value, _NestedListField):
             list_seed = list_seeds.getrandbits(64) if list_seeds is not None else None
             items = _build_nested_list(
-                output_model, key, value, list_seed, build_context
+                output_model, key, value, list_seed, build_context, factory_class
             )
             if items is not Null:
                 result[key] = items

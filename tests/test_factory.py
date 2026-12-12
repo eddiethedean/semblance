@@ -1,5 +1,6 @@
 """Tests for semblance.factory - build_response, seed determinism, filter_by."""
 
+from copy import copy
 from datetime import date
 from typing import Annotated, Literal
 from unittest.mock import patch
@@ -282,6 +283,30 @@ def test_mixed_list_and_model_union_preserves_links_in_both_branches():
     assert found == {list, Summary}
 
 
+@pytest.mark.parametrize("nullable", [False, True])
+def test_mixed_union_with_links_only_on_the_standalone_model(nullable):
+    class Item(BaseModel):
+        value: int
+
+    class Summary(BaseModel):
+        title: Annotated[str, FromInput("name")]
+
+    annotation = list[Item] | Summary
+    if nullable:
+        annotation |= None
+
+    class Output(BaseModel):
+        value: annotation
+
+    found = set()
+    for seed in range(40):
+        response = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=seed)
+        found.add(type(response.value))
+        if isinstance(response.value, Summary):
+            assert response.value.title == "Blue"
+    assert found == ({list, Summary, type(None)} if nullable else {list, Summary})
+
+
 def test_nested_list_link_values_are_isolated_from_mutating_validators():
     class Query(BaseModel):
         tags: list[str]
@@ -351,6 +376,52 @@ def test_nested_list_matches_reordered_factory_fields_by_name_and_alias():
         }
 
 
+def test_nested_list_uses_registered_factory_validation_alias():
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")] = Field(validation_alias="wireName")
+
+    class Output(BaseModel):
+        items: list[Item]
+
+    with patch.dict(ModelFactory._factory_type_mapping):
+
+        class AliasedFactory(ModelFactory[Item]):
+            __model__ = Item
+            __set_as_default_factory_for_type__ = True
+
+            @classmethod
+            def get_model_fields(cls):
+                field = copy(super().get_model_fields()[0])
+                field.name = "wireName"
+                return [field]
+
+        result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+        assert result.model_dump() == {"items": [{"label": "Blue"}]}
+
+
+def test_linked_nested_lists_keep_registered_parent_factory_collection_settings():
+    class Leaf(BaseModel):
+        label: Annotated[str, FromInput("name")]
+
+    class Group(BaseModel):
+        leaves: list[Leaf]
+
+    class Output(BaseModel):
+        groups: list[Group]
+
+    with patch.dict(ModelFactory._factory_type_mapping):
+
+        class GroupFactory(ModelFactory[Group]):
+            __model__ = Group
+            __set_as_default_factory_for_type__ = True
+            __randomize_collection_length__ = True
+            __min_collection_length__ = 3
+            __max_collection_length__ = 3
+
+        result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+        assert result.model_dump() == {"groups": [{"leaves": [{"label": "Blue"}] * 3}]}
+
+
 def test_nested_list_computes_fields_using_values_from_custom_build():
     class Item(BaseModel):
         label: Annotated[str, FromInput("name")]
@@ -381,6 +452,60 @@ def test_nested_list_computes_fields_using_values_from_custom_build():
         result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
         assert result.model_dump(by_alias=True) == {
             "items": [{"label": "Blue", "serial": 123, "display": "Blue #123"}] * 2
+        }
+
+
+@pytest.mark.parametrize("direct_build", [False, True])
+def test_nested_list_computes_links_from_final_custom_factory_output(direct_build):
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("name")]
+        serial: int
+        summary: Annotated[
+            str, ComputedFrom(("label", "serial"), lambda a, b: f"{a} #{b}")
+        ] = Field(alias="display")
+        display_length: Annotated[int, ComputedFrom(("summary",), len)]
+
+        @field_validator("label")
+        @classmethod
+        def normalize_label(cls, label):
+            return label + "!"
+
+        @field_validator("summary")
+        @classmethod
+        def normalize_summary(cls, summary):
+            return f"[{summary}]"
+
+    class Output(BaseModel):
+        items: list[Item]
+
+    with patch.dict(ModelFactory._factory_type_mapping):
+
+        class CustomFactory(ModelFactory[Item]):
+            __model__ = Item
+            __set_as_default_factory_for_type__ = True
+
+            @classmethod
+            def build(cls, **kwargs):
+                if direct_build:
+                    return Item(
+                        label=kwargs["label"],
+                        serial=123,
+                        display="placeholder",
+                        display_length=0,
+                    )
+                item = super().build(**kwargs)
+                return item.model_copy(update={"serial": 123})
+
+        result = build_one(Output, UserQuery, UserQuery(name="Blue"), seed=42)
+        assert result.model_dump(by_alias=True) == {
+            "items": [
+                {
+                    "label": "Blue!",
+                    "serial": 123,
+                    "display": "[Blue! #123]",
+                    "display_length": 12,
+                }
+            ]
         }
 
 
