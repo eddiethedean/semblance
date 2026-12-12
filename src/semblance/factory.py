@@ -7,11 +7,13 @@ outputs. Handles nested models, ComputedFrom, filter_by, and determinism via see
 """
 
 from collections.abc import Callable
+from copy import deepcopy
 from random import Random
 from typing import Any, cast, get_origin
 
 from polyfactory.factories.pydantic_factory import ModelFactory
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+from pydantic_core import SchemaValidator, core_schema
 from starlette.requests import Request
 
 from semblance.pagination import DEFAULT_MAX_GENERATION_ATTEMPTS, PaginatedResponse
@@ -49,6 +51,25 @@ def _split_computed(
     return rest, computed
 
 
+def _model_fields_validator(output_model: type[BaseModel]) -> SchemaValidator:
+    """Compile the field validators and input normalization for a model."""
+    schema = output_model.__pydantic_core_schema__
+    definitions: list[core_schema.CoreSchema] = []
+    if schema["type"] == "definitions":
+        definitions = schema["definitions"]
+        schema = schema["schema"]
+    if schema["type"] == "definition-ref":
+        ref = schema["schema_ref"]
+        schema = next(item for item in definitions if item.get("ref") == ref)
+    while schema["type"] in {"function-after", "function-wrap"}:
+        schema = schema["schema"]
+    model = cast(core_schema.ModelSchema, schema)
+    return SchemaValidator(
+        core_schema.definitions_schema(model["schema"], definitions),
+        config=model.get("config"),
+    )
+
+
 def _build_with_computed(
     output_model: type[BaseModel],
     overrides: dict[str, Any],
@@ -62,17 +83,30 @@ def _build_with_computed(
     if not computed:
         return cast(BaseModel, factory_class.build(**resolved))
 
-    # Reuse the generated inputs for each validation so sibling values undergo
-    # the same transformations when evaluating links and building the response.
+    # Keep the original generated inputs for final validation, including when
+    # a validator mutates its input.
     data = factory_class.process_kwargs(**resolved)
-    instance = output_model.model_validate(data)
+    fields_validator: SchemaValidator | None = None
+    try:
+        values = dict(output_model.model_validate(deepcopy(data)))
+    except ValidationError:
+        # Generated placeholders can violate a model-level invariant that
+        # only holds after the computed fields have been populated.
+        fields_validator = _model_fields_validator(output_model)
+        values, _, _ = fields_validator.validate_python(deepcopy(data))
+
     pending_validation: set[str] = set()
     for key, spec in computed.items():
         dependencies = spec["_computed"]
         if pending_validation.intersection(dependencies):
-            instance = output_model.model_validate(data)
+            # Model-level invariants can depend on computed fields that are
+            # still pending. Run those checks on the finished response.
+            if fields_validator is None:
+                fields_validator = _model_fields_validator(output_model)
+            fields, _, _ = fields_validator.validate_python(deepcopy(data))
+            values.update((name, fields[name]) for name in pending_validation)
             pending_validation.clear()
-        data[key] = spec["_fn"](*(getattr(instance, name) for name in dependencies))
+        data[key] = spec["_fn"](*(values[name] for name in dependencies))
         pending_validation.add(key)
     return output_model.model_validate(data)
 

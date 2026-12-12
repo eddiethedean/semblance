@@ -1,8 +1,8 @@
 """Tests for advanced link types: WhenInput, ComputedFrom, nested models, filter_by."""
 
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI, WhenInput
 from semblance.resolver import resolve_overrides
@@ -126,6 +126,12 @@ def test_computed_from_uses_validated_siblings():
         def normalize_display(cls, value: str) -> str:
             return value.upper()
 
+        @model_validator(mode="after")
+        def check_summary(self) -> Self:
+            if self.summary != f"[{self.display}]":
+                raise ValueError("summary must wrap the display")
+            return self
+
     class Group(BaseModel):
         item: Item
 
@@ -141,6 +147,28 @@ def test_computed_from_uses_validated_siblings():
     assert item.status_code == group.status_code == 200
     assert item.json() == expected
     assert group.json() == {"item": expected}
+
+
+def test_computed_from_isolates_mutating_model_validators():
+    class Query(BaseModel):
+        label: str
+
+    class Item(BaseModel):
+        label: Annotated[str, FromInput("label")]
+        display: Annotated[str, ComputedFrom(("label",), lambda label: f"Item {label}")]
+
+        @model_validator(mode="before")
+        @classmethod
+        def normalize_label(cls, data: dict[str, str]) -> dict[str, str]:
+            data["label"] += "!"
+            return data
+
+    api = SemblanceAPI(seed=42)
+    api.get("/item", input=Query, output=Item)(lambda: None)
+    response = make_client(api.as_fastapi()).get("/item?label=blue")
+
+    assert response.status_code == 200
+    assert response.json() == {"label": "blue!", "display": "Item blue!"}
 
 
 def test_filter_by_filters_generated_field():
