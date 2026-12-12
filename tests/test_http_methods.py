@@ -5,7 +5,16 @@ from typing import Annotated
 from unittest.mock import patch
 
 import pytest
-from pydantic import AliasPath, BaseModel, Field, ValidationError, field_validator
+from pydantic import (
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Json,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from semblance import ErrorCase, FromInput, SemblanceAPI
 from semblance.testing import test_client as make_client
@@ -38,8 +47,10 @@ class TestPutPatchDelete:
             note: str = Field(alias="wireNote")
 
         class ItemInput(BaseModel):
+            model_config = ConfigDict(extra="forbid")
+
             id: int = Field(default=0, alias="bodyId")
-            label: str = Field(alias="displayLabel", serialization_alias="outputLabel")
+            label: str = Field(alias="id", serialization_alias="outputLabel")
             category: str = Field(validation_alias=AliasPath("properties", "category"))
             details: Details
             untouched: bool = False
@@ -65,7 +76,7 @@ class TestPutPatchDelete:
         )(lambda: None)
         client = make_client(api.as_fastapi())
         body = {
-            "displayLabel": "sale",
+            "id": "sale",
             "properties": {"category": "orders"},
             "details": {"wireNote": "fragile"},
         }
@@ -78,6 +89,83 @@ class TestPutPatchDelete:
             item = client.request(method.upper(), "/items/23", json=item_body)
             assert item.status_code == 200
             assert item.json() == {"id": 23, "label": "sale", "category": "orders"}
+
+    def test_path_merge_passes_dicts_to_nested_input_normalizers(self):
+        class Details(BaseModel):
+            note: str
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            details: Details
+
+            @model_validator(mode="before")
+            @classmethod
+            def normalize_details(cls, data):
+                note = data["details"].get("note", "")
+                return {**data, "details": {"note": note.strip()}}
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            details: Annotated[dict[str, str], FromInput("details")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={"details": {"note": " fragile "}})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "details": {"note": "fragile"}}
+
+    def test_path_merge_accepts_aliases_written_by_input_normalizers(self):
+        class ItemInput(BaseModel):
+            model_config = ConfigDict(populate_by_name=True)
+
+            id: int = 0
+            label: str = Field(alias="displayLabel")
+
+            @model_validator(mode="before")
+            @classmethod
+            def normalize_label(cls, data):
+                if "label" in data:
+                    data = dict(data)
+                    data["displayLabel"] = data.pop("label")
+                return data
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            label: Annotated[str, FromInput("label")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+
+        response = client.post("/items/23", json={"displayLabel": "sale"})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "label": "sale"}
+
+    def test_path_merge_round_trips_aliased_json_fields(self):
+        class ItemInput(BaseModel):
+            id: int = 0
+            values: Json[list[int]] = Field(alias="payload")
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            values: Annotated[list[int], FromInput("values")]
+
+        api = SemblanceAPI()
+        api.post("/items", input=ItemInput, output=ItemOutput)(lambda: None)
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        client = make_client(api.as_fastapi())
+        body = {"payload": "[1, 2]"}
+
+        collection = client.post("/items", json=body)
+        item = client.post("/items/23", json=body)
+
+        assert collection.status_code == item.status_code == 200
+        assert collection.json() == {"id": 0, "values": [1, 2]}
+        assert item.json() == {"id": 23, "values": [1, 2]}
 
     @pytest.mark.parametrize("method", ["get", "delete"])
     def test_invalid_path_model_returns_422(self, method):

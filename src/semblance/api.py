@@ -12,7 +12,7 @@ import hmac
 import random
 import re
 from collections.abc import Callable, Coroutine, Sequence
-from functools import reduce
+from functools import lru_cache, reduce
 from inspect import signature
 from operator import or_
 from typing import Annotated, Any, NoReturn, Self, cast, get_origin
@@ -57,35 +57,67 @@ from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
 from semblance.validation import validate_specs
 
-_VALIDATE_BY_NAME = "by_name" in signature(BaseModel.model_validate).parameters
+_CAN_DISABLE_PREBUILT = "_use_prebuilt" in signature(SchemaValidator).parameters
+_CAN_VALIDATE_BY_NAME = (
+    "by_name" in signature(SchemaValidator.validate_python).parameters
+)
 
 
-def _name_only_schema(schema: core_schema.CoreSchema) -> core_schema.CoreSchema:
-    """Accept Python field names at the root on Pydantic versions before 2.11."""
-    if schema["type"] == "definitions":
-        root = schema["schema"]
-        if root["type"] == "definition-ref":
-            definitions = [
-                _name_only_schema(item)
-                if item.get("ref") == root["schema_ref"]
-                else item
-                for item in schema["definitions"]
-            ]
-            return {**schema, "definitions": definitions}
-        return {**schema, "schema": _name_only_schema(root)}
-    if schema["type"] == "model-fields":
-        fields = {name: field.copy() for name, field in schema["fields"].items()}
-        for field in fields.values():
-            field.pop("validation_alias", None)
-        return {**schema, "fields": fields}
-    if schema["type"] in {
-        "model",
-        "function-before",
-        "function-after",
-        "function-wrap",
-    }:
-        return {**schema, "schema": _name_only_schema(schema["schema"])}
-    return schema
+def _prefer_field_names(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_prefer_field_names(child) for child in node]
+    if isinstance(node, tuple):
+        return tuple(_prefer_field_names(child) for child in node)
+    if not isinstance(node, dict):
+        return node
+
+    # Schema payloads can contain arbitrary user values and need no traversal.
+    payload_keys = (
+        {
+            "config",
+            "default",
+            "expected",
+            "function",
+            "metadata",
+            "serialization",
+        }
+        if isinstance(node.get("type"), str)
+        else set()
+    )
+    result = {
+        key: value if key in payload_keys else _prefer_field_names(value)
+        for key, value in node.items()
+    }
+    schema_type = result.get("type")
+    if schema_type in ("model-fields", "typed-dict"):
+        for name, field in result["fields"].items():
+            _prefer_field_name(name, field)
+    elif schema_type == "dataclass-args":
+        for field in result["fields"]:
+            _prefer_field_name(field["name"], field)
+    return result
+
+
+def _prefer_field_name(name: str, field: dict[str, Any]) -> None:
+    alias = field.get("validation_alias")
+    if isinstance(alias, str):
+        alias = [[alias]]
+    elif alias and not isinstance(alias[0], list):
+        alias = [alias]
+    if alias:
+        field["validation_alias"] = [[name], *alias]
+
+
+@lru_cache(maxsize=128)
+def _path_merge_validator(model: type[BaseModel]) -> SchemaValidator:
+    """Prefer internal names while accepting aliases emitted by before validators."""
+    schema = cast(
+        core_schema.CoreSchema, _prefer_field_names(model.__pydantic_core_schema__)
+    )
+    if _CAN_DISABLE_PREBUILT:
+        # Prebuilt model validators would reuse the original alias lookup.
+        return SchemaValidator(schema, _use_prebuilt=False)
+    return SchemaValidator(schema)
 
 
 def _has_row_policy(policy: SecurityPolicy | None) -> bool:
@@ -989,31 +1021,23 @@ class SemblanceAPI:
         if data is not None and not allowed:
             return data
 
-        # FastAPI has already validated wire aliases and nested values.
-        values: dict[str, Any] = {}
-        if data is not None:
-            values.update(data.model_extra or {})
-            values.update(
-                (name, getattr(data, name))
-                for name in input_model.model_fields
-                if hasattr(data, name)
-            )
+        # Round-trip serialization supplies dictionaries to before validators
+        # and restores encoded inputs such as Json[T] for revalidation.
+        values = (
+            data.model_dump(round_trip=True, by_alias=False) if data is not None else {}
+        )
         values.update(allowed)
         try:
-            if not allowed:
-                merged = input_model.model_validate(values)
-            elif _VALIDATE_BY_NAME:
-                merged = input_model.model_validate(
-                    values, by_alias=False, by_name=True
-                )
-            elif any(
-                field.validation_alias is not None
-                for field in input_model.model_fields.values()
-            ):
-                validator = SchemaValidator(
-                    _name_only_schema(input_model.__pydantic_core_schema__)
-                )
-                merged = cast(BaseModel, validator.validate_python(values))
+            if allowed:
+                validator = _path_merge_validator(input_model)
+                # Some Pydantic versions reuse nested validators even for a
+                # freshly compiled schema. Let those accept field names too.
+                if _CAN_VALIDATE_BY_NAME and not _CAN_DISABLE_PREBUILT:
+                    merged = cast(
+                        BaseModel, validator.validate_python(values, by_name=True)
+                    )
+                else:
+                    merged = cast(BaseModel, validator.validate_python(values))
             else:
                 merged = input_model.model_validate(values)
         except ValidationError as exc:
