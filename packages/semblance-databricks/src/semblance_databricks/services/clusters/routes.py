@@ -25,6 +25,14 @@ from semblance_databricks.services.deps import (
 )
 
 
+def _require_libraries(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise DatabricksError(
+            400, "INVALID_PARAMETER_VALUE", "libraries must be an array of objects"
+        )
+    return value
+
+
 def create_clusters_router() -> APIRouter:
     router = APIRouter(route_class=SecurityRoute)
 
@@ -266,7 +274,7 @@ def create_clusters_router() -> APIRouter:
             payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
             fields=tuple(body),
         )
-        rec.libraries.extend(list(body.get("libraries") or []))
+        rec.libraries.extend(_require_libraries(body.get("libraries")))
         return {}
 
     @router.post("/api/2.0/libraries/uninstall")
@@ -285,7 +293,7 @@ def create_clusters_router() -> APIRouter:
             payload={**mock.state.cluster_json(rec), **resource_key("clusters", cid)},
             fields=tuple(body),
         )
-        requested = list(body.get("libraries") or [])
+        requested = _require_libraries(body.get("libraries"))
         if requested:
             rec.libraries = [lib for lib in rec.libraries if lib not in requested]
         else:
