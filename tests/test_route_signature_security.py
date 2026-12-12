@@ -10,7 +10,7 @@ import pytest
 from fastapi import APIRouter, Body, Depends, FastAPI, Path, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
@@ -515,6 +515,66 @@ def test_native_policy_controls_reject_stream_before_handler():
 
 def _private_field(label: str) -> str:
     return "changed" if label == "15" else "stable"
+
+
+@pytest.mark.parametrize("expose_id", [False, True])
+def test_collection_post_checks_id_in_the_selected_projection(expose_id):
+    class Input(BaseModel):
+        id: int
+        label: str = "record"
+
+    class Record(BaseModel):
+        id: Annotated[int, FromInput("id")]
+        label: Annotated[str, FromInput("label")]
+
+    class Hidden(BaseModel):
+        label: str
+
+    class Exposed(Hidden):
+        public_id: int = Field(validation_alias="id", serialization_alias="publicId")
+
+        @field_serializer("public_id")
+        def serialize_id(self, value: int) -> str:
+            return f"record-{value}"
+
+    profile = SecurityProfile(
+        principals={"writer": Principal("writer")},
+        schemes={
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Key",
+                credentials=(FixtureCredential("fixture", "writer", "sandbox"),),
+            )
+        },
+        operations={
+            "POST /records": SecurityPolicy(
+                requirements=(("key",),),
+                response_projections=(
+                    ResponseProjection(Exposed if expose_id else Hidden),
+                ),
+            )
+        },
+    )
+    api = SemblanceAPI(stateful=True, security_profile=profile)
+
+    @api.post("/records", dependencies=[Depends(profile.require("POST /records"))])
+    def create(payload: Input) -> Record: ...
+
+    @api.get("/records/{id}")
+    def get(id: int) -> Record: ...
+
+    @api.get("/records")
+    def ls() -> list[Record]: ...
+
+    client = make_client(api.as_fastapi())
+    response = client.post("/records", json={"id": 3}, headers={"X-Key": "sandbox"})
+    if expose_id:
+        assert response.status_code == 422
+        assert client.get("/records").json() == []
+    else:
+        assert response.status_code == 200
+        assert response.json() == {"label": "record"}
+        assert client.get("/records/3").json() == {"id": 3, "label": "record"}
 
 
 def test_inferred_write_policy_tracks_supplied_aliases_and_preserves_records_on_projection_failure():

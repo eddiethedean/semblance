@@ -6,7 +6,8 @@ from typing import cast
 from fastapi import Request, routing
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
-from starlette.routing import BaseRoute
+from starlette.routing import BaseRoute, Host, Match, Mount, Router
+from starlette.types import Scope
 
 
 def dependency_graph(dependant: Dependant) -> Iterator[Dependant]:
@@ -42,3 +43,29 @@ def api_routes(routes: Iterable[BaseRoute]) -> Iterator[APIRoute]:
 def matched_api_route(request: Request, fallback: APIRoute) -> APIRoute:
     effective = getattr(routing, "_get_scope_effective_route_context", None)
     return (effective(request.scope) if effective is not None else None) or fallback
+
+
+def matching_get_route(request: Request, local_path: str) -> BaseRoute | None:
+    """Resolve a local path from the outer router without invoking the handler."""
+    router: Router = request.scope.get("router", request.app.router)
+    root_path = request.scope.get("root_path", "")
+    scope: Scope = {
+        **request.scope,
+        "method": "GET",
+        "path": root_path.rstrip("/") + local_path,
+        "root_path": request.scope.get("app_root_path", root_path),
+        "path_params": {},
+    }
+    routes = router.routes
+    while True:
+        for route in routes:
+            match, child_scope = route.matches(scope)
+            if match != Match.FULL:
+                continue
+            if not isinstance(route, (Mount, Host)):
+                return route
+            scope.update(child_scope)
+            routes = route.routes
+            break
+        else:
+            return None
