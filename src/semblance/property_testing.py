@@ -164,6 +164,10 @@ def _wire_field(field: FieldInfo, *, header: bool = False) -> st.SearchStrategy[
         return _wire_model(model)
     adapter: TypeAdapter[Any] = TypeAdapter(annotation)
     schema = adapter.json_schema()
+    if header and "anyOf" in schema:
+        present = [branch for branch in schema["anyOf"] if branch.get("type") != "null"]
+        if len(present) == 1:
+            schema = present[0]
     if (pattern := schema.get("pattern")) is not None:
         return st.from_regex(pattern).filter(
             lambda value: (
@@ -172,13 +176,30 @@ def _wire_field(field: FieldInfo, *, header: bool = False) -> st.SearchStrategy[
                 <= schema.get("maxLength", len(value))
             )
         )
-    if header and schema.get("type") == "string":
+    if (
+        header
+        and schema.get("type") == "string"
+        and schema.keys() <= {"type", "minLength", "maxLength"}
+    ):
         return st.text(
             alphabet=st.characters(min_codepoint=33, max_codepoint=126),
             min_size=schema.get("minLength", 0),
             max_size=schema.get("maxLength"),
         )
     return st.from_type(annotation).map(jsonable_encoder)
+
+
+def _wire_parameter(
+    field: FieldInfo, *, header: bool = False
+) -> st.SearchStrategy[Any]:
+    # Presence is handled by the enclosing dictionary. A present HTTP
+    # parameter needs a wire value even when its annotation permits None.
+    strategy = _wire_field(field, header=header).filter(lambda value: value is not None)
+    if header:
+        strategy = strategy.filter(
+            lambda value: all(" " <= char <= "~" for char in str(value))
+        )
+    return strategy
 
 
 def _wire_model(model: type[BaseModel]) -> st.SearchStrategy[dict[str, Any]]:
@@ -222,9 +243,11 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
                 if zone == "query" and model is not None:
                     for name, child in model.model_fields.items():
                         bucket = required if child.is_required() else optional
-                        bucket[zone].setdefault(child.alias or name, _wire_field(child))
+                        bucket[zone].setdefault(
+                            child.alias or name, _wire_parameter(child)
+                        )
                     continue
-                strategy = _wire_field(info, header=zone in {"headers", "cookies"})
+                strategy = _wire_parameter(info, header=zone in {"headers", "cookies"})
                 alias = field.alias
                 if zone == "path":
                     pattern = re.compile(convertors[alias].regex)
@@ -232,10 +255,8 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
                     def accepted(
                         value: Any, pattern: re.Pattern[str] = pattern
                     ) -> bool:
-                        return (
-                            value is not None
-                            and str(value) not in {".", ".."}
-                            and (pattern.fullmatch(str(value)) is not None)
+                        return str(value) not in {".", ".."} and (
+                            pattern.fullmatch(str(value)) is not None
                         )
 
                     strategy = strategy.filter(accepted)
@@ -256,7 +277,7 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
                 continue
             field_info = spec.input_model.model_fields.get(name)
             if field_info is not None:
-                required["path"][name] = _wire_field(field_info)
+                required["path"][name] = _wire_parameter(field_info)
             else:
                 required["path"][name] = st.from_regex(
                     convertor.regex, fullmatch=True

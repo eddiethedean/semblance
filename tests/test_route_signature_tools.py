@@ -3,7 +3,7 @@
 import json
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import pytest
 from fastapi import Body, Header, Query
@@ -84,6 +84,66 @@ def test_spec_workflow_reproduces_wire_request_and_checks_status():
     assert "/items/9?send-notice=true" in failure
     assert '"data": {"sku": "widget"}' in failure
     assert "Reproduce with curl" in failure and "Or Python" in failure
+
+
+@pytest.mark.parametrize("path", ["/header", "/choice", "/query", "/group"])
+def test_spec_generates_wire_values_for_nullable_parameters(path):
+    pytest.importorskip("jsonschema")
+    from semblance.property_testing import test_endpoint
+
+    api = SemblanceAPI()
+
+    class Filters(BaseModel):
+        region: str | None = Field(alias="region-code")
+        sort: str | None = "name"
+
+    @api.get("/header")
+    def header(
+        region: Annotated[str | None, Header(alias="X-Region")] = None,
+    ) -> Item: ...
+
+    @api.get("/choice")
+    def choice(region: Annotated[Literal["west", "east"] | None, Header()]) -> Item: ...
+
+    @api.get("/query")
+    def query(
+        region: Annotated[str | None, Query(alias="region-code")],
+        sort: str | None = "name",
+    ) -> Item: ...
+
+    @api.get("/group")
+    def group(filters: Annotated[Filters, Query()]) -> Item: ...
+
+    spec = api.get_spec(path, "GET")
+    assert spec is not None
+    test_endpoint(make_client(api.as_fastapi()), spec=spec)
+
+
+def test_spec_can_generate_explicit_json_null():
+    from hypothesis import find
+
+    from semblance._request_samples import prepare_sample
+    from semblance.property_testing import _strategy_for_spec
+
+    class Payload(BaseModel):
+        region: str | None
+
+    api = SemblanceAPI()
+
+    @api.post("/sample")
+    def create(payload: Payload) -> Item: ...
+
+    spec = api.get_spec("/sample", "POST")
+    assert spec is not None
+    sample = find(
+        _strategy_for_spec(spec), lambda value: value["json"]["region"] is None
+    )
+    request = prepare_sample(spec.path, sample)
+    assert request.content == '{"region": null}'
+    assert (
+        make_client(api.as_fastapi()).post(request.url, **request.kwargs()).status_code
+        == 200
+    )
 
 
 def test_fixtures_cli_and_python_use_wire_operation_keys(tmp_path, monkeypatch, capsys):
