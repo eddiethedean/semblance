@@ -312,6 +312,40 @@ def test_stateful_collection_identity_and_converter_round_trip():
     assert client.get("/orders").json() == []
 
 
+@pytest.mark.parametrize("register_get_first", [False, True])
+def test_inferred_create_and_legacy_converter_get_share_identity(register_get_first):
+    class Empty(BaseModel):
+        pass
+
+    api = SemblanceAPI(stateful=True, seed=42)
+
+    def create(payload: OrderInput) -> Order: ...
+
+    def get(): ...
+
+    register_post = api.post("/orders", status_code=201)
+    register_get = api.get("/orders/{order_id:int}", input=Empty, output=Order)
+    if register_get_first:
+        register_get(get)
+        register_post(create)
+    else:
+        register_post(create)
+        register_get(get)
+
+    client = make_client(api.as_fastapi())
+    response = client.post("/orders", json={"order_id": 23, "label": "first"})
+    assert response.status_code == 201
+    expected = {"id": 23, "label": "first"}
+    assert response.json() == expected
+    assert client.get("/orders/23").json() == expected
+    assert client.get("/orders/0023").json() == expected
+    assert client.get("/orders/999").status_code == 404
+
+    duplicate = client.post("/orders", json={"order_id": 23, "label": "duplicate"})
+    assert duplicate.status_code == 409
+    assert client.get("/orders/23").json() == expected
+
+
 def test_stateful_id_validation_and_serialization_happen_before_commit():
     class Fragile(BaseModel):
         id: int = 42
