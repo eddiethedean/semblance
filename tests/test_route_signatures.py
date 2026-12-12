@@ -146,6 +146,25 @@ def test_registration_errors_leave_builder_empty():
     assert api.get_endpoint_specs() == []
 
 
+@pytest.mark.parametrize("validate_links", [False, True])
+def test_inferred_routes_reject_underscore_prefixed_input_names(validate_links):
+    class Result(BaseModel):
+        id: Annotated[int, FromInput("_id")]
+
+    def path_input(_id: int) -> Result: ...
+    def query_input(_id: Annotated[int, Query(alias="id")]) -> Result: ...
+
+    api = SemblanceAPI(validate_links=validate_links)
+    for path, declaration in [
+        ("/items/{_id}", path_input),
+        ("/items", query_input),
+    ]:
+        with pytest.raises(TypeError, match="inferred request field '_id'.*underscore"):
+            api.get(path)(declaration)
+        assert api.get_spec(path, "GET") is None
+    assert api.get_endpoint_specs() == []
+
+
 def test_delete_required_optional_embedded_and_legacy_body():
     api = SemblanceAPI()
 
