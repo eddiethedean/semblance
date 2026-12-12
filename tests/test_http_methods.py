@@ -410,6 +410,122 @@ class TestPutPatchDelete:
         assert response.json() == {"id": 23, "details": [{"serial": 1}, {"serial": 2}]}
         assert next(serials) == 3
 
+    def test_path_merge_preserves_native_nested_union_selection(self):
+        class Short(BaseModel):
+            a: int
+
+        class Long(BaseModel):
+            a: int
+            b: int
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            details: Short | Long
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            details: Annotated[dict[str, int], FromInput("details")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        body = {"details": {"a": 1, "b": 2}}
+        expected = ItemInput.model_validate(body).details.model_dump()
+        response = make_client(api.as_fastapi()).post("/items/23", json=body)
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "details": expected}
+
+    def test_path_merge_preserves_defaults_when_nested_rows_are_filtered(self):
+        serials = count(1)
+
+        class Row(BaseModel):
+            serial: int = Field(default_factory=lambda: next(serials))
+            name: str
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            rows: list[Row]
+
+            @model_validator(mode="before")
+            @classmethod
+            def filter_rows(cls, values):
+                if int(values["id"]) == 23:
+                    return {
+                        **values,
+                        "rows": [
+                            row for row in values["rows"] if row["name"] == "keep"
+                        ],
+                    }
+                return values
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            rows: Annotated[list[dict[str, str | int]], FromInput("rows")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"id": 17, "rows": [{"name": "remove"}, {"name": "keep"}]}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "rows": [{"serial": 2, "name": "keep"}]}
+        assert next(serials) == 3
+
+    def test_path_merge_preserves_factory_object_identity(self):
+        sentinel = object()
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            flag: object = Field(default_factory=lambda: sentinel)
+
+            @model_validator(mode="after")
+            def check_flag(self) -> Self:
+                if self.flag is not sentinel:
+                    raise ValueError("invalid sentinel")
+                return self
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post("/items/23", json={})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23}
+
+    def test_path_merge_reuses_nested_models_with_custom_initializers(self):
+        serials = count(1)
+
+        class Details(BaseModel):
+            serial: int = Field(default_factory=lambda: next(serials))
+            label: str = "blue"
+
+            def __init__(self, **data):
+                super().__init__(**data)
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            details: Details
+
+            @model_validator(mode="after")
+            def decorate_details(self) -> Self:
+                self.details.label += "!"
+                return self
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            details: Annotated[dict[str, int | str], FromInput("details")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        response = make_client(api.as_fastapi()).post("/items/23", json={"details": {}})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "details": {"serial": 1, "label": "blue!"}}
+        assert next(serials) == 2
+
     @pytest.mark.parametrize("method", ["get", "delete"])
     def test_invalid_path_model_returns_422(self, method):
         api = SemblanceAPI()
