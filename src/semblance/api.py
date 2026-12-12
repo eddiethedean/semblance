@@ -1613,6 +1613,8 @@ class SemblanceAPI:
         else:
             names = _parse_path_params(spec.path)
             item = (_collection_path(spec.path), names[0]) if names else None
+            if item is None and spec.methods[0] == "GET":
+                item = self._stateful_item_path(spec.path)
         if item is None:
             return None
         collection, field = item
