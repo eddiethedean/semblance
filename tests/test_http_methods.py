@@ -364,6 +364,96 @@ class TestPutPatchDelete:
         assert response.status_code == 200
         assert response.json() == {"id": 23, "label": "item-23"}
 
+    def test_path_merge_takes_precedence_over_normalized_body_id(self):
+        class ItemInput(BaseModel):
+            id: int = 0
+
+            @model_validator(mode="before")
+            @classmethod
+            def normalize(cls, values):
+                if "legacyId" in values:
+                    values["id"] = values.pop("legacyId")
+                return values
+
+        class Output(BaseModel):
+            id: Annotated[int, FromInput("id")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        client = make_client(api.as_fastapi())
+        for body in (
+            {"legacyId": 17},
+            {"id": 12, "legacyId": 17},
+            {"id": "23", "legacyId": 17},
+        ):
+            response = client.post("/items/23", json=body)
+            assert response.status_code == 200
+            assert response.json() == {"id": 23}
+            assert client.post("/items/invalid", json=body).status_code == 422
+
+    def test_path_merge_allows_normalizing_the_url_id(self):
+        class ItemInput(BaseModel):
+            id: int = 0
+
+            @model_validator(mode="before")
+            @classmethod
+            def strip_prefix(cls, values):
+                if isinstance(values.get("id"), str):
+                    values["id"] = values["id"].removeprefix("item-")
+                return values
+
+        class Output(BaseModel):
+            id: Annotated[int, FromInput("id")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        client = make_client(api.as_fastapi())
+        for body in ({}, {"id": "item-17"}, {"id": "item-23"}):
+            response = client.post("/items/item-23", json=body)
+            assert response.status_code == 200
+            assert response.json() == {"id": 23}
+
+    def test_path_merge_exposes_sibling_alias_paths_to_before_validators(self):
+        class ItemInput(BaseModel):
+            id: int = Field(validation_alias=AliasPath("items", -1, "id"))
+            note: str = Field(validation_alias=AliasPath("items", -1, "note"))
+
+            @model_validator(mode="before")
+            @classmethod
+            def derive_note(cls, values):
+                row = values["items"][-1]
+                row["note"] = f"{row['note']}-{row['id']}"
+                return values
+
+        class Output(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            note: Annotated[str, FromInput("note")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"items": [{"id": 17, "note": "item"}]}
+        )
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "note": "item-23"}
+
+    def test_path_merge_preserves_equal_alias_paths_with_different_indices(self):
+        class ItemInput(BaseModel):
+            id: int = Field(validation_alias=AliasPath("items", -1, "id"))
+            original: int = Field(validation_alias=AliasPath("items", 0, "id"))
+
+        class Output(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            original: Annotated[int, FromInput("original")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"items": [{"id": 17}]}
+        )
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "original": 17}
+
     def test_path_merge_replays_defaults_before_after_validators_transform_them(self):
         serials = count(1)
 
@@ -658,6 +748,37 @@ class TestPutPatchDelete:
         else:
             assert response.status_code == 204
             assert checked_ids == [None, None]
+
+    def test_nested_field_validation_info_preserves_generated_defaults(self):
+        serials = count(1)
+
+        class Detail(BaseModel):
+            start: int
+            end: int
+            serial: int = Field(default_factory=lambda: next(serials))
+
+            @field_validator("end")
+            @classmethod
+            def check_order(cls, end, info: ValidationInfo):
+                if end < info.data["start"]:
+                    raise ValueError("invalid interval")
+                return end
+
+        class ItemInput(BaseModel):
+            id: int = 0
+            detail: Detail
+
+        class Output(BaseModel):
+            detail: Annotated[dict[str, int], FromInput("detail")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=Output)(lambda: None)
+        response = make_client(api.as_fastapi()).post(
+            "/items/23", json={"detail": {"start": 1, "end": 2}}
+        )
+        assert response.status_code == 200
+        assert response.json()["detail"]["serial"] == 1
+        assert next(serials) == 2
 
     def test_path_merge_reuses_dataclass_default(self):
         serials = count(1)

@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Callable, Coroutine, Sequence
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from functools import lru_cache, reduce
 from inspect import signature
 from operator import or_
@@ -99,9 +99,13 @@ class _NestedResult:
 @dataclass
 class _PathInput:
     values: dict[str, Any]
-    copies: dict[int, Any]
-    defaults: dict[int, deque[Any]]
-    nested: dict[tuple[int, int | None, Any], deque[_NestedResult]]
+    copies: dict[int, Any] = field(default_factory=dict)
+    defaults: dict[int, deque[Any]] = field(default_factory=dict)
+    nested: dict[tuple[int, int | None, Any], deque[_NestedResult]] = field(
+        default_factory=dict
+    )
+    normalized: dict[str, Any] = field(default_factory=dict)
+    body_inputs: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -125,7 +129,7 @@ def _path_input_type(model: type[BaseModel], route: str) -> Any:
             return cast(BaseModel, handler(value))
         # Keep the wire input separate from dictionaries that validators may mutate.
         copies: dict[int, Any] = {}
-        captured = _PathInput(deepcopy(value, copies), copies, {}, {})
+        captured = _PathInput(deepcopy(value, copies), copies)
         instance = _validate_path_input(
             model, value, {}, captured, record_defaults=True
         )
@@ -135,11 +139,27 @@ def _path_input_type(model: type[BaseModel], route: str) -> Any:
     return Annotated[model, WrapValidator(capture)]
 
 
+def _record_normalized_input(value: Any) -> Any:
+    # Observe aliases produced by model-level validators before field coercion.
+    if isinstance(value, dict):
+        _PATH_VALIDATION.get().captured.normalized = dict(value)
+    return value
+
+
 def _path_merge_field(
     name: str, schema: core_schema.CoreSchema
 ) -> core_schema.CoreSchema:
     def validate(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
-        return handler(_PATH_VALIDATION.get().path[name])
+        state = _PATH_VALIDATION.get()
+        # Allow a normalizer to parse the URL (e.g. strip an ID prefix).
+        # If it instead restores the original body input, the URL wins.
+        if (
+            name in state.captured.body_inputs
+            and value is not _MISSING_PATH_INPUT
+            and _validation_key(value) != state.captured.body_inputs[name]
+        ):
+            return handler(value)
+        return handler(state.path[name])
 
     return core_schema.with_default_schema(
         core_schema.no_info_wrap_validator_function(validate, schema),
@@ -269,32 +289,32 @@ def _reuse_nested_input(
     return core_schema.no_info_wrap_validator_function(validate, schema)
 
 
-def _reads_validation_info(
-    node: Any, definitions: dict[str, Any], seen: set[int]
-) -> bool:
-    """Check validation nodes, including referenced models, before caching a result."""
+def _reads_parent_data(node: Any, definitions: dict[str, Any], seen: set[int]) -> bool:
+    """Check for validators that can see data from the enclosing model."""
     if isinstance(node, (list, tuple)):
-        return any(_reads_validation_info(item, definitions, seen) for item in node)
+        return any(_reads_parent_data(item, definitions, seen) for item in node)
     if not isinstance(node, dict) or id(node) in seen:
         return False
     seen.add(id(node))
     kind = node.get("type")
+    # Pydantic gives field validators a fresh data mapping at these boundaries.
+    # Only model-level validators outside them can depend on the enclosing ID.
+    if kind in ("model-fields", "dataclass-args", "typed-dict"):
+        return False
     if kind == "definition-ref":
-        return _reads_validation_info(
+        return _reads_parent_data(
             definitions.get(node["schema_ref"]), definitions, seen
         )
     if isinstance(kind, str) and kind.startswith("function-"):
         if node["function"]["type"] != "no-info":
             return True
-    for label in ("fields", "choices"):
-        children = node.get(label)
-        if isinstance(children, dict) and any(
-            _reads_validation_info(child, definitions, seen)
-            for child in children.values()
-        ):
-            return True
+    if kind == "tagged-union":
+        return any(
+            _reads_parent_data(choice, definitions, seen)
+            for choice in node["choices"].values()
+        )
     return any(
-        _reads_validation_info(value, definitions, seen)
+        _reads_parent_data(value, definitions, seen)
         for key, value in node.items()
         if key not in {"metadata", "serialization", "config", "default"}
     )
@@ -329,7 +349,7 @@ def _nested_input_schema(
                 )
                 schema = {**schema, "choices": entries}
     if kind in {"model", "dataclass", "definition-ref", "union", "tagged-union"}:
-        if _reads_validation_info(schema, definitions, set()):
+        if _reads_parent_data(schema, definitions, set()):
             return schema
         return _reuse_nested_input(schema, schema_id)
     if kind in {"list", "set", "frozenset"}:
@@ -352,7 +372,7 @@ def _nested_input_schema(
                 "values_schema": _nested_input_schema(values, definitions),
             }
     if kind in {"nullable", "function-before", "function-after", "function-wrap"}:
-        if schema.get("ref") is not None and not _reads_validation_info(
+        if schema.get("ref") is not None and not _reads_parent_data(
             schema, definitions, set()
         ):
             # Keep the model's own validators inside the reused result.
@@ -394,7 +414,12 @@ def _path_merge_schema(
                 if name in names:
                     inner = _path_merge_field(name, inner)
                 fields[name] = {**field, "schema": inner}
-            return {**node, "fields": fields}
+            rewritten_fields = {**node, "fields": fields}
+            if not names:
+                return core_schema.no_info_before_validator_function(
+                    _record_normalized_input, rewritten_fields
+                )
+            return rewritten_fields
         if node["type"] in {
             "model",
             "function-before",
@@ -448,13 +473,34 @@ def _at_input_path(values: Any, path: Sequence[str | int]) -> Any:
     return values
 
 
+def _aliases_overlap(
+    values: dict[str, Any], left: list[str | int], right: list[str | int]
+) -> bool:
+    """Check for equal paths or a prefix, resolving negative list indices."""
+    for index, (a, b) in enumerate(zip(left, right)):
+        if a == b:
+            continue
+        if not isinstance(a, int) or not isinstance(b, int):
+            return False
+        parent = _at_input_path(values, left[:index])
+        if not isinstance(parent, (list, tuple)):
+            return False
+        size = len(parent)
+        if not (-size <= a < size and -size <= b < size and a % size == b % size):
+            return False
+    return True
+
+
 def _visible_path_values(
-    model: type[BaseModel], values: dict[str, Any], path: dict[str, Any]
-) -> dict[str, Any]:
-    """Expose unambiguous wire keys to model-level input validators."""
+    model: type[BaseModel],
+    captured: _PathInput,
+    path: dict[str, Any],
+) -> None:
+    """Expose unambiguous URL values to model-level input validators."""
+    values = captured.values
     aliases: dict[str, list[list[str | int]]] = {}
-    for name, field in model.model_fields.items():
-        alias = field.validation_alias
+    for name, field_info in model.model_fields.items():
+        alias = field_info.validation_alias
         if alias is None or model.model_config.get("validate_by_alias") is False:
             aliases[name] = [[name]]
             continue
@@ -470,7 +516,6 @@ def _visible_path_values(
             choices.append([name])
         aliases[name] = choices
 
-    isolated = dict(path)
     for name, value in path.items():
         choices = aliases[name]
         selected = next(
@@ -482,10 +527,14 @@ def _visible_path_values(
             next((choice for choice in choices if len(choice) == 1), choices[0]),
         )
         if any(
-            other != name and any(choice[0] == selected[0] for choice in other_choices)
+            other != name
+            and any(
+                _aliases_overlap(values, selected, choice) for choice in other_choices
+            )
             for other, other_choices in aliases.items()
         ):
             continue
+        same_input = _at_input_path(values, selected) == value
         parent = _at_input_path(values, selected[:-1])
         key = selected[-1]
         if isinstance(parent, dict):
@@ -498,8 +547,20 @@ def _visible_path_values(
             parent[key] = value
         else:
             continue
-        del isolated[name]
-    return isolated
+        original = next(
+            (
+                item
+                for choice in choices
+                if (item := _at_input_path(captured.normalized, choice))
+                is not _MISSING_PATH_INPUT
+            ),
+            _MISSING_PATH_INPUT,
+        )
+        # A repeated URL input naturally produces the same normalized value.
+        # A consumed body key may still have supplied a competing value.
+        if same_input and values.keys() <= captured.normalized.keys():
+            original = _MISSING_PATH_INPUT
+        captured.body_inputs[name] = _validation_key(original)
 
 
 def _validate_path_input(
@@ -1430,12 +1491,12 @@ class SemblanceAPI:
             vars(data).pop("_semblance_path_input", None) if data is not None else None
         )
         if captured is None:
-            captured = _PathInput(dict(data) if data is not None else {}, {}, {}, {})
+            captured = _PathInput(dict(data) if data is not None else {})
         values = captured.values
         try:
             if allowed:
-                isolated = _visible_path_values(input_model, values, allowed)
-                merged = _validate_path_input(input_model, values, isolated, captured)
+                _visible_path_values(input_model, captured, allowed)
+                merged = _validate_path_input(input_model, values, allowed, captured)
             else:
                 merged = input_model.model_validate(values)
         except ValidationError as exc:
