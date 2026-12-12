@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from semblance_databricks import DatabricksMock, DatabricksMockConfig
+from semblance_databricks.services.clusters import routes
 
 
 def test_list_clusters(client: TestClient) -> None:
@@ -98,6 +99,29 @@ def test_edit_cluster_rejects_invalid_worker_count_without_partial_update(
     assert current.status_code == 200
     assert current.json() == original.json()
     assert mock.state.revision == revision
+
+
+def test_edit_cluster_preserves_overlapping_edit_to_an_omitted_field(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edit_url = "/api/2.1/clusters/edit"
+    params = {"cluster_id": "0101-acme-0001"}
+    other_client = TestClient(client.app)
+    require_int = routes.require_int
+
+    def rename_while_validating_workers(value: object, default: int, name: str) -> int:
+        rename = other_client.post(edit_url, json={**params, "cluster_name": "renamed"})
+        assert rename.status_code == 200
+        return require_int(value, default, name)
+
+    monkeypatch.setattr(routes, "require_int", rename_while_validating_workers)
+    response = client.post(edit_url, json={**params, "num_workers": 6})
+
+    assert response.status_code == 200
+    current = client.get("/api/2.1/clusters/get", params=params)
+    assert current.status_code == 200
+    assert current.json()["cluster_name"] == "renamed"
+    assert current.json()["num_workers"] == 6
 
 
 def test_delete_cluster(mock: DatabricksMock, client: TestClient) -> None:
