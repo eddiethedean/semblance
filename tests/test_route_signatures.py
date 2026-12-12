@@ -401,6 +401,55 @@ def test_stateful_id_validation_and_serialization_happen_before_commit():
         assert client.get("/records/42").json() == {"id": 42, "label": "ok"}
 
 
+@pytest.mark.parametrize("legacy_reader", [False, True])
+@pytest.mark.parametrize("public_id", ["order-3", 4, "3", "03"])
+def test_collection_post_checks_the_serialized_id_before_commit(
+    public_id, legacy_reader
+):
+    class CreateInput(BaseModel):
+        id: int
+
+    class ReaderInput(BaseModel):
+        id: int | None = None
+
+    serialized_ids = []
+
+    class Record(BaseModel):
+        id: Annotated[int, FromInput("id")] = Field(serialization_alias="publicId")
+
+        @field_serializer("id")
+        def serialize_id(self, value: int) -> str | int:
+            serialized_ids.append(value)
+            return public_id
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/records", status_code=201)
+    def create(payload: CreateInput) -> Record: ...
+
+    def get(id: int) -> Record: ...
+
+    if legacy_reader:
+        api.get("/records/{id}", input=ReaderInput, output=Record)(get)
+    else:
+        api.get("/records/{id}")(get)
+
+    @api.get("/records")
+    def ls() -> list[Record]: ...
+
+    client = make_client(api.as_fastapi())
+    response = client.post("/records", json={"id": 3})
+    assert serialized_ids == [3]
+    if public_id == "3" or (public_id == "03" and not legacy_reader):
+        assert response.status_code == 201
+        expected = {"publicId": public_id}
+        assert response.json() == expected
+        assert client.get(f"/records/{response.json()['publicId']}").json() == expected
+    else:
+        assert response.status_code == 422
+        assert client.get("/records").json() == []
+
+
 def test_stateful_id_registration_and_validation():
     api = SemblanceAPI(stateful=True)
 
