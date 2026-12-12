@@ -3,7 +3,7 @@
 from typing import Annotated
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from semblance import (
     ComputedFrom,
@@ -141,6 +141,47 @@ def test_validate_specs_nested_model_invalid_link():
     assert len(errors) == 1
     assert "address." in errors[0] or "address" in errors[0]
     assert "typo_city" in errors[0]
+
+
+def test_as_fastapi_validates_self_referential_list() -> None:
+    class Query(BaseModel):
+        pass
+
+    class Node(BaseModel):
+        name: str
+        children: list["Node"] = Field(default_factory=list)
+
+    api = SemblanceAPI(validate_links=True)
+    api.get("/tree", input=Query, output=Node)(lambda: None)
+    app = api.as_fastapi()
+    assert "/tree" in app.openapi()["paths"]
+
+
+def test_validate_specs_reports_recursive_links_on_each_path() -> None:
+    class Query(BaseModel):
+        pass
+
+    class Branch(BaseModel):
+        leaves: list["Leaf"] = Field(default_factory=list)
+
+    class Leaf(BaseModel):
+        branch: Branch | None = None
+        name: Annotated[str, FromInput("missing")]
+
+    Branch.model_rebuild()
+
+    class Tree(BaseModel):
+        left: Branch
+        right: Branch
+
+    api = SemblanceAPI()
+    api.get("/tree", input=Query, output=Tree)(lambda: None)
+    errors = validate_specs(api.get_endpoint_specs())
+
+    assert len(errors) == 2
+    for error, side in zip(errors, ("left", "right"), strict=True):
+        assert f"GET /tree: output field '{side}.leaves[].name'" in error
+        assert "has no field 'missing'" in error
 
 
 def test_get_duplicate_endpoint_errors():

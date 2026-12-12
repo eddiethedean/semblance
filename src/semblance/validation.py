@@ -42,8 +42,13 @@ def _validate_output_links(
     method: str,
     errors: list[str],
     prefix: str = "",
+    *,
+    ancestors: frozenset[type[BaseModel]] = frozenset(),
 ) -> None:
     """Recursively validate output model link metadata against input model."""
+    if output_model in ancestors:
+        return
+    ancestors = ancestors | {output_model}
     input_fields = set(input_model.model_fields)
     output_fields = set(output_model.model_fields)
 
@@ -65,6 +70,7 @@ def _validate_output_links(
                         method,
                         errors,
                         prefix=f"{field_prefix}.",
+                        ancestors=ancestors,
                     )
                 list_item = _get_list_item_model(ann or object)
                 if list_item is not None:
@@ -75,6 +81,7 @@ def _validate_output_links(
                         method,
                         errors,
                         prefix=f"{field_prefix}[].",
+                        ancestors=ancestors,
                     )
             continue
 
