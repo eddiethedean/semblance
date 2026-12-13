@@ -87,7 +87,23 @@ def compile_endpoint(
         legacy_models=legacy,
         **options,
     )
-    spec.response_model = _response_schema(spec, profile)
+    if spec.response_model is None or profile is None:
+        return spec
+    policy = profile.policy_for(operation)
+    if policy is None or not policy.response_projections:
+        return spec
+    shapes: list[Any] = []
+    for projection in policy.response_projections:
+        model = projection.model
+        if get_origin(annotation) is list:
+            shapes.append(GenericAlias(list, model))
+        elif is_page_slice_output(annotation):
+            shapes.append(cast(Any, PageSlice)[model])
+        elif isinstance(annotation, type) and issubclass(annotation, PaginatedResponse):
+            shapes.append(cast(Any, PaginatedResponse)[model])
+        else:
+            shapes.append(model)
+    spec.response_model = reduce(or_, shapes)
     return spec
 
 
@@ -184,26 +200,3 @@ def _resolve_response(
         status if status is not None else 204 if empty else 200,
         legacy,
     )
-
-
-def _response_schema(spec: EndpointSpec, profile: SecurityProfile | None) -> Any:
-    annotation = spec.output_annotation
-    if spec.status_code == 204:
-        return None
-    if annotation is None or profile is None:
-        return annotation
-    policy = profile.policy_for(f"{spec.methods[0]} {spec.path}")
-    if policy is None or not policy.response_projections:
-        return annotation
-    shapes: list[Any] = []
-    for projection in policy.response_projections:
-        model = projection.model
-        if get_origin(annotation) is list:
-            shapes.append(GenericAlias(list, model))
-        elif is_page_slice_output(annotation):
-            shapes.append(cast(Any, PageSlice)[model])
-        elif isinstance(annotation, type) and issubclass(annotation, PaginatedResponse):
-            shapes.append(cast(Any, PaginatedResponse)[model])
-        else:
-            shapes.append(model)
-    return reduce(or_, shapes)
