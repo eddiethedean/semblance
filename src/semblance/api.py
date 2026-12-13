@@ -8,11 +8,11 @@ generates responses from schemas and link metadata.
 """
 
 from collections.abc import Callable, Coroutine, Sequence
+from functools import partial
 from typing import Any, Self, TypeVar, Unpack, cast, get_origin
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, params
-from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -43,6 +43,7 @@ from semblance._execution import (
 )
 from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
 from semblance._registration import compile_endpoint
+from semblance._responses import render_response
 from semblance._route_signature import (
     patch_request_schema,
 )
@@ -56,9 +57,6 @@ from semblance._routing import (
 )
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
-from semblance.factory import (
-    validate_response,
-)
 from semblance.oauth import OAuthEngine
 from semblance.pagination import (
     DEFAULT_MAX_GENERATION_ATTEMPTS,
@@ -734,67 +732,18 @@ class SemblanceAPI:
         serialize: bool = False,
         lookup: ItemLookup | None = None,
     ) -> BaseModel | list[BaseModel] | JSONResponse:
-        annotation = spec.output_annotation
-        assert annotation is not None
-        security = request_security(request)
-        if security is not None:
-            runtime, context = security
-            if (
-                spec.page_table is None
-                and isinstance(value, PageSlice)
-                and _requires_resource(context.policy)
-            ):
-                items = [
-                    item
-                    for item in value.items
-                    if runtime.visible(context, resource=item)
-                ]
-                if not items or len(items) != len(value.items):
-                    # The generated token has no declared next page to check.
-                    filtered = value.model_copy(
-                        update={"items": items, "next_page_token": None}
-                    )
-                    try:
-                        value = type(value).model_validate(
-                            filtered.model_dump(by_alias=True, round_trip=True)
-                        )
-                    except ValidationError:
-                        runtime.reject(context, 500, "invalid_filtered_page")
-                    if value.items != items or value.next_page_token is not None:
-                        runtime.reject(context, 500, "invalid_filtered_page")
-            if context.policy is not None and context.policy.response_projections:
-                try:
-                    validate_response(annotation, value)
-                except ValidationError:
-                    runtime.reject(context, 500, "invalid_source_response")
-                items_field = (
-                    "items"
-                    if isinstance(value, (PaginatedResponse, PageSlice))
-                    else None
-                )
-                result = runtime.project(context, value, items_field=items_field)
-                payload = jsonable_encoder(result)
-                if lookup is not None and isinstance(value, BaseModel):
-                    self._verify_public_collection_id(
-                        request, value, lookup, result, payload
-                    )
-                return JSONResponse(
-                    payload,
-                    status_code=spec.status_code,
-                    headers={"Cache-Control": "private, no-store"},
-                )
-        if self._validate_responses:
-            validate_response(annotation, value)
-        if serialize:
-            adapter: TypeAdapter[Any] = TypeAdapter(annotation)
-            validated = adapter.validate_python(value, from_attributes=True)
-            payload = adapter.dump_python(validated, mode="json", by_alias=True)
-            if lookup is not None and isinstance(value, BaseModel):
-                self._verify_public_collection_id(
-                    request, value, lookup, validated, payload
-                )
-            return JSONResponse(payload, status_code=spec.status_code)
-        return value
+        return render_response(
+            spec,
+            request,
+            value,
+            validate=self._validate_responses,
+            serialize=serialize,
+            check_public_id=(
+                partial(self._verify_public_collection_id, request, lookup)
+                if lookup is not None
+                else None
+            ),
+        )
 
     def _openapi_responses(
         self, spec: EndpointSpec, *, serves_stored_list: bool = False
@@ -1005,8 +954,8 @@ class SemblanceAPI:
     def _verify_public_collection_id(
         self,
         request: Request,
-        record: BaseModel,
         lookup: ItemLookup,
+        record: BaseModel,
         exposed: Any,
         payload: Any,
     ) -> None:
