@@ -7,88 +7,36 @@ output models define response shapes. Endpoint handlers are optional—Semblance
 generates responses from schemas and link metadata.
 """
 
-from collections.abc import Callable, Coroutine, Sequence
-from functools import partial
-from typing import Any, Self, TypeVar, Unpack, cast, get_origin
-from uuid import uuid4
+from collections.abc import Callable, Sequence
+from typing import Any, Self, TypeVar, Unpack
 
-from fastapi import FastAPI, Request, params
-from fastapi.exception_handlers import request_validation_exception_handler
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
-from fastapi.routing import APIRoute
+from fastapi import FastAPI, params
 from pydantic import (
     BaseModel,
 )
 
+from semblance._app import build_app
 from semblance._collections import (
-    ItemIdentity,
-    ItemLookup,
-    check_public_collection_id,
     collection_identities,
-    item_identity,
 )
-from semblance._dependency_body import observing_handler
 from semblance._endpoint import _OMITTED, EndpointOptions, _Omitted
 from semblance._endpoint import EndpointSpec as EndpointSpec
 from semblance._execution import (
     Simulation,
-    authorize_fields,
-    authorize_resource,
-    read_item,
-    request_security,
-    stored_list,
 )
-from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
 from semblance._registration import compile_endpoint
-from semblance._responses import render_response
-from semblance._route_signature import (
-    patch_request_schema,
-)
-from semblance._routing import (
-    dependency_graph,
-    legacy_path_params,
-    matched_api_route,
-    openapi_path,
-    stateful_item_path,
-)
-from semblance._writes import delete_item, write_record
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
 from semblance.oauth import OAuthEngine
 from semblance.pagination import (
     DEFAULT_MAX_GENERATION_ATTEMPTS,
-    PageSlice,
     PageTable,
-    PaginatedResponse,
-    is_page_slice_output,
 )
 from semblance.rate_limit import RateLimiter
 from semblance.security import (
-    SecurityContext,
-    SecurityError,
     SecurityProfile,
-    SecurityRuntime,
-    _patch_guard_security,
-    _policy_selection,
-    _requires_resource,
 )
-from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
-from semblance.validation import duplicate_endpoint_error, validate_specs
-
-
-class _UnprocessableEntityResponse(BaseModel):
-    """List generation and request-validation error response shapes."""
-
-    detail: str | list[dict[str, Any]]
-
-
-class _ConfiguredUnprocessableEntityResponse(BaseModel):
-    """A 422 whose detail can also come from a configured error or scenario."""
-
-    detail: Any
-
 
 _Declaration = TypeVar("_Declaration", bound=Callable[..., Any])
 
@@ -553,18 +501,6 @@ class SemblanceAPI:
 
     def as_fastapi(self) -> FastAPI:
         """Build and return a FastAPI application with all registered endpoints."""
-        if self._validate_links:
-            link_errors = validate_specs(self._specs)
-            if link_errors:
-                raise ValueError("Link validation failed:\n" + "\n".join(link_errors))
-        collection_ids = collection_identities(
-            self._specs, stateful=self._store is not None
-        )
-        app = FastAPI()
-        for mw_class, mw_kwargs in reversed(self._middleware):
-            app.add_middleware(cast(Any, mw_class), **mw_kwargs)
-        if self._security_profile is not None:
-            self._install_security(app, self._security_profile)
         simulation = Simulation(
             seed=self._seed,
             default_list_count=self._default_list_count,
@@ -572,395 +508,13 @@ class SemblanceAPI:
             rate_limiter=self._rate_limiter,
             scenario_index=self._scenario_index,
         )
-        seen: set[tuple[str, str]] = set()
-        for spec in self._specs:
-            if spec.page_table is None:
-                continue
-            ann = spec.output_annotation
-            if ann is None or (
-                get_origin(ann) is not list and not is_page_slice_output(ann)
-            ):
-                method = spec.methods[0]
-                raise ValueError(
-                    f"{method} {spec.path}: page_table requires "
-                    "list[Model] or PageSlice[Model]"
-                )
-
-        for spec in self._specs:
-            for method in spec.methods:
-                if error := duplicate_endpoint_error(seen, spec.path, method):
-                    raise ValueError(error)
-                self._register_handler(
-                    app, spec, collection_ids.get(spec.path), simulation
-                )
-
-        bindings = {
-            (spec.methods[0], openapi_path(spec.path)): spec._binding
-            for spec in self._specs
-            if spec._binding is not None
-        }
-        if bindings:
-            original_openapi = app.openapi
-
-            def openapi() -> dict[str, Any]:
-                document = patch_request_schema(original_openapi(), bindings)
-                paths = document.get("paths", {})
-                for (method, path), binding in bindings.items():
-                    operation = paths.get(path, {}).get(method.lower())
-                    if operation is not None:
-                        _patch_guard_security(operation, binding.graph)
-                return document
-
-            app.openapi = openapi  # type: ignore[method-assign]
-        app.state._semblance_inferred = {
-            f"{spec.methods[0]} {openapi_path(spec.path)}"
-            for spec in self._specs
-            if spec._binding is not None and spec._binding.inferred
-        }
-        install_oauth_openapi(app)
-        return app
-
-    def _install_security(self, app: FastAPI, profile: SecurityProfile) -> None:
-        operations = {
-            f"{method} {spec.path}": spec
-            for spec in self._specs
-            for method in spec.methods
-        }
-        unknown = (
-            profile.operations.keys() | profile.scenarios.keys()
-        ) - operations.keys()
-        if unknown:
-            raise ValueError("A security profile refers to an unregistered operation")
-        for operation, spec in operations.items():
-            policy = profile.policy_for(operation)
-            if policy is not None and (spec.oauth is not None or spec.bearer_tokens):
-                raise ValueError(
-                    f"{operation} mixes a security policy with legacy credentials"
-                )
-        if any(
-            scheme.kind == "oauth" and scheme.verifier is None
-            for scheme in profile.schemes.values()
-        ):
-            raise ValueError("Link core OAuth schemes to an issuer with oauth_verifier")
-
-        runtime = SecurityRuntime(profile)
-        app.state.security = runtime
-
-        class ProfileRoute(APIRoute):
-            def get_route_handler(
-                self,
-            ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-                handler = super().get_route_handler()
-                template = self.path
-                dependency_body = not self.dependant.body_params and any(
-                    node.body_params for node in dependency_graph(self.dependant)
-                )
-
-                async def secured(request: Request) -> Response:
-                    request_id = uuid4().hex
-                    operation = f"{request.method} {template}"
-                    selection = _policy_selection(self.dependant, operation)
-                    await runtime.authenticate(
-                        request, operation, request_id=request_id, _selection=selection
-                    )
-                    active_handler = handler
-                    policy = profile.policy_for(operation)
-                    if dependency_body and policy is not None and policy.write_roles:
-                        supplied: set[str] = set()
-                        request.state._semblance_dependency_body_fields = supplied
-                        active_handler = observing_handler(
-                            matched_api_route(request, self), request, supplied
-                        )
-                    response = await active_handler(request)
-                    response.headers.setdefault("X-Request-ID", request_id)
-                    return response
-
-                return secured
-
-        @app.exception_handler(SecurityError)
-        async def security_error(request: Request, exc: SecurityError) -> JSONResponse:
-            context = getattr(request.state, "security_context", None)
-            headers = dict(exc.headers)
-            if isinstance(context, SecurityContext) and context.request_id:
-                headers.setdefault("X-Request-ID", context.request_id)
-            return JSONResponse(
-                {"detail": exc.detail}, status_code=exc.status_code, headers=headers
-            )
-
-        @app.exception_handler(RequestValidationError)
-        async def validation_error(
-            request: Request, exc: RequestValidationError
-        ) -> JSONResponse:
-            if hasattr(request.state, "security_context"):
-                return JSONResponse(
-                    {"detail": "Invalid request input"}, status_code=422
-                )
-            return await request_validation_exception_handler(request, exc)
-
-        app.router.route_class = ProfileRoute
-        runtime.openapi_security(
-            app,
-            applies_to=lambda method, path: f"{method} {path}" in operations,
-            route_templates={
-                (method, openapi_path(spec.path)): spec.path
-                for spec in self._specs
-                for method in spec.methods
-            },
-        )
-        if runtime.controls is not None:
-
-            def bound_error(request: Request, error: ControlDenied) -> JSONResponse:
-                request_id = uuid4().hex
-                runtime.control_error(request, error, request_id)
-                failure = SecurityError(error.status, error.reason, error.headers)
-                return JSONResponse(
-                    {"detail": failure.detail},
-                    status_code=failure.status_code,
-                    headers={**failure.headers, "X-Request-ID": request_id},
-                )
-
-            runtime.controls.wrap(app, formatter=bound_error)
-
-    def _openapi_responses(
-        self, spec: EndpointSpec, *, serves_stored_list: bool = False
-    ) -> dict[int, dict[str, Any]]:
-        """Build OpenAPI response descriptions for rate limit and simulated errors."""
-        responses: dict[int, dict[str, Any]] = {}
-        if spec.rate_limit is not None and spec.rate_limit > 0:
-            responses[429] = {"description": "Rate limit exceeded (simulated)"}
-        if spec.error_rate and spec.error_rate > 0 and spec.error_codes:
-            for code in spec.error_codes:
-                responses[code] = {"description": "Simulated error"}
-        if spec.bearer_tokens or spec.oauth is not None:
-            responses[401] = {"description": "Unauthorized"}
-        if spec._binding is not None and any(
-            isinstance(node.call, OAuthGuard)
-            for node in dependency_graph(spec._binding.graph)
-        ):
-            responses[401] = {"description": "Authentication required or invalid"}
-            responses[403] = {"description": "Permission denied"}
-        if spec.errors:
-            for case in spec.errors:
-                responses[case.status] = {"description": "Mapped error"}
-        if spec.scenario:
-            for step in spec.scenario:
-                if step.status != 200:
-                    responses[step.status] = {"description": "Scenario step"}
-        if spec.page_table is not None:
-            responses[400] = {"description": "Invalid page token"}
-        if (
-            not serves_stored_list
-            and spec.page_table is None
-            and spec.output_annotation is not None
-            and (
-                get_origin(spec.output_annotation) is list
-                or (
-                    isinstance(spec.output_annotation, type)
-                    and issubclass(spec.output_annotation, PaginatedResponse)
-                )
-            )
-        ):
-            description = "List generation limit exceeded"
-            if 422 in responses:
-                description = (
-                    f"{responses[422]['description']} or list generation limit exceeded"
-                )
-            has_configured_detail = any(
-                case.status == 422 for case in spec.errors or ()
-            ) or any(step.status == 422 for step in spec.scenario or ())
-            responses[422] = {
-                "description": description,
-                "model": (
-                    _ConfiguredUnprocessableEntityResponse
-                    if has_configured_detail
-                    else _UnprocessableEntityResponse
-                ),
-            }
-        return responses
-
-    def _route_kwargs(
-        self, spec: EndpointSpec, *, serves_stored_list: bool = False
-    ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {}
-        extra = self._openapi_responses(spec, serves_stored_list=serves_stored_list)
-        if self._security_profile is not None:
-            policy = self._security_profile.policy_for(f"{spec.methods[0]} {spec.path}")
-            if policy is not None:
-                extra.setdefault(
-                    401, {"description": "Authentication required or invalid"}
-                )
-                extra.setdefault(403, {"description": "Permission denied"})
-                if policy.conceal:
-                    extra.setdefault(404, {"description": "Not found"})
-            if self._security_profile.controls is not None:
-                for status, description in (
-                    (413, "Request body too large"),
-                    (414, "Request target too long"),
-                    (415, "Unsupported media type"),
-                    (429, "Rate limit exceeded"),
-                    (431, "Request headers too large"),
-                ):
-                    extra.setdefault(status, {"description": description})
-        if extra:
-            kwargs["responses"] = extra
-        path_params = [
-            {
-                "name": name,
-                "in": "path",
-                "required": True,
-                "schema": {"type": "string"},
-            }
-            for name in legacy_path_params(spec.path)
-        ]
-        if spec._binding is not None:
-            openapi_extra: dict[str, Any] = {}
-            if path_params and not spec._binding.inferred:
-                openapi_extra["parameters"] = path_params
-            body = next(
-                (
-                    field.field_info
-                    for node in dependency_graph(spec._binding.graph)
-                    for field in node.body_params
-                ),
-                None,
-            )
-            if getattr(body, "embed", False) and (
-                examples := getattr(body, "openapi_examples", None)
-            ):
-                # FastAPI puts the body field inside a synthetic envelope and
-                # can drop its operation-level examples in the process.
-                openapi_extra["requestBody"] = {
-                    "content": {"application/json": {"examples": examples}}
-                }
-            if openapi_extra:
-                kwargs["openapi_extra"] = openapi_extra
-        if spec.summary is not None:
-            kwargs["summary"] = spec.summary
-        if spec.description is not None:
-            kwargs["description"] = spec.description
-        if spec.tags is not None:
-            kwargs["tags"] = spec.tags
-        return kwargs
-
-    def _register_handler(
-        self,
-        app: FastAPI,
-        spec: EndpointSpec,
-        lookup: ItemLookup | None,
-        simulation: Simulation,
-    ) -> None:
-        binding = spec._binding
-        assert binding is not None
-        method = spec.methods[0]
-        store = self._store
-        serves_stored_list = (
-            method == "GET"
-            and store is not None
-            and spec.page_table is None
-            and get_origin(spec.output_annotation) is list
-        )
-
-        async def handler(**values: Any) -> BaseModel | list[BaseModel] | Response:
-            request = values.pop(binding.request_name)
-            merged, seed, supplied = await simulation.prepare(spec, request, values)
-
-            def read(item: ItemIdentity, required: bool) -> BaseModel | None:
-                assert store is not None
-                return read_item(
-                    store,
-                    request,
-                    item,
-                    required=required,
-                    verbose_errors=self._verbose_errors,
-                )
-
-            def render(
-                value: BaseModel | list[BaseModel], serialize: bool = False
-            ) -> BaseModel | list[BaseModel] | JSONResponse:
-                return render_response(
-                    spec,
-                    request,
-                    value,
-                    validate=self._validate_responses,
-                    serialize=serialize,
-                    check_public_id=(
-                        partial(check_public_collection_id, request, lookup, read=read)
-                        if serialize and lookup is not None
-                        else None
-                    ),
-                )
-
-            if serves_stored_list:
-                assert store is not None
-                return render(stored_list(store, spec, request, merged))
-            item = (
-                item_identity(spec, merged, request.path_params)
-                if store is not None
-                else None
-            )
-            if method == "GET" and item is not None and spec.status_code != 204:
-                record = read(item, True)
-                assert record is not None
-                return render(record)
-            if method == "DELETE" and item is not None:
-                assert store is not None
-                delete_item(store, item, read)
-                return Response(status_code=204)
-            if spec.status_code == 204:
-                security = request_security(request)
-                if security is not None and _requires_resource(security[1].policy):
-                    authorize_resource(request, merged)
-                return Response(status_code=204)
-            if store is not None and method in {"POST", "PUT", "PATCH"}:
-
-                def authorize_replacement(
-                    current: BaseModel, replacement: BaseModel
-                ) -> None:
-                    authorize_fields(
-                        request, supplied, current=current, replacement=replacement
-                    )
-
-                return write_record(
-                    store,
-                    spec,
-                    item,
-                    lookup,
-                    generate=partial(simulation.generate, spec, request, merged, seed),
-                    read=read,
-                    authorize=partial(authorize_resource, request),
-                    authorize_replacement=authorize_replacement,
-                    render=render,
-                )
-            generated = simulation.generate(spec, request, merged, seed)
-            if isinstance(generated, BaseModel) and (
-                method != "GET"
-                or not isinstance(generated, (PaginatedResponse, PageSlice))
-            ):
-                authorize_resource(request, generated)
-            return render(generated)
-
-        handler.__signature__ = binding.signature  # type: ignore[attr-defined]
-        handler.__semblance_spec__ = spec  # type: ignore[attr-defined]
-        if binding.inferred:
-            handler.__name__ = getattr(
-                spec.handler, "__name__", type(spec.handler).__name__
-            )
-        kwargs = self._route_kwargs(spec, serves_stored_list=serves_stored_list)
-        if (
-            method == "POST"
-            and store is not None
-            and not spec._legacy_models
-            and (lookup is not None or stateful_item_path(spec.path) is not None)
-        ):
-            kwargs.setdefault("responses", {}).setdefault(
-                409, {"description": "Record with that ID already exists"}
-            )
-        app.router.add_api_route(
-            spec.path,
-            handler,
-            methods=[method],
-            response_model=spec.response_model,
-            status_code=spec.status_code,
-            dependencies=binding.dependencies,
-            **kwargs,
+        return build_app(
+            self._specs,
+            simulation,
+            middleware=self._middleware,
+            profile=self._security_profile,
+            store=self._store,
+            validate_links=self._validate_links,
+            validate_responses=self._validate_responses,
+            verbose_errors=self._verbose_errors,
         )
