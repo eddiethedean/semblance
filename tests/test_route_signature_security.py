@@ -7,7 +7,16 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
-from fastapi import APIRouter, Body, Depends, FastAPI, Path, Request, Security
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Path,
+    Request,
+    Security,
+)
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_serializer
@@ -394,6 +403,105 @@ def test_native_policy_requires_matched_runtime_and_resource_context():
         response = client.get("/orders", headers={"Authorization": f"Bearer {token}"})
         assert response.status_code == expected and set(response.json()) == {"detail"}
         assert called == hits
+
+
+@pytest.mark.parametrize("profile", [None, SecurityProfile()], ids=["none", "empty"])
+def test_required_fastapi_guards_without_operation_policy(profile):
+    api = SemblanceAPI(security_profile=profile)
+    first = APIKeyHeader(name="X-First", scheme_name="first")
+    second = APIKeyHeader(name="X-Second", scheme_name="second")
+    optional = APIKeyHeader(name="X-Optional", scheme_name="optional", auto_error=False)
+
+    @api.get("/orders/{order_id:int}", dependencies=[Depends(first), Depends(second)])
+    def orders(order_id: int) -> Order: ...
+
+    @api.get(
+        "/mixed/{order_id}",
+        dependencies=[Depends(first), Depends(second), Depends(optional)],
+    )
+    def mixed(order_id: int) -> Order: ...
+
+    @api.get("/optional/{order_id}", dependencies=[Depends(optional)])
+    def optional_guard(order_id: int) -> Order: ...
+
+    app = api.as_fastapi()
+    client = make_client(app)
+    for path in ("/orders/1", "/mixed/1"):
+        for headers in ({"X-First": "first"}, {"X-Second": "second"}):
+            assert client.get(path, headers=headers).status_code in {401, 403}
+        assert (
+            client.get(
+                path, headers={"X-First": "first", "X-Second": "second"}
+            ).status_code
+            == 200
+        )
+    assert client.get("/optional/1").status_code == 200
+
+    for _ in range(2):
+        schema = app.openapi()
+        paths = schema["paths"]
+        assert paths["/orders/{order_id}"]["get"]["security"] == [
+            {"first": [], "second": []}
+        ]
+        assert paths["/mixed/{order_id}"]["get"]["security"] == [
+            {"first": [], "second": []},
+            {"first": [], "second": [], "optional": []},
+        ]
+        assert paths["/optional/{order_id}"]["get"]["security"] == [
+            {},
+            {"optional": []},
+        ]
+        assert set(schema["components"]["securitySchemes"]) == {
+            "first",
+            "second",
+            "optional",
+        }
+
+
+@pytest.mark.parametrize("require_extra_header", [False, True])
+def test_nested_fastapi_guards_preserve_credential_alternatives(require_extra_header):
+    first = APIKeyHeader(name="X-First", scheme_name="first", auto_error=False)
+    second = APIKeyHeader(name="X-Second", scheme_name="second", auto_error=False)
+    extra = APIKeyHeader(name="X-Extra", scheme_name="extra")
+    optional = APIKeyHeader(name="X-Optional", scheme_name="optional", auto_error=False)
+
+    def require_either(
+        left: Annotated[str | None, Depends(first)],
+        right: Annotated[str | None, Depends(second)],
+    ) -> None:
+        if left is None and right is None:
+            raise HTTPException(401)
+
+    api = SemblanceAPI()
+    dependencies = [Depends(require_either), Depends(optional)]
+    if require_extra_header:
+        dependencies.append(Depends(extra))
+
+    @api.get("/orders/{order_id}", dependencies=dependencies)
+    def orders(order_id: int) -> Order: ...
+
+    app = api.as_fastapi()
+    client = make_client(app)
+    headers = {"X-Extra": "extra"} if require_extra_header else {}
+    assert client.get("/orders/1", headers=headers).status_code == 401
+    assert (
+        client.get("/orders/1", headers={**headers, "X-Optional": "opt-in"}).status_code
+        == 401
+    )
+    for name in ("X-First", "X-Second"):
+        assert (
+            client.get("/orders/1", headers={**headers, name: "key"}).status_code == 200
+        )
+
+    required = {"extra": []} if require_extra_header else {}
+    for _ in range(2):
+        operation = app.openapi()["paths"]["/orders/{order_id}"]["get"]
+        assert operation["security"] == [
+            {"first": [], **required},
+            {"second": [], **required},
+            {"first": [], "optional": [], **required},
+            {"second": [], "optional": [], **required},
+        ]
 
 
 def test_combined_guard_requirements_and_invalid_policy_registration():
