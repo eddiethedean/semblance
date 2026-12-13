@@ -32,8 +32,8 @@ transitions and Foundry relationship traversal.
 | `api.py` | Public builder, configuration and ownership of simulation state |
 | `_endpoint.py`, `_registration.py` | Endpoint specs, declaration checks and response contracts |
 | `_route_signature.py`, `_path_input.py` | FastAPI input binding, sampling metadata and validation with URL fields |
-| `_app.py`, `_execution.py` | FastAPI assembly, request preparation, reads and generation |
-| `_collections.py`, `_writes.py`, `_responses.py` | Item identity, locked mutations and response rendering |
+| `_app.py`, `_execution.py` | FastAPI assembly, request preparation, reads, generation and response rendering |
+| `_collections.py`, `_writes.py` | Item identity and locked writes |
 | `_openapi.py` | Request and policy documentation with mount-specific OAuth URLs |
 
 The app connects these operations through specs and request-local functions.

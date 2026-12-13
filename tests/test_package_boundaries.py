@@ -72,11 +72,11 @@ def test_route_internals_do_not_import_the_api_builder():
         "_openapi",
         "_path_input",
         "_registration",
-        "_responses",
         "_route_signature",
         "_routing",
         "_writes",
     )
+    assert not (CORE_SRC / "_responses.py").exists()
     violations = []
     for module in modules:
         path = CORE_SRC / f"{module}.py"

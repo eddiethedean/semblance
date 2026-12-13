@@ -28,12 +28,12 @@ from semblance._execution import (
     authorize_fields,
     authorize_resource,
     read_item,
+    render_response,
     request_security,
     stored_list,
 )
 from semblance._oauth_dependency import OAuthGuard
 from semblance._openapi import install_openapi
-from semblance._responses import render_response
 from semblance._routing import (
     dependency_graph,
     legacy_path_params,
