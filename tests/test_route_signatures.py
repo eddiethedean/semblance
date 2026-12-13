@@ -1,5 +1,7 @@
 """Route contract regressions shared by the development and minimum FastAPI jobs."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Annotated
 
 import pytest
@@ -336,6 +338,42 @@ def test_stateful_collection_identity_and_converter_round_trip():
     assert client.get("/orders/42").json() == patched.json()
     assert client.delete("/orders/0042").content == b""
     assert client.get("/orders").json() == []
+
+
+def test_two_apps_commit_only_one_concurrent_create_for_a_collection_id():
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders", status_code=201)
+    def create(payload: OrderInput) -> Order: ...
+
+    @api.get("/orders/{order_id:int}")
+    def read(order_id: int) -> Order: ...
+
+    @api.get("/orders")
+    def records() -> list[Order]: ...
+
+    start = Barrier(2, timeout=10)
+
+    def submit(client, label):
+        start.wait()
+        return client.post("/orders", json={"order_id": 42, "label": label})
+
+    with (
+        make_client(api.as_fastapi()) as first,
+        make_client(api.as_fastapi()) as second,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        requests = [
+            pool.submit(submit, first, "first"),
+            pool.submit(submit, second, "second"),
+        ]
+        responses = sorted(
+            (request.result(timeout=10) for request in requests),
+            key=lambda response: response.status_code,
+        )
+        assert [response.status_code for response in responses] == [201, 409]
+        assert first.get("/orders").json() == [responses[0].json()]
+        assert second.get("/orders/42").json() == responses[0].json()
 
 
 @pytest.mark.parametrize("register_get_first", [False, True])
