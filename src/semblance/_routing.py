@@ -1,13 +1,34 @@
 """Small FastAPI routing helpers shared by simulation and policy adapters."""
 
+import re
 from collections.abc import Iterable, Iterator
 from typing import cast
 
 from fastapi import Request, routing
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
-from starlette.routing import BaseRoute, Host, Match, Mount, Router
+from starlette.routing import BaseRoute, Host, Match, Mount, Router, compile_path
 from starlette.types import Scope
+
+
+def legacy_path_params(path: str) -> list[str]:
+    """Extract path param names from template, e.g. '/users/{id}' -> ['id']."""
+    return re.findall(r"\{(\w+)\}", path)
+
+
+def legacy_collection_path(path_template: str) -> str:
+    """Strip the last /{param} segment for store key. '/users/{id}' -> '/users'."""
+    return re.sub(r"/\{\w+\}$", "", path_template)
+
+
+def stateful_item_path(path: str) -> tuple[str, str] | None:
+    _, path_format, convertors = compile_path(path)
+    if len(convertors) == 1:
+        field = next(iter(convertors))
+        segment = f"/{{{field}}}"
+        if path_format.endswith(segment):
+            return path_format.removesuffix(segment) or "/", field
+    return None
 
 
 def dependency_graph(dependant: Dependant) -> Iterator[Dependant]:

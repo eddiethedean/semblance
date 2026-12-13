@@ -10,14 +10,9 @@ generates responses from schemas and link metadata.
 import asyncio
 import hmac
 import random
-import re
 from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
-from enum import Enum
-from functools import reduce
-from inspect import Signature
-from operator import or_
-from typing import Any, NoReturn, Self, TypeVar, cast, get_args, get_origin
+from typing import Any, NoReturn, Self, TypeVar, Unpack, cast, get_origin
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, params
@@ -34,16 +29,23 @@ from pydantic import (
 from starlette.routing import compile_path
 
 from semblance._dependency_body import observing_handler
+from semblance._endpoint import _OMITTED, EndpointOptions, _Omitted
+from semblance._endpoint import EndpointSpec as EndpointSpec
 from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
-from semblance._path_input import merge_path_input, path_input_type
+from semblance._path_input import merge_path_input
+from semblance._registration import compile_endpoint
 from semblance._route_signature import (
-    RouteBinding,
-    annotation_in,
     model_type,
     patch_request_schema,
-    resolve_binding,
 )
-from semblance._routing import dependency_graph, matched_api_route, matching_get_route
+from semblance._routing import (
+    dependency_graph,
+    legacy_collection_path,
+    legacy_path_params,
+    matched_api_route,
+    matching_get_route,
+    stateful_item_path,
+)
 from semblance.authorization import read_bearer_token
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
@@ -67,7 +69,6 @@ from semblance.security import (
     SecurityError,
     SecurityProfile,
     SecurityRuntime,
-    _guard_requirements,
     _patch_guard_security,
     _policy_selection,
     _requires_resource,
@@ -75,29 +76,6 @@ from semblance.security import (
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore, _ids_match
 from semblance.validation import validate_specs
-
-
-def _parse_path_params(path: str) -> list[str]:
-    """Extract path param names from template, e.g. '/users/{id}' -> ['id']."""
-    return re.findall(r"\{(\w+)\}", path)
-
-
-def _collection_path(path_template: str) -> str:
-    """Strip the last /{param} segment for store key. '/users/{id}' -> '/users'."""
-    return re.sub(r"/\{\w+\}$", "", path_template)
-
-
-def _normalize_bearer_tokens(tokens: Sequence[str] | None) -> tuple[str, ...] | None:
-    """Coerce an allow-list to str tokens. Empty or None means the route is open."""
-    if not tokens:
-        return None
-    normalized: list[str] = []
-    for token in tokens:
-        if isinstance(token, bytes):
-            normalized.append(token.decode("utf-8"))
-        else:
-            normalized.append(str(token))
-    return tuple(normalized)
 
 
 def _validation_error_detail(exc: ValidationError) -> list[dict[str, Any]]:
@@ -120,11 +98,6 @@ class _ConfiguredUnprocessableEntityResponse(BaseModel):
     detail: Any
 
 
-class _Omitted(Enum):
-    option = "omitted"
-
-
-_OMITTED = _Omitted.option
 _Declaration = TypeVar("_Declaration", bound=Callable[..., Any])
 
 
@@ -132,98 +105,6 @@ _Declaration = TypeVar("_Declaration", bound=Callable[..., Any])
 class _ItemLookup:
     field: str
     reader: "EndpointSpec | None" = None
-
-
-class EndpointSpec:
-    """Stored spec for a single endpoint."""
-
-    __slots__ = (
-        "path",
-        "methods",
-        "input_model",
-        "output_annotation",
-        "handler",
-        "list_count",
-        "seed_from",
-        "error_rate",
-        "error_codes",
-        "latency_ms",
-        "jitter_ms",
-        "filter_by",
-        "rate_limit",
-        "summary",
-        "description",
-        "tags",
-        "bearer_tokens",
-        "oauth",
-        "errors",
-        "scenario",
-        "page_table",
-        "status_code",
-        "response_model",
-        "_binding",
-        "_legacy_models",
-    )
-
-    def __init__(
-        self,
-        path: str,
-        methods: list[str],
-        input_model: type[BaseModel],
-        output_annotation: type | None,
-        handler: Callable[..., Any],
-        list_count: int | str | None = None,
-        seed_from: str | None = None,
-        error_rate: float = 0,
-        error_codes: list[int] | None = None,
-        latency_ms: float = 0,
-        jitter_ms: float = 0,
-        filter_by: str | None = None,
-        rate_limit: float | None = None,
-        summary: str | None = None,
-        description: str | None = None,
-        tags: list[str] | None = None,
-        bearer_tokens: Sequence[str] | None = None,
-        errors: Sequence[ErrorCase] | None = None,
-        scenario: Sequence[ScenarioStep] | None = None,
-        page_table: PageTable | None = None,
-        oauth: OAuthEngine | None = None,
-        *,
-        status_code: int | None = None,
-        binding: RouteBinding | None = None,
-        legacy_models: bool = True,
-    ):
-        self.path = path
-        self.methods = methods
-        self.input_model = input_model
-        self.output_annotation = output_annotation
-        self.status_code = (
-            status_code
-            if status_code is not None
-            else (204 if output_annotation is None and methods == ["DELETE"] else 200)
-        )
-        self.response_model: Any = (
-            output_annotation if self.status_code != 204 else None
-        )
-        self._binding = binding
-        self._legacy_models = legacy_models
-        self.handler = handler
-        self.list_count = list_count
-        self.seed_from = seed_from
-        self.error_rate = error_rate
-        self.error_codes = error_codes or [404, 500]
-        self.latency_ms = latency_ms
-        self.jitter_ms = jitter_ms
-        self.filter_by = filter_by
-        self.rate_limit = rate_limit
-        self.summary = summary
-        self.description = description
-        self.tags = tags
-        self.bearer_tokens = _normalize_bearer_tokens(bearer_tokens)
-        self.oauth = oauth
-        self.errors = None if errors is None else tuple(errors)
-        self.scenario = None if scenario is None else tuple(scenario)
-        self.page_table = page_table
 
 
 class SemblanceAPI:
@@ -375,17 +256,17 @@ class SemblanceAPI:
             "GET",
             input,
             output,
-            list_count,
-            seed_from,
-            error_rate,
-            error_codes,
-            latency_ms,
-            jitter_ms,
-            filter_by,
-            rate_limit,
-            summary,
-            description,
-            tags,
+            list_count=list_count,
+            seed_from=seed_from,
+            error_rate=error_rate,
+            error_codes=error_codes,
+            latency_ms=latency_ms,
+            jitter_ms=jitter_ms,
+            filter_by=filter_by,
+            rate_limit=rate_limit,
+            summary=summary,
+            description=description,
+            tags=tags,
             bearer_tokens=bearer_tokens,
             oauth=oauth,
             response_model=response_model,
@@ -436,17 +317,17 @@ class SemblanceAPI:
             "POST",
             input,
             output,
-            list_count,
-            seed_from,
-            error_rate,
-            error_codes,
-            latency_ms,
-            jitter_ms,
-            filter_by,
-            rate_limit,
-            summary,
-            description,
-            tags,
+            list_count=list_count,
+            seed_from=seed_from,
+            error_rate=error_rate,
+            error_codes=error_codes,
+            latency_ms=latency_ms,
+            jitter_ms=jitter_ms,
+            filter_by=filter_by,
+            rate_limit=rate_limit,
+            summary=summary,
+            description=description,
+            tags=tags,
             bearer_tokens=bearer_tokens,
             oauth=oauth,
             response_model=response_model,
@@ -497,17 +378,17 @@ class SemblanceAPI:
             "PUT",
             input,
             output,
-            list_count,
-            seed_from,
-            error_rate,
-            error_codes,
-            latency_ms,
-            jitter_ms,
-            filter_by,
-            rate_limit,
-            summary,
-            description,
-            tags,
+            list_count=list_count,
+            seed_from=seed_from,
+            error_rate=error_rate,
+            error_codes=error_codes,
+            latency_ms=latency_ms,
+            jitter_ms=jitter_ms,
+            filter_by=filter_by,
+            rate_limit=rate_limit,
+            summary=summary,
+            description=description,
+            tags=tags,
             bearer_tokens=bearer_tokens,
             oauth=oauth,
             response_model=response_model,
@@ -558,17 +439,17 @@ class SemblanceAPI:
             "PATCH",
             input,
             output,
-            list_count,
-            seed_from,
-            error_rate,
-            error_codes,
-            latency_ms,
-            jitter_ms,
-            filter_by,
-            rate_limit,
-            summary,
-            description,
-            tags,
+            list_count=list_count,
+            seed_from=seed_from,
+            error_rate=error_rate,
+            error_codes=error_codes,
+            latency_ms=latency_ms,
+            jitter_ms=jitter_ms,
+            filter_by=filter_by,
+            rate_limit=rate_limit,
+            summary=summary,
+            description=description,
+            tags=tags,
             bearer_tokens=bearer_tokens,
             oauth=oauth,
             response_model=response_model,
@@ -641,212 +522,30 @@ class SemblanceAPI:
         method: str,
         input_model: type[BaseModel] | _Omitted,
         output: type | None | _Omitted,
-        list_count: int | str | None = None,
-        seed_from: str | None = None,
-        error_rate: float = 0,
-        error_codes: list[int] | None = None,
-        latency_ms: float = 0,
-        jitter_ms: float = 0,
-        filter_by: str | None = None,
-        rate_limit: float | None = None,
-        summary: str | None = None,
-        description: str | None = None,
-        tags: list[str] | None = None,
-        bearer_tokens: Sequence[str] | None = None,
-        errors: Sequence[ErrorCase] | None = None,
-        scenario: Sequence[ScenarioStep] | None = None,
-        page_table: PageTable | None = None,
-        oauth: OAuthEngine | None = None,
-        response_model: type | None | _Omitted = _OMITTED,
-        status_code: int | None = None,
-        dependencies: Sequence[params.Depends] = (),
+        *,
+        response_model: type | None | _Omitted,
+        status_code: int | None,
+        dependencies: Sequence[params.Depends],
+        **options: Unpack[EndpointOptions],
     ) -> Callable[[_Declaration], _Declaration]:
         def decorator(func: _Declaration) -> _Declaration:
-            try:
-                explicit = None if input_model is _OMITTED else model_type(input_model)
-                if input_model is not _OMITTED and explicit is None:
-                    raise TypeError("input= requires a Pydantic model")
-                binding = resolve_binding(
-                    method,
-                    path,
-                    func,
-                    explicit,
-                    dependencies,
-                    wrap_explicit=lambda model: path_input_type(model, path),
-                )
-                operation = f"{method} {path}"
-                selection = _policy_selection(binding.graph, operation)
-                if selection is not None:
-                    selection.validate(self._security_profile, operation)
-                guard_schemas, _ = _guard_requirements(binding.graph)
-                if self._security_profile is not None:
-                    for name, schema in guard_schemas.items():
-                        scheme = self._security_profile.schemes.get(name)
-                        if scheme is not None and scheme.schema() != schema:
-                            raise TypeError(
-                                f"conflicting OpenAPI security scheme {name!r}"
-                            )
-                standalone_oauth = any(
-                    isinstance(node.call, OAuthGuard)
-                    for node in dependency_graph(binding.graph)
-                )
-                if (selection is not None and (oauth is not None or bearer_tokens)) or (
-                    standalone_oauth
-                    and (
-                        oauth is not None
-                        or bearer_tokens
-                        or self._security_profile is not None
-                        and self._security_profile.policy_for(operation) is not None
-                    )
-                ):
-                    raise TypeError("competing route credential declarations")
-                annotation, status, legacy = self._resolve_response(
-                    method,
-                    path,
-                    func,
-                    explicit is not None,
-                    output,
-                    response_model,
-                    status_code,
-                )
-            except (AssertionError, TypeError, ValueError) as exc:
-                raise TypeError(f"{method} {path}: {exc}") from exc
-            spec = EndpointSpec(
-                path=path,
-                methods=[method],
-                input_model=binding.input_model,
-                output_annotation=annotation,
-                handler=func,
-                list_count=list_count,
-                seed_from=seed_from,
-                error_rate=error_rate,
-                error_codes=error_codes,
-                latency_ms=latency_ms,
-                jitter_ms=jitter_ms,
-                filter_by=filter_by,
-                rate_limit=rate_limit,
-                summary=summary,
-                description=description,
-                tags=tags,
-                bearer_tokens=bearer_tokens,
-                oauth=oauth,
-                errors=errors,
-                scenario=scenario,
-                page_table=page_table,
-                status_code=status,
-                binding=binding,
-                legacy_models=legacy,
+            spec = compile_endpoint(
+                path,
+                method,
+                func,
+                input_model,
+                output,
+                response_model=response_model,
+                status_code=status_code,
+                dependencies=dependencies,
+                profile=self._security_profile,
+                stateful=self._store is not None,
+                **options,
             )
-            spec.response_model = self._response_schema(spec)
             self._specs.append(spec)
             return func
 
         return decorator
-
-    def _resolve_response(
-        self,
-        method: str,
-        path: str,
-        func: Callable[..., Any],
-        explicit_input: bool,
-        output: type | None | _Omitted,
-        response_model: type | None | _Omitted,
-        status: int | None,
-    ) -> tuple[type | None, int, bool]:
-        if output is not _OMITTED and response_model is not _OMITTED:
-            raise TypeError("choose output= or response_model=")
-        if response_model is None:
-            raise TypeError("use status_code=204 and -> None for an empty response")
-        if status is not None and (
-            not isinstance(status, int) or not 200 <= status <= 299 or status == 205
-        ):
-            raise TypeError(
-                "status_code= requires a supported 2xx status; use 204 for an empty response"
-            )
-        legacy_delete = (
-            method == "DELETE" and explicit_input and response_model is _OMITTED
-        )
-        legacy = (
-            explicit_input
-            and response_model is _OMITTED
-            and status is None
-            and (output is not _OMITTED or legacy_delete)
-        )
-        inferred = (
-            response_model is _OMITTED and output is _OMITTED and not legacy_delete
-        )
-        output_type: Any
-        if inferred:
-            returned = Signature.empty
-            try:
-                returned = annotation_in(
-                    func,
-                    getattr(func, "__annotations__", {}).get("return", Signature.empty),
-                )
-            except (NameError, TypeError, AttributeError, SyntaxError) as exc:
-                raise TypeError(f"cannot resolve the return annotation: {exc}") from exc
-            output_type = None if returned is type(None) else returned
-        elif response_model is not _OMITTED:
-            output_type = response_model
-        else:
-            output_type = None if output is _OMITTED else output
-        if output_type is None and not (legacy_delete or (inferred and status == 204)):
-            raise TypeError("use status_code=204 and -> None for an empty response")
-        if output_type is not None and not (
-            model_type(output_type) is output_type
-            or (
-                get_origin(output_type) is list
-                and len(get_args(output_type)) == 1
-                and isinstance(get_args(output_type)[0], type)
-                and model_type(get_args(output_type)[0]) is get_args(output_type)[0]
-            )
-        ):
-            raise TypeError(
-                "declare a Pydantic response model, list[Model], or -> None with status_code=204"
-            )
-        params_in_path = (
-            list(compile_path(path)[2])
-            if not explicit_input or not legacy
-            else _parse_path_params(path)
-        )
-        deleting_item = (
-            self._store is not None and method == "DELETE" and bool(params_in_path)
-        )
-        if deleting_item and output_type is not None and not legacy:
-            raise TypeError("stateful item DELETE requires status_code=204 and -> None")
-        empty = output_type is None or deleting_item
-        if status is not None and (status == 204) != empty:
-            raise TypeError(
-                "status_code=204 requires an empty response, and empty responses require 204"
-            )
-        if (
-            self._store is not None
-            and method in {"POST", "PUT", "PATCH"}
-            and not legacy
-        ):
-            if model_type(output_type) is None or issubclass(
-                output_type, (PaginatedResponse, PageSlice)
-            ):
-                raise TypeError(
-                    "stateful writes require a single record response model"
-                )
-            if method != "POST" or params_in_path:
-                item = self._stateful_item_path(path)
-                if item is None:
-                    raise TypeError(
-                        "stateful writes require one trailing path ID parameter"
-                    )
-                if item[1] not in output_type.model_fields:
-                    raise TypeError(
-                        f"the stateful response model must declare the Python field {item[1]!r}"
-                    )
-        if deleting_item and not legacy and self._stateful_item_path(path) is None:
-            raise TypeError("stateful deletion requires one trailing path ID parameter")
-        return (
-            output_type,
-            status if status is not None else 204 if empty else 200,
-            legacy,
-        )
 
     def add_middleware(self, middleware_class: type[Any], **kwargs: Any) -> None:
         """Register a FastAPI/Starlette middleware. First added is outermost."""
@@ -859,22 +558,12 @@ class SemblanceAPI:
         app.mount(prefix, sub_app)
         return sub_app
 
-    @staticmethod
-    def _stateful_item_path(path: str) -> tuple[str, str] | None:
-        _, path_format, convertors = compile_path(path)
-        if len(convertors) == 1:
-            field = next(iter(convertors))
-            segment = f"/{{{field}}}"
-            if path_format.endswith(segment):
-                return path_format.removesuffix(segment) or "/", field
-        return None
-
     def _collection_identities(self) -> dict[str, _ItemLookup]:
         if self._store is None:
             return {}
         items: dict[str, list[tuple[str, EndpointSpec]]] = {}
         for spec in self._specs:
-            item = self._stateful_item_path(spec.path)
+            item = stateful_item_path(spec.path)
             if item is not None:
                 collection, field = item
                 items.setdefault(collection, []).append((field, spec))
@@ -1204,30 +893,6 @@ class SemblanceAPI:
                 )
             return JSONResponse(payload, status_code=spec.status_code)
         return value
-
-    def _response_schema(self, spec: EndpointSpec) -> Any:
-        annotation = spec.output_annotation
-        if spec.status_code == 204:
-            return None
-        if annotation is None or self._security_profile is None:
-            return annotation
-        policy = self._security_profile.policy_for(f"{spec.methods[0]} {spec.path}")
-        if policy is None or not policy.response_projections:
-            return annotation
-        shapes: list[Any] = []
-        for projection in policy.response_projections:
-            model = projection.model
-            if get_origin(annotation) is list:
-                shapes.append(list[model])
-            elif is_page_slice_output(annotation):
-                shapes.append(cast(Any, PageSlice)[model])
-            elif isinstance(annotation, type) and issubclass(
-                annotation, PaginatedResponse
-            ):
-                shapes.append(cast(Any, PaginatedResponse)[model])
-            else:
-                shapes.append(model)
-        return reduce(or_, shapes)
 
     def _resolve_seed(
         self, seed_from: str | None, input_instance: BaseModel
@@ -1584,7 +1249,7 @@ class SemblanceAPI:
                 "required": True,
                 "schema": {"type": "string"},
             }
-            for name in _parse_path_params(spec.path)
+            for name in legacy_path_params(spec.path)
         ]
         if spec._binding is not None:
             openapi_extra: dict[str, Any] = {}
@@ -1622,12 +1287,12 @@ class SemblanceAPI:
         binding = spec._binding
         assert binding is not None
         if binding.inferred or not spec._legacy_models:
-            item = self._stateful_item_path(spec.path)
+            item = stateful_item_path(spec.path)
         else:
-            names = _parse_path_params(spec.path)
-            item = (_collection_path(spec.path), names[0]) if names else None
+            names = legacy_path_params(spec.path)
+            item = (legacy_collection_path(spec.path), names[0]) if names else None
             if item is None and spec.methods[0] == "GET":
-                item = self._stateful_item_path(spec.path)
+                item = stateful_item_path(spec.path)
         if item is None:
             return None
         collection, field = item
@@ -1734,7 +1399,7 @@ class SemblanceAPI:
             except (AssertionError, TypeError, ValueError, OverflowError):
                 valid = False
             if valid and request is not None:
-                item_path = self._stateful_item_path(reader.path)
+                item_path = stateful_item_path(reader.path)
                 assert item_path is not None
                 collection, field = item_path
                 if (
@@ -1938,7 +1603,7 @@ class SemblanceAPI:
             method == "POST"
             and store is not None
             and not spec._legacy_models
-            and (lookup is not None or self._stateful_item_path(spec.path) is not None)
+            and (lookup is not None or stateful_item_path(spec.path) is not None)
         ):
             kwargs.setdefault("responses", {}).setdefault(
                 409, {"description": "Record with that ID already exists"}
