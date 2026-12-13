@@ -108,7 +108,9 @@ def download(name: str) -> StreamingResponse:
 app = api.as_fastapi()
 ```
 
-Native routes accept FastAPI route options and dependencies. The handler owns
+Native routes accept FastAPI route options and dependencies. Each method gets
+its own OpenAPI operation. Set `operation_id` on a single-method declaration
+to supply a custom ID. The handler owns
 storage and response generation. Security profiles can apply operation-level
 grants to native routes. Resource policies, write-field restrictions, and
 response projections in a security profile are supported on generated routes.

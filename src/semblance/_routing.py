@@ -1,13 +1,32 @@
 """Small FastAPI routing helpers shared by simulation and policy adapters."""
 
-from collections.abc import Iterable, Iterator
-from typing import cast
+from collections.abc import Callable, Coroutine, Iterable, Iterator
+from contextvars import ContextVar
+from typing import Any, cast
 
-from fastapi import Request, routing
+from fastapi import Request, Response, routing
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from starlette.routing import BaseRoute, Host, Match, Mount, Router
 from starlette.types import Scope
+
+sampling_response: ContextVar[bool] = ContextVar(
+    "semblance_sampling_response", default=False
+)
+
+
+class NativeSampleRoute(APIRoute):
+    """Skip native handlers when a JSON export request dispatches to them."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            if sampling_response.get():
+                return Response(status_code=404)
+            return await handler(request)
+
+        return handle
 
 
 def dependency_graph(dependant: Dependant) -> Iterator[Dependant]:

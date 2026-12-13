@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from starlette.routing import compile_path
 
 from semblance._request_samples import RequestSample, fixture_name, prepare_sample
+from semblance._routing import sampling_response
 from semblance.testing import test_client
 
 if TYPE_CHECKING:
@@ -198,7 +199,11 @@ def _sample_response(
         method=method,
     )
     wire = prepare_sample(path, request)
-    response = client.request(method, wire.url, **wire.kwargs())
+    token = sampling_response.set(True)
+    try:
+        response = client.request(method, wire.url, **wire.kwargs())
+    finally:
+        sampling_response.reset(token)
     if not 200 <= response.status_code < 300 or response.status_code == 204:
         return response.status_code, _MISSING
     try:

@@ -3,8 +3,9 @@ from pathlib import Path
 from typing import Annotated
 
 import pytest
-from fastapi import Body
-from fastapi.responses import Response, StreamingResponse
+from fastapi import Body, Depends
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
 
 from semblance import SemblanceAPI
@@ -139,6 +140,74 @@ def test_native_routes_cannot_duplicate_simulations():
 
     with pytest.raises(ValueError, match="Duplicate GET endpoint"):
         api.as_fastapi()
+
+
+@pytest.mark.parametrize("profile", [None, SecurityProfile()], ids=["none", "profile"])
+def test_export_does_not_execute_a_native_route_that_shadows_a_simulation(
+    tmp_path, profile
+):
+    api = SemblanceAPI(security_profile=profile)
+    called = []
+
+    def track_dependency():
+        called.append("dependency")
+
+    @api.native_route(
+        "/files/{name:path}", methods=["GET"], dependencies=[Depends(track_dependency)]
+    )
+    def files(name: str) -> Response:
+        called.append(name)
+        return JSONResponse({"source": "native"})
+
+    @api.get("/files/status")
+    def status() -> Status: ...
+
+    app = api.as_fastapi()
+    schema = export_openapi(app, include_examples=True)
+    response = schema["paths"]["/files/status"]["get"]["responses"]["200"]
+    assert "example" not in response["content"]["application/json"]
+    export_fixtures(app, tmp_path)
+    assert list(tmp_path.glob("*.json")) == [tmp_path / "openapi.json"]
+    assert called == []
+
+    with make_client(app) as client:
+        assert client.get("/files/status").json() == {"source": "native"}
+    assert called == ["dependency", "status"]
+
+
+def test_native_route_documents_distinct_methods_and_combines_required_guards():
+    api = SemblanceAPI()
+    first = APIKeyHeader(name="X-First", scheme_name="first")
+    second = APIKeyHeader(name="X-Second", scheme_name="second")
+
+    @api.native_route(
+        "/download",
+        methods=["GET", "HEAD"],
+        dependencies=[Depends(first), Depends(second)],
+    )
+    def download() -> Response:
+        return Response(b"fixture", media_type="application/octet-stream")
+
+    app = api.as_fastapi()
+    operations = app.openapi()["paths"]["/download"]
+    assert operations["get"]["operationId"] != operations["head"]["operationId"]
+    with make_client(app) as client:
+        for method in ("get", "head"):
+            assert operations[method]["security"] == [{"first": [], "second": []}]
+            assert client.request(
+                method, "/download", headers={"X-First": "one"}
+            ).status_code in {401, 403}
+            assert (
+                client.request(
+                    method, "/download", headers={"X-First": "one", "X-Second": "two"}
+                ).status_code
+                == 200
+            )
+
+    with pytest.raises(
+        ValueError, match="operation_id requires a single native route method"
+    ):
+        api.native_route("/other", methods=["GET", "HEAD"], operation_id="download")
 
 
 def test_native_route_rejects_policies_that_require_model_enforcement():

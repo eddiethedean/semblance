@@ -38,7 +38,12 @@ from semblance._route_signature import (
     patch_request_schema,
     resolve_binding,
 )
-from semblance._routing import dependency_graph, matched_api_route, matching_get_route
+from semblance._routing import (
+    NativeSampleRoute,
+    dependency_graph,
+    matched_api_route,
+    matching_get_route,
+)
 from semblance.authorization import read_bearer_token
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
@@ -356,6 +361,8 @@ class SemblanceAPI:
         ):
             raise ValueError("native_route requires a non-empty sequence of methods")
         verbs = tuple(dict.fromkeys(method.strip().upper() for method in methods))
+        if len(verbs) > 1 and options.get("operation_id") is not None:
+            raise ValueError("operation_id requires a single native route method")
 
         def register(handler: _Declaration) -> _Declaration:
             self._routes.append(_NativeRoute(path, verbs, handler, options))
@@ -951,10 +958,11 @@ class SemblanceAPI:
                 raise ValueError("Link validation failed:\n" + "\n".join(link_errors))
         collection_ids = self._collection_identities()
         app = FastAPI()
+        native_route_class: type[APIRoute] = NativeSampleRoute
         for mw_class, mw_kwargs in reversed(self._middleware):
             app.add_middleware(cast(Any, mw_class), **mw_kwargs)
         if self._security_profile is not None:
-            self._install_security(app, self._security_profile)
+            native_route_class = self._install_security(app, self._security_profile)
         for spec in specs:
             if spec.page_table is None:
                 continue
@@ -973,18 +981,20 @@ class SemblanceAPI:
             raise ValueError(duplicate_errors[0])
 
         native_operations: set[str] = set()
+        native_guards = {}
         for route in self._routes:
             if isinstance(route, _NativeRoute):
-                app.add_api_route(
-                    route.path,
-                    route.handler,
-                    methods=list(route.methods),
-                    **route.options,
-                )
-                path_format = compile_path(route.path)[1]
-                native_operations.update(
-                    f"{verb} {path_format}" for verb in route.methods
-                )
+                for method in route.methods:
+                    app.router.add_api_route(
+                        route.path,
+                        route.handler,
+                        methods=[method],
+                        route_class_override=native_route_class,
+                        **route.options,
+                    )
+                    registered = cast(APIRoute, app.routes[-1])
+                    native_guards[method, registered.path_format] = registered.dependant
+                    native_operations.add(f"{method} {registered.path_format}")
             else:
                 self._register_handler(app, route, collection_ids.get(route.path))
 
@@ -993,16 +1003,18 @@ class SemblanceAPI:
             for spec in specs
             if spec._binding is not None
         }
-        if bindings:
+        guard_graphs = {key: binding.graph for key, binding in bindings.items()}
+        guard_graphs.update(native_guards)
+        if guard_graphs:
             original_openapi = app.openapi
 
             def openapi() -> dict[str, Any]:
                 document = patch_request_schema(original_openapi(), bindings)
                 paths = document.get("paths", {})
-                for (method, path), binding in bindings.items():
+                for (method, path), graph in guard_graphs.items():
                     operation = paths.get(path, {}).get(method.lower())
                     if operation is not None:
-                        _patch_guard_security(operation, binding.graph)
+                        _patch_guard_security(operation, graph)
                 return document
 
             app.openapi = openapi  # type: ignore[method-assign]
@@ -1015,7 +1027,9 @@ class SemblanceAPI:
         install_oauth_openapi(app)
         return app
 
-    def _install_security(self, app: FastAPI, profile: SecurityProfile) -> None:
+    def _install_security(
+        self, app: FastAPI, profile: SecurityProfile
+    ) -> type[APIRoute]:
         operations = {
             f"{method} {route.path}": route
             for route in self._routes
@@ -1083,6 +1097,9 @@ class SemblanceAPI:
 
                 return secured
 
+        class NativeProfileRoute(NativeSampleRoute, ProfileRoute):
+            pass
+
         @app.exception_handler(SecurityError)
         async def security_error(request: Request, exc: SecurityError) -> JSONResponse:
             context = getattr(request.state, "security_context", None)
@@ -1126,6 +1143,7 @@ class SemblanceAPI:
                 )
 
             runtime.controls.wrap(app, formatter=bound_error)
+        return NativeProfileRoute
 
     @staticmethod
     def _security(request: Request) -> tuple[SecurityRuntime, SecurityContext] | None:
