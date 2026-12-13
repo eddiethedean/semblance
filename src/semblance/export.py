@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from starlette.routing import compile_path
 
 from semblance._request_samples import RequestSample, fixture_name, prepare_sample
+from semblance._routing import sampling_response
 from semblance.testing import test_client
 
 if TYPE_CHECKING:
@@ -36,10 +37,12 @@ def _get_routes(app: FastAPI) -> list[tuple[str, str, str]]:
 
 def _operations(
     schema: dict[str, Any],
+    *,
+    excluded: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[str, str, dict[str, Any], list[dict[str, Any]]]]:
     for path, item in schema.get("paths", {}).items():
         for method, operation in item.items():
-            if method in _METHODS:
+            if method in _METHODS and f"{method.upper()} {path}" not in excluded:
                 yield path, method.upper(), operation, item.get("parameters", [])
 
 
@@ -196,7 +199,11 @@ def _sample_response(
         method=method,
     )
     wire = prepare_sample(path, request)
-    response = client.request(method, wire.url, **wire.kwargs())
+    token = sampling_response.set(True)
+    try:
+        response = client.request(method, wire.url, **wire.kwargs())
+    finally:
+        sampling_response.reset(token)
     if not 200 <= response.status_code < 300 or response.status_code == 204:
         return response.status_code, _MISSING
     try:
@@ -212,8 +219,9 @@ def export_openapi(app: FastAPI, include_examples: bool = False) -> dict[str, An
         return schema
     schema = deepcopy(schema)
     inferred: set[str] = getattr(app.state, "_semblance_inferred", set())
+    native = frozenset(getattr(app.state, "_semblance_native", ()))
     with test_client(app, raise_server_exceptions=False) as client:
-        for path, method, operation, parameters in _operations(schema):
+        for path, method, operation, parameters in _operations(schema, excluded=native):
             try:
                 status, payload = _sample_response(
                     client, schema, path, method, operation, parameters, None, inferred
@@ -279,7 +287,8 @@ def export_fixtures(
 ) -> None:
     """Write successful JSON responses and openapi.json using optional wire requests."""
     schema = cast(dict[str, Any], app.openapi())
-    operations = list(_operations(schema))
+    native = frozenset(getattr(app.state, "_semblance_native", ()))
+    operations = list(_operations(schema, excluded=native))
     _validate_requests(
         requests, {f"{method} {path}" for path, method, _, _ in operations}
     )
