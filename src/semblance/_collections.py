@@ -1,15 +1,17 @@
 """Resolve the relationship between collections and generated item routes."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.routing import compile_path
 
 from semblance._endpoint import EndpointSpec
+from semblance._path_input import merge_path_input
 from semblance._route_signature import model_type
 from semblance._routing import (
     legacy_collection_path,
@@ -80,59 +82,126 @@ def item_identity(
     return (collection, field, value) if value is not None else None
 
 
-def verify_collection_id(
+def _verify_id(
     value: object,
-    lookup: ItemLookup,
+    field: str,
+    route: EndpointSpec | None,
     *,
     public_segment: str | None = None,
     matches_reader: Callable[[str], bool] | None = None,
 ) -> object:
-    reader = lookup.reader
     valid = value is not None and value != ""
-    bound = value
-    if valid and reader is not None:
-        regex, path, convertors = compile_path(reader.path)
-        convertor = convertors[lookup.field]
-        binding = reader._binding
-        assert binding is not None
+    if valid and route is None:
+        return value
+    if valid and route is not None:
         try:
-            segment = (
-                convertor.to_string(value) if public_segment is None else public_segment
-            )
-            if public_segment is not None and (
-                not segment or {".", ".."}.intersection(segment.split("/"))
-            ):
-                raise ValueError("Serialized ID is not a usable path segment")
-            url = path.replace(f"{{{lookup.field}}}", segment)
-            if regex.fullmatch(url) is None:
-                raise ValueError("ID does not match the item route")
-            if matches_reader is not None and not matches_reader(url):
-                raise ValueError("The public URL does not reach the item reader")
-            bound = convertor.convert(segment)
-            info = (
-                next(
-                    field.field_info
-                    for field in binding.graph.path_params
-                    if field.name == lookup.field
-                )
-                if binding.inferred
-                else reader.input_model.model_fields.get(lookup.field)
-            )
-            if info is not None:
-                adapter: TypeAdapter[Any] = TypeAdapter(info.rebuild_annotation())
-                validated = adapter.validate_python(bound)
-                # Legacy handlers look up the converter value directly.
-                if binding.inferred or public_segment is None:
-                    bound = validated
-            valid = _ids_match(value, bound)
+            return _verify_route_id(route, field, value, public_segment, matches_reader)
         except (AssertionError, TypeError, ValueError, OverflowError):
-            valid = False
-    if not valid:
-        kind = "Generated" if public_segment is None else "Serialized"
-        raise HTTPException(
-            422, f"{kind} ID does not match the item path for {lookup.field!r}"
-        )
+            pass
+    kind = "Generated" if public_segment is None else "Serialized"
+    raise HTTPException(422, f"{kind} ID does not match the item path for {field!r}")
+
+
+def verify_collection_id(value: object, lookup: ItemLookup) -> None:
+    _verify_id(value, lookup.field, lookup.reader)
+
+
+def _verify_route_id(
+    route: EndpointSpec,
+    field: str,
+    value: object,
+    public_segment: str | None,
+    matches_reader: Callable[[str], bool] | None,
+) -> object:
+    regex, path, convertors = compile_path(route.path)
+    convertor = convertors[field]
+    binding = route._binding
+    assert binding is not None
+    segment = convertor.to_string(value) if public_segment is None else public_segment
+    if not segment or {".", ".."}.intersection(segment.split("/")):
+        raise ValueError("ID is not a usable path segment")
+    url = path.replace(f"{{{field}}}", segment)
+    if regex.fullmatch(url) is None:
+        raise ValueError("ID does not match the item route")
+    if matches_reader is not None and not matches_reader(url):
+        raise ValueError("The public URL does not reach the item reader")
+    bound = convertor.convert(segment)
+    if binding.inferred:
+        info = next(p.field_info for p in binding.graph.path_params if p.name == field)
+        adapter: TypeAdapter[Any] = TypeAdapter(info.rebuild_annotation())
+        bound = adapter.validate_python(bound)
+    elif route.methods == ["GET"] and field in route.input_model.model_fields:
+        # Explicit GETs validate the URL through the model, then look up the
+        # original converter value. Required query inputs belong to the GET.
+        try:
+            merge_path_input(route.input_model, None, {field: bound})
+        except ValidationError as exc:
+            if any(
+                error["type"] != "missing" or error["loc"] == (field,)
+                for error in exc.errors()
+            ):
+                raise
+    if not _ids_match(value, bound):
+        raise ValueError("ID does not match the store lookup value")
     return bound
+
+
+def _public_id_segments(
+    field: str, record: BaseModel, exposed: Any, payload: Any
+) -> Iterator[str]:
+    if not isinstance(exposed, BaseModel) or not isinstance(payload, dict):
+        return
+    for name, model_field in type(exposed).model_fields.items():
+        # A projection can copy the source ID into a differently named field.
+        if name != field and (
+            model_field.validation_alias != field or hasattr(record, name)
+        ):
+            continue
+        key = model_field.serialization_alias
+        if key is None:
+            key = name
+        if key not in payload:
+            key = name
+            if key not in payload:
+                continue
+        public_id = payload[key]
+        if isinstance(public_id, bool):
+            yield str(public_id).lower()
+        elif isinstance(public_id, (int, float, str)):
+            yield str(public_id)
+        else:
+            yield ""
+
+
+def check_public_item_id(
+    request: Request,
+    spec: EndpointSpec,
+    reader: EndpointSpec | None,
+    field: str,
+    record: BaseModel,
+    exposed: Any,
+    payload: Any,
+) -> None:
+    matches_reader = (
+        partial(_matches_reader, request, reader) if reader is not None else None
+    )
+    for segment in _public_id_segments(field, record, exposed, payload):
+        _verify_id(
+            getattr(record, field),
+            field,
+            reader or spec,
+            public_segment=segment,
+            matches_reader=matches_reader,
+        )
+
+
+def _matches_reader(request: Request, reader: EndpointSpec, url: str) -> bool:
+    matched = matching_get_route(request, url)
+    return (
+        isinstance(matched, APIRoute)
+        and getattr(matched.endpoint, "__semblance_spec__", None) is reader
+        and reader.status_code != 204
+    )
 
 
 def check_public_collection_id(
@@ -145,49 +214,16 @@ def check_public_collection_id(
     read: Callable[[ItemIdentity, bool], BaseModel | None],
 ) -> None:
     reader = lookup.reader
-    if (
-        reader is None
-        or not isinstance(exposed, BaseModel)
-        or not isinstance(payload, dict)
-    ):
+    if reader is None:
         return
 
-    def matches_reader(url: str) -> bool:
-        matched = matching_get_route(request, url)
-        matched_spec: object = (
-            getattr(matched.endpoint, "__semblance_spec__", None)
-            if isinstance(matched, APIRoute)
-            else None
-        )
-        return matched_spec is reader and reader.status_code != 204
-
-    for name, model_field in type(exposed).model_fields.items():
-        # A projection can copy the source ID into a differently named field.
-        if name != lookup.field and (
-            model_field.validation_alias != lookup.field or hasattr(record, name)
-        ):
-            continue
-        key = (
-            model_field.serialization_alias
-            if model_field.serialization_alias is not None
-            else name
-        )
-        if key not in payload:
-            key = name
-            if key not in payload:
-                continue
-        public_id = payload[key]
-        if isinstance(public_id, bool):
-            segment = str(public_id).lower()
-        elif isinstance(public_id, (int, float, str)):
-            segment = str(public_id)
-        else:
-            segment = ""
-        bound = verify_collection_id(
+    for segment in _public_id_segments(lookup.field, record, exposed, payload):
+        bound = _verify_id(
             getattr(record, lookup.field),
-            lookup,
+            lookup.field,
+            reader,
             public_segment=segment,
-            matches_reader=matches_reader,
+            matches_reader=partial(_matches_reader, request, reader),
         )
         item_path = stateful_item_path(reader.path)
         assert item_path is not None

@@ -5,7 +5,7 @@ from threading import Barrier
 from typing import Annotated
 
 import pytest
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query, Response
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -446,6 +446,96 @@ def test_stateful_id_validation_and_serialization_happen_before_commit():
         assert client.get("/records/42").json() == {"id": 42, "label": "ok"}
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
+def test_stateful_item_write_checks_serialized_id_before_commit(method):
+    class Record(BaseModel):
+        id: Annotated[int, FromInput("id")] = Field(serialization_alias="publicId")
+        label: Annotated[str, FromInput("label")]
+
+        @field_serializer("id")
+        def serialize_id(self, value: int) -> int:
+            return value + 1 if self.label == "bad-id" else value
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.get("/records/{id:int}")
+    def get(id: int) -> Record: ...
+
+    @api.put("/records/{id:int}")
+    def write(id: int, payload: Input) -> Record: ...
+
+    if method != "PUT":
+        getattr(api, method.lower())("/records/{id:int}")(write)
+
+    client = make_client(api.as_fastapi())
+    item_url = "/records/42"
+    if method == "PATCH":
+        assert client.put(item_url, json={"label": "original"}).status_code == 200
+    response = client.request(method, item_url, json={"label": "bad-id"})
+    assert response.status_code == 422
+    assert "Serialized ID" in response.json()["detail"]
+    assert client.get("/records/43").status_code == 404
+    current = client.get(item_url)
+    if method == "PATCH":
+        assert current.json() == {"publicId": 42, "label": "original"}
+    else:
+        assert current.status_code == 404
+    retry = client.request(method, item_url, json={"label": "updated"})
+    assert retry.status_code == 200
+    assert (
+        retry.json()
+        == client.get(item_url).json()
+        == {
+            "publicId": 42,
+            "label": "updated",
+        }
+    )
+
+
+def test_stateful_item_write_uses_item_get_binding_for_public_id():
+    class Record(BaseModel):
+        id: int
+
+        @field_serializer("id")
+        def serialize_id(self, value: int) -> str:
+            return f"{value:04d}"
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.get("/records/{id}")
+    def get(id: str) -> Record: ...
+
+    @api.put("/records/{id}")
+    def put(id: int) -> Record: ...
+
+    client = make_client(api.as_fastapi())
+    assert client.put("/records/42").status_code == 422
+    assert client.get("/records/42").status_code == 404
+
+
+def test_rendered_write_preserves_dependency_headers_and_cookies():
+    def add_headers(response: Response) -> None:
+        response.headers["X-Trace"] = "sample"
+        response.headers.append("X-Tag", "one")
+        response.headers.append("X-Tag", "two")
+        response.set_cookie("first", "1")
+        response.set_cookie("second", "2")
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/records", dependencies=[Depends(add_headers)], status_code=201)
+    def create(payload: OrderInput) -> Order: ...
+
+    client = make_client(api.as_fastapi())
+    response = client.post("/records", json={"order_id": 42, "label": "sample"})
+    assert response.status_code == 201
+    assert response.headers["X-Trace"] == "sample"
+    assert response.headers.get_list("X-Tag") == ["one", "two"]
+    assert response.cookies["first"] == "1"
+    assert response.cookies["second"] == "2"
+    assert response.json() == {"id": 42, "label": "sample"}
+
+
 @pytest.mark.parametrize("legacy_reader", [False, True])
 @pytest.mark.parametrize("public_id", ["order-3", 4, "3", "03"])
 def test_collection_post_checks_the_serialized_id_before_commit(
@@ -753,6 +843,39 @@ def test_collection_post_uses_item_get_path_metadata_supplied_as_a_default():
     accepted = client.post("/orders", json={"order_id": 42, "label": "readable"})
     assert accepted.status_code == 201
     assert client.get("/orders/42").json() == accepted.json()
+
+
+def test_collection_post_uses_explicit_get_model_path_validator():
+    class ReaderInput(BaseModel):
+        order_id: int = Field(2, alias="order")
+        view: str
+
+        @field_validator("order_id")
+        @classmethod
+        def require_even_id(cls, value: int) -> int:
+            if value % 2:
+                raise ValueError("even order ID required")
+            return value
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders", status_code=201)
+    def create(payload: OrderInput) -> Order: ...
+
+    @api.get("/orders/{order_id:int}", input=ReaderInput, output=Order)
+    def read(): ...
+
+    @api.get("/orders")
+    def collection() -> list[Order]: ...
+
+    client = make_client(api.as_fastapi())
+    assert client.get("/orders/3?view=summary").status_code == 422
+    rejected = client.post("/orders", json={"order_id": 3, "label": "unreadable"})
+    assert rejected.status_code == 422
+    assert client.get("/orders").json() == []
+    accepted = client.post("/orders", json={"order_id": 42, "label": "readable"})
+    assert accepted.status_code == 201
+    assert client.get("/orders/42?view=summary").json() == accepted.json()
 
 
 def test_inferred_request_binding_matches_native_fastapi():

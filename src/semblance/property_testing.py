@@ -189,6 +189,19 @@ def _numeric_multiples(schema: dict[str, Any]) -> st.SearchStrategy[int | float]
     return indices.map(lambda index: float(index * step))
 
 
+def _has_finite_json_numbers(value: Any) -> bool:
+    if isinstance(value, float):
+        return isfinite(value)
+    if isinstance(value, dict):
+        return all(
+            _has_finite_json_numbers(key) and _has_finite_json_numbers(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return all(_has_finite_json_numbers(item) for item in value)
+    return True
+
+
 def _wire_value(annotation: Any, *, zone: str | None = None) -> st.SearchStrategy[Any]:
     model = model_type(annotation)
     if model is not None:
@@ -235,10 +248,15 @@ def _wire_value(annotation: Any, *, zone: str | None = None) -> st.SearchStrateg
     ):
         return _numeric_multiples(schema).filter(matches_field)
     strategy = st.from_type(annotation)
-    if zone is not None and bare is float and get_origin(annotation) is Annotated:
+    if bare is float and get_origin(annotation) is Annotated:
         if AllowInfNan(allow_inf_nan=False) in get_args(annotation)[1:]:
             strategy = strategy.filter(isfinite)
-    return strategy.map(jsonable_encoder)
+    encoded = strategy.map(jsonable_encoder)
+    if zone is None:
+        # JSON numbers must be finite even when the input model accepts NaN
+        # and infinity. Check containers as well as plain scalar fields.
+        return encoded.filter(_has_finite_json_numbers)
+    return encoded
 
 
 def _wire_parameter(field: FieldInfo, *, zone: str) -> st.SearchStrategy[Any]:

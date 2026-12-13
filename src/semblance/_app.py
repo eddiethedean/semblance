@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Coroutine, Sequence
 from functools import partial
+from inspect import Parameter
 from typing import Any, cast, get_origin
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from semblance._collections import (
     ItemIdentity,
     ItemLookup,
     check_public_collection_id,
+    check_public_item_id,
     collection_identities,
     item_identity,
 )
@@ -87,11 +89,18 @@ def build_app(
         if link_errors:
             raise ValueError("Link validation failed:\n" + "\n".join(link_errors))
     collection_ids = collection_identities(specs, stateful=store is not None)
+    item_readers = {
+        item: spec
+        for spec in specs
+        if store is not None
+        and spec.methods == ["GET"]
+        and (item := stateful_item_path(spec.path)) is not None
+    }
     app = FastAPI()
     for mw_class, mw_kwargs in reversed(middleware):
         app.add_middleware(cast(Any, mw_class), **mw_kwargs)
     runtime = _install_security(app, profile, specs) if profile is not None else None
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], str] = {}
     for spec in specs:
         if spec.page_table is None:
             continue
@@ -106,6 +115,7 @@ def build_app(
             )
 
     for spec in specs:
+        item_route = stateful_item_path(spec.path) if store is not None else None
         for method in spec.methods:
             if error := duplicate_endpoint_error(seen, spec.path, method):
                 raise ValueError(error)
@@ -113,6 +123,7 @@ def build_app(
                 app,
                 spec,
                 collection_ids.get(spec.path),
+                item_readers.get(item_route) if item_route is not None else None,
                 simulation,
                 store=store,
                 profile=profile,
@@ -223,6 +234,7 @@ def _register_generated_route(
     app: FastAPI,
     spec: EndpointSpec,
     lookup: ItemLookup | None,
+    item_reader: EndpointSpec | None,
     simulation: Simulation,
     *,
     store: StatefulStore | None,
@@ -232,6 +244,10 @@ def _register_generated_route(
 ) -> None:
     binding = spec._binding
     assert binding is not None
+    parameters = binding.signature.parameters
+    response_name = f"{binding.request_name}_response"
+    while response_name in parameters:
+        response_name = f"_{response_name}"
     method = spec.methods[0]
     serves_stored_list = (
         method == "GET"
@@ -240,9 +256,11 @@ def _register_generated_route(
         and get_origin(spec.output_annotation) is list
     )
 
-    async def handler(**values: Any) -> BaseModel | list[BaseModel] | Response:
-        request = values.pop(binding.request_name)
+    async def execute(
+        request: Request, values: dict[str, Any]
+    ) -> BaseModel | list[BaseModel] | Response:
         merged, seed, supplied = await simulation.prepare(spec, request, values)
+        item: ItemIdentity | None = None
 
         def read(item: ItemIdentity, required: bool) -> BaseModel | None:
             assert store is not None
@@ -257,27 +275,30 @@ def _register_generated_route(
         def render(
             value: BaseModel | list[BaseModel], serialize: bool = False
         ) -> BaseModel | list[BaseModel] | JSONResponse:
+            check_public_id = None
+            if serialize:
+                if lookup is not None:
+                    check_public_id = partial(
+                        check_public_collection_id, request, lookup, read=read
+                    )
+                elif item is not None and not spec._legacy_models:
+                    check_public_id = partial(
+                        check_public_item_id, request, spec, item_reader, item[1]
+                    )
             return render_response(
                 spec,
                 request,
                 value,
                 validate=validate_responses,
                 serialize=serialize,
-                check_public_id=(
-                    partial(check_public_collection_id, request, lookup, read=read)
-                    if serialize and lookup is not None
-                    else None
-                ),
+                check_public_id=check_public_id,
             )
 
         if serves_stored_list:
             assert store is not None
             return render(stored_list(store, spec, request, merged))
-        item = (
-            item_identity(spec, merged, request.path_params)
-            if store is not None
-            else None
-        )
+        if store is not None:
+            item = item_identity(spec, merged, request.path_params)
         if method == "GET" and item is not None and spec.status_code != 204:
             record = read(item, True)
             assert record is not None
@@ -318,7 +339,26 @@ def _register_generated_route(
             authorize_resource(request, generated)
         return render(generated)
 
-    handler.__signature__ = binding.signature  # type: ignore[attr-defined]
+    async def handler(**values: Any) -> BaseModel | list[BaseModel] | Response:
+        request: Request = values.pop(binding.request_name)
+        dependency_response: Response = values.pop(response_name)
+        result = await execute(request, values)
+        if isinstance(result, Response):
+            # FastAPI copies dependency headers only when it creates the response.
+            existing = {name for name, _ in result.raw_headers}
+            result.raw_headers.extend(
+                (name, value)
+                for name, value in dependency_response.raw_headers
+                if name not in existing
+            )
+        return result
+
+    handler.__signature__ = binding.signature.replace(  # type: ignore[attr-defined]
+        parameters=[
+            *parameters.values(),
+            Parameter(response_name, Parameter.KEYWORD_ONLY, annotation=Response),
+        ]
+    )
     handler.__semblance_spec__ = spec  # type: ignore[attr-defined]
     if binding.inferred:
         handler.__name__ = getattr(

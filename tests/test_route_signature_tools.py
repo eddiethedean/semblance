@@ -89,6 +89,37 @@ def test_spec_workflow_reproduces_wire_request_and_checks_status():
     assert "Reproduce with curl" in failure and "Or Python" in failure
 
 
+def test_spec_generates_finite_json_numbers(monkeypatch):
+    from hypothesis import strategies as st
+
+    from semblance.property_testing import test_endpoint
+
+    class Metrics(BaseModel):
+        value: float
+        samples: list[float]
+
+    api = SemblanceAPI()
+
+    @api.post("/metrics")
+    def create(payload: Metrics) -> Item: ...
+
+    # Include non-finite values at the root and inside a container.
+    values = [float("inf"), float("-inf"), float("nan"), 1.25]
+    from_type = st.from_type
+
+    def sample_numbers(annotation):
+        if annotation is float:
+            return st.sampled_from(values)
+        if annotation == list[float]:
+            return st.sampled_from([[value] for value in values])
+        return from_type(annotation)
+
+    monkeypatch.setattr(st, "from_type", sample_numbers)
+    spec = api.get_spec("/metrics", "POST")
+    assert spec is not None
+    test_endpoint(make_client(api.as_fastapi()), spec=spec, validate_response=False)
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -382,3 +413,29 @@ def test_validate_command_reports_collection_identity_errors(
     assert "POST /orders" in stderr and "GET /orders/{order_id:int}" in stderr
     if conflicting:
         assert "DELETE /orders/{id:int}" in stderr
+
+
+def test_validate_rejects_converter_routes_with_the_same_openapi_operation(
+    monkeypatch, capsys
+):
+    api = SemblanceAPI()
+
+    @api.get("/orders/{id:int}")
+    def by_number(id: int) -> Item: ...
+
+    @api.get("/orders/{id}")
+    def by_name(id: str) -> Item: ...
+
+    message = (
+        "Conflicting GET endpoints '/orders/{id:int}' and '/orders/{id}' "
+        "share the OpenAPI path '/orders/{id}'."
+    )
+    with pytest.raises(ValueError) as exc:
+        api.as_fastapi()
+    assert str(exc.value) == message
+    monkeypatch.setattr("semblance.cli._load_target", lambda name: api)
+    monkeypatch.setattr(sys, "argv", ["semblance", "validate", "orders:api"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert message in capsys.readouterr().err

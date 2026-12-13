@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from semblance._routing import openapi_path
 from semblance.links import (
     ComputedFrom,
     DateRangeFrom,
@@ -176,22 +177,29 @@ def validate_specs(
 
 
 def duplicate_endpoint_error(
-    seen: set[tuple[str, str]],
+    seen: dict[tuple[str, str], str],
     path: str,
     method: str,
     *,
     normalize_method: bool = False,
 ) -> str | None:
     """Track a route and report a repeated declaration."""
-    key = (path, method)
-    if key in seen:
-        verb = (method or "GET").upper() if normalize_method else method
+    documented_path = openapi_path(path)
+    verb = (method or "GET").upper() if normalize_method else method
+    key = (documented_path, verb)
+    previous = seen.get(key)
+    if previous is None:
+        seen[key] = path
+        return None
+    if previous == path:
         return (
             f"Duplicate {verb} endpoint registered for path {path!r}. "
             "Register only one handler per (path, method)."
         )
-    seen.add(key)
-    return None
+    return (
+        f"Conflicting {verb} endpoints {previous!r} and {path!r} share "
+        f"the OpenAPI path {documented_path!r}."
+    )
 
 
 def get_duplicate_endpoint_errors(specs: list[Any]) -> list[str]:
@@ -200,7 +208,7 @@ def get_duplicate_endpoint_errors(specs: list[Any]) -> list[str]:
     Returns a list of error messages; empty if none.
     """
     errors: list[str] = []
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], str] = {}
     for spec in specs:
         path = getattr(spec, "path", None)
         methods = getattr(spec, "methods", None)
