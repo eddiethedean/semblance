@@ -11,7 +11,7 @@ Use the `semblance` command to scaffold a simulator, validate route links, serve
 | `semblance run app:api --port 8000` | Serve a `SemblanceAPI` using Uvicorn |
 | `semblance run app:app --reload` | Serve an exported FastAPI instance with automatic reload |
 | `semblance export openapi app:api -o openapi.json` | Write the OpenAPI schema |
-| `semblance export fixtures app:api -o fixtures` | Write successful sample responses and `openapi.json` |
+| `semblance export fixtures app:api --requests requests.json -o fixtures` | Write successful sample responses and `openapi.json` |
 
 Use `semblance --help` or a subcommand's `--help` for the complete argument list.
 
@@ -96,7 +96,14 @@ python -m pip install "httpx2>=2.13" "fastapi>=0.133.0" "starlette>=1.3.1"
 semblance export openapi app:api -o openapi.json --examples
 ```
 
-The exporter sends minimal requests: empty JSON for POST/PUT/PATCH, default query values, and `1` for path parameters. Routes that require additional input or authentication may not produce a successful sample. For stateful routes or scenarios, sampling can change the in-memory state used during that export.
+For legacy explicit routes, the fallback request uses `1` for path
+parameters and empty JSON for POST, PUT, or PATCH. For signature-based
+routes, the exporter reads examples from OpenAPI and lets FastAPI apply
+request defaults. It skips a route when required values are unavailable
+or the sampled request fails. Add a `Path(examples=[42])` to supply a
+typed path example. Requests that need fixture credentials or a specific
+body can use [fixture export with explicit samples](#export-fixtures).
+Sampling can advance scenarios or write to in-memory state.
 
 ## Export fixtures
 
@@ -123,7 +130,68 @@ The contents of `users_GET.json` are:
 ]
 ```
 
-Files use `{route_id}_{METHOD}.json`; for example, `/users/{id}` becomes `users_id_GET.json`. The same minimal-request rules apply as for OpenAPI examples. DELETE routes sampled with HTTP 204 get a `{"status":204}` fixture marker. Failed DELETE samples are skipped, and any stale DELETE fixture from an earlier export is removed.
+Files use `{route_id}_{METHOD}.json`; for example, `/users/{id}` becomes `users_id_GET.json`. DELETE routes sampled with HTTP 204 get a `{"status": 204}` fixture marker.
+A failed sample removes the previous fixture for that operation and reports
+the missing input or the HTTP status on stderr. Other operations continue
+exporting.
+
+Pass `--requests requests.json` to supply required inputs or guard headers.
+A request file, including an empty mapping, turns off legacy fallback
+sampling for the entire export. Explicit routes omitted from the mapping
+also lose the fallback of `1` for path parameters and `{}` for write bodies.
+Before reusing an output directory, supply required values for every
+operation that relies on these fallbacks. A missing value can remove a
+previous fixture even when the command exits successfully.
+
+Each key is an uppercase method followed by the path from OpenAPI. A route
+declared as `/orders/{id:int}` uses the key `GET /orders/{id}`. The request's
+`path`, `query`, and `headers` objects use wire names. Use an array of strings
+to send the same header more than once. The `json` property
+contains the complete JSON body, including an envelope if the route declares
+`Body(embed=True)`.
+
+For a protected request, save the following as **`policy-requests.json`**
+in the checkout used for the [policy example](route-signatures.md#operation-policies).
+
+```json
+{
+  "GET /orders/{order_id}/status": {
+    "path": {"order_id": 42},
+    "headers": {"X-Order-Key": "fixture-reader"}
+  }
+}
+```
+
+```bash
+semblance export fixtures examples.route_signatures.policy_app:simulated_app --requests policy-requests.json -o policy-fixtures
+```
+
+The exported order includes `order_id` and `status` after the policy applies
+response projection. Use only fixture credentials in request sample files.
+
+The same mapping is accepted by `export_fixtures(app, output_path, requests=...)`.
+The exporter fills missing values from documented request examples and
+lets validation apply request defaults.
+
+To try an embedded body, save both
+[order declaration examples](route-signatures.md#requests-and-responses)
+in `orders.py` as directed there. Save this as **`orders-requests.json`**.
+
+```json
+{
+  "POST /orders": {
+    "json": {"item": {"sku": "widget-01"}}
+  }
+}
+```
+
+```bash
+semblance export fixtures orders:api --requests orders-requests.json -o order-fixtures
+```
+
+This writes `orders_POST.json`, `orders_GET.json`, and `openapi.json` in
+`order-fixtures`. The DELETE is skipped and reported on stderr because
+its required path parameter was omitted.
 
 ## Configuration
 

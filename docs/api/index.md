@@ -41,18 +41,37 @@ list size, offsets, and filtering count toward the limit.
 
 ### Register a route
 
+Save the [starter app](../guides/getting-started.md) as `app.py`. Save
+the example below beside it as `reference_route.py`. This example reuses
+the starter's models and registers the route on its own API instance.
+
 ```python
-@api.get("/users", input=UserQuery, output=list[User], list_count=2)
-def users():
-    pass
+from typing import Annotated
+
+from app import User, UserQuery
+from fastapi import Query
+from semblance import SemblanceAPI
+
+api = SemblanceAPI()
+
+
+@api.get("/users", list_count=2)
+def users(query: Annotated[UserQuery, Query()]) -> list[User]:
+    raise NotImplementedError
 ```
 
-GET, POST, PUT, and PATCH require `input` and `output`. Their options are:
+Check the registration with `semblance validate reference_route:api`.
+Semblance infers inputs from FastAPI parameter declarations and the
+generated response from the return annotation. The [route signatures guide](../guides/route-signatures.md)
+explains supported input sources, empty responses, and migration from explicit models.
 
 | Option | Default | Behavior |
 |---|---|---|
-| `input` | Required | Pydantic model for request validation |
-| `output` | Required | A model, `list[Model]`, `PaginatedResponse[Model]`, or `PageSlice[Model]` |
+| `input` | Inferred from parameters | Explicit Pydantic input model. Use signature inference for FastAPI request markers such as `Query()` or `Body()`. |
+| `output` | Inferred from return annotation | Generate a Pydantic model, `list[Model]`, `PaginatedResponse[Model]`, or `PageSlice[Model]`. |
+| `response_model` | Inferred from return annotation | Explicit override for the generated response model. Choose either `response_model=` or `output=`. |
+| `status_code` | `200` with a body, `204` for legacy empty DELETE | Supported 2xx status. HTTP 205 is unsupported. For a new empty response, use `status_code=204` with `-> None`. |
+| `dependencies` | `()` | FastAPI `Depends(...)` or `Security(...)` declarations evaluated before generation. |
 | `list_count` | `None` | Fixed count or input field name; otherwise uses the API default |
 | `seed_from` | `None` | Input field containing a per-request seed |
 | `filter_by` | `None` | Filter generated list items to match the named input field |
@@ -67,7 +86,17 @@ GET, POST, PUT, and PATCH require `input` and `output`. Their options are:
 | `page_table` | `None` | Declared token-to-page mapping |
 | `summary`, `description`, `tags` | `None` | OpenAPI documentation metadata |
 
-DELETE supports `input`, optional `output`, `rate_limit`, `bearer_tokens`, `oauth`, `errors`, `scenario`, `page_table`, and OpenAPI metadata. It returns 204 when `output=None`, or 200 with a generated body when an output model is supplied. It does not accept the generation, random-error, or timing options listed for GET/POST/PUT/PATCH.
+On stateful writes, supplying `status_code=` or `response_model=` enables
+the [stricter identity rules](../guides/stateful-mode.md#ids-and-collection-paths),
+including for routes that still declare explicit input models.
+
+DELETE accepts the request and response options above, plus `rate_limit`,
+`bearer_tokens`, `oauth`, `errors`, `scenario`, `page_table`, and OpenAPI
+metadata. A legacy DELETE with explicit `input=` and omitted `output=`
+defaults to an empty 204. A stateless DELETE declared with a response model
+defaults to 200. Stateful deletion by ID always sends an empty 204, including
+legacy declarations with an explicit output model. New stateful item DELETE
+declarations use `status_code=204` with `-> None`.
 
 The decorated handler is a registration placeholder. Duplicate registrations for the same path and method raise an error when building the app.
 
@@ -76,7 +105,7 @@ The decorated handler is a registration placeholder. Duplicate registrations for
 | Method | Result |
 |---|---|
 | `api.as_fastapi() -> FastAPI` | Build a FastAPI app with `/docs` and `/openapi.json`. Raises `ValueError` for duplicate routes, incompatible page tables, invalid policy references, or link errors when `validate_links=True`. |
-| `api.mount_into(app, path_prefix="/") -> None` | Build and mount the simulator as a sub-app. With `path_prefix="/mock"`, its docs are at `/mock/docs`. |
+| `api.mount_into(app, path_prefix="/") -> FastAPI` | Build, mount, and return the simulator sub-app. Set dependency overrides on that returned app. With `path_prefix="/mock"`, its docs are at `/mock/docs`. |
 | `api.add_middleware(middleware_class, **kwargs) -> None` | Register middleware before building the app. The first registered class is outermost among these middleware. |
 | `api.get_endpoint_specs()` | Return a copy of registered endpoint specifications |
 | `api.get_spec(path, method)` | Look up a specification, or return `None` |
@@ -87,7 +116,8 @@ The decorated handler is a registration placeholder. Duplicate registrations for
 Import `OAuthEngine`, `ClientRegistration`, and `OAuthPolicy` from
 `semblance.oauth`. Build an optional FastAPI router with `create_oauth_router`
 and configure its paths with `OAuthPaths` from `semblance.oauth_http`.
-See the [OAuth guide](../guides/oauth.md) for a runnable setup.
+For a scoped FastAPI dependency, use `require_oauth(router)` from
+`semblance.security`. See the [OAuth guide](../guides/oauth.md) for setup.
 
 ## Field links
 
@@ -140,7 +170,12 @@ steps = (ScenarioStep(status=503, detail="Busy"), ScenarioStep(status=200))
 | `from semblance.property_testing import strategy_for_input_model` | Build a Hypothesis strategy from common input field types |
 | `from semblance.property_testing import test_endpoint` | Generate requests, check statuses, validate responses, and apply invariants |
 
-`test_endpoint(client, method, path, input_strategy, output_model, path_params=None, validate_response=True, invariants=())` runs the property test immediately. Each invariant receives `(input_model_instance, response_body)`. Property testing requires `hypothesis`. See [Testing](../guides/testing.md) for runnable pytest examples.
+`test_endpoint(client, method, path, input_strategy, output_model, path_params=None, validate_response=True, invariants=())` runs the property test immediately. Each invariant receives `(input_model_instance, response_body)`. Use `test_endpoint(client, spec=spec, input_strategy=...)` to test the
+declared wire inputs, exact success status, and public response schema of
+a spec returned by `api.get_spec()`. The strategy is optional in spec mode.
+Spec-mode invariants receive the wire request mapping and decoded response.
+Property testing requires `hypothesis`. Spec response validation also
+requires `jsonschema`. See [Testing](../guides/testing.md) for runnable examples.
 
 ## Adapter packages
 
@@ -153,7 +188,7 @@ Import `export_openapi` and `export_fixtures` from `semblance.export`.
 | Signature | Result |
 |---|---|
 | `export_openapi(app, include_examples=False)` | Return the OpenAPI schema as a dictionary. Setting `include_examples=True` calls routes to capture successful examples. |
-| `export_fixtures(app, output_path)` | Write the schema and successful response fixtures. Returns `None`. |
+| `export_fixtures(app, output_path, *, requests=None)` | Write the schema and successful response fixtures. Pass wire request samples keyed by uppercase method and OpenAPI path. Returns `None`. |
 
 Response sampling requires the optional test client. Missing dependencies
 can raise an import-time `RuntimeError` when loading that client. See

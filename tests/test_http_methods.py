@@ -502,6 +502,35 @@ class TestPutPatchDelete:
         assert response.json() == {"id": 23, "details": [{"serial": 1}, {"serial": 2}]}
         assert next(serials) == 3
 
+    def test_failed_path_merge_discards_captured_nested_defaults(self):
+        serials = count(1)
+
+        class Details(BaseModel):
+            serial: int = Field(default_factory=lambda: next(serials))
+
+        class ItemInput(BaseModel):
+            id: int = 1
+            details: list[Details]
+
+            @model_validator(mode="after")
+            def check_id(self) -> Self:
+                if self.id <= 0:
+                    raise ValueError("id must be positive")
+                return self
+
+        class ItemOutput(BaseModel):
+            id: Annotated[int, FromInput("id")]
+            details: Annotated[list[dict[str, int]], FromInput("details")]
+
+        api = SemblanceAPI()
+        api.post("/items/{id}", input=ItemInput, output=ItemOutput)(lambda: None)
+        with make_client(api.as_fastapi()) as client:
+            assert client.post("/items/0", json={"details": [{}]}).status_code == 422
+            response = client.post("/items/23", json={"details": [{}, {}]})
+        assert response.status_code == 200
+        assert response.json() == {"id": 23, "details": [{"serial": 2}, {"serial": 3}]}
+        assert next(serials) == 4
+
     def test_path_merge_keeps_separate_defaults_for_repeated_input(self):
         serials = count(1)
 
@@ -978,7 +1007,7 @@ class TestValidateResponses:
         class BadItem:
             name = 123
 
-        with patch("semblance.api.build_response", return_value=[BadItem()]):
+        with patch("semblance._execution.build_response", return_value=[BadItem()]):
             with pytest.raises(ValidationError):
                 client.get("/users?name=x")
 

@@ -4,6 +4,14 @@ All notable changes to `semblance-databricks` are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-13
+
+### Fixed
+
+- Preserve DBFS state on failed writes and enforce file and byte limits before committing.
+- Validate cluster, library, pagination, and SQL fixture callback inputs.
+- Avoid reusing job IDs still referenced by fixture runs and keep pagination revision checks consistent.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
@@ -92,7 +100,8 @@ Workspace compute / jobs / artifacts / permissions / SQL-statement MVP (Phase 10
 - Invalid JSON bodies return 400 instead of empty-object creates
 - DBFS put stores base64 contents and refuses path traversal in the temp-dir backend
 
-[Unreleased]: https://github.com/eddiethedean/semblance/compare/databricks-v0.5.0...HEAD
+[Unreleased]: https://github.com/eddiethedean/semblance/compare/databricks-v0.5.1...HEAD
+[0.5.1]: https://github.com/eddiethedean/semblance/compare/databricks-v0.5.0...databricks-v0.5.1
 [0.5.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.4.0...databricks-v0.5.0
 [0.4.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.2.0...databricks-v0.4.0
 [0.2.0]: https://github.com/eddiethedean/semblance/compare/databricks-v0.1.2...databricks-v0.2.0

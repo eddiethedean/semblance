@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from semblance._routing import openapi_path as _openapi_path
 from semblance.links import (
     ComputedFrom,
     DateRangeFrom,
@@ -175,25 +176,50 @@ def validate_specs(
     return errors
 
 
+def _duplicate_endpoint_error(
+    seen: dict[tuple[str, str], str],
+    path: str,
+    method: str,
+    *,
+    normalize_method: bool = False,
+) -> str | None:
+    """Track a route and report a repeated declaration."""
+    verb = (method or "GET").upper() if normalize_method else method
+    try:
+        documented_path = _openapi_path(path)
+    except (AssertionError, ValueError) as exc:
+        return f"{verb} {path}: {exc}"
+    key = (documented_path, verb)
+    previous = seen.get(key)
+    if previous is None:
+        seen[key] = path
+        return None
+    if previous == path:
+        return (
+            f"Duplicate {verb} endpoint registered for path {path!r}. "
+            "Register only one handler per (path, method)."
+        )
+    return (
+        f"Conflicting {verb} endpoints {previous!r} and {path!r} share "
+        f"the OpenAPI path {documented_path!r}."
+    )
+
+
 def get_duplicate_endpoint_errors(specs: list[Any]) -> list[str]:
     """
     Check for duplicate (path, method) registrations.
     Returns a list of error messages; empty if none.
     """
     errors: list[str] = []
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], str] = {}
     for spec in specs:
         path = getattr(spec, "path", None)
         methods = getattr(spec, "methods", None)
         if path is None or methods is None:
             continue
         for method in methods:
-            key = (path, method)
-            if key in seen:
-                method_upper = (method or "GET").upper()
-                errors.append(
-                    f"Duplicate {method_upper} endpoint registered for path {path!r}. "
-                    "Register only one handler per (path, method)."
-                )
-            seen.add(key)
+            if error := _duplicate_endpoint_error(
+                seen, path, method, normalize_method=True
+            ):
+                errors.append(error)
     return errors

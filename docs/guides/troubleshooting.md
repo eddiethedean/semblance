@@ -27,6 +27,17 @@ Common issues and how to fix them.
 
 See [Stateful Mode](stateful-mode.md).
 
+## Stateful writes return 409 or 422
+
+A typed collection POST can return 409 when its generated ID is already
+stored. Fixed seeds can repeat generated IDs. Bind unique IDs from the
+request or use PUT with a distinct path ID.
+
+A 422 with an identity error means the generated or serialized ID cannot
+be used with the item route. Check the item GET's path converter, type and
+constraints, and verify that a custom serializer keeps the ID value.
+See [stateful identities](stateful-mode.md#ids-and-collection-paths).
+
 ## 422 validation errors
 
 A 422 from request validation has an array of issues in `detail`. Check the
@@ -55,9 +66,13 @@ See [Simulation Options](simulation-options.md).
 
 **Symptom:** Core `SemblanceAPI` route returns 401.
 
-**Cause:** The route has `bearer_tokens=` set and the request omitted `Authorization: Bearer …` or used a token not in the list.
+**Cause:** A static bearer allow-list, OAuth guard, security profile, or
+custom FastAPI dependency can reject missing or invalid credentials.
 
-**Fix:** Send a listed token, or omit `bearer_tokens` to leave the route open. Adapter Foundry/Databricks auth modes are separate.
+**Fix:** Check the operation's security requirements and send the configured
+test credential. For a scoped OAuth route, use a live fixture token with
+the requested scopes. Missing scopes can produce a 403. See the
+[route security guide](route-signatures.md#guards-oauth-and-operation-policies).
 
 See [Simulation Options](simulation-options.md).
 

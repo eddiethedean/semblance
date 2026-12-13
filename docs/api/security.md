@@ -45,6 +45,8 @@ Install `semblance[oidc]` before creating an `OIDCProvider`.
 
 ::: semblance.oauth_http.create_oauth_router
 
+::: semblance.security.require_oauth
+
 ::: semblance.oauth_http.create_client_credentials_router
 
 ::: semblance.oauth_http.OAuthPaths
@@ -92,6 +94,23 @@ and [audit history](../guides/security.md#retain-audit-events).
 | `before_auth`, `after_auth` | Optional sync or async request hooks around credential evaluation. |
 
 ::: semblance.security.SecurityProfile
+    options:
+      members:
+        - require
+
+## Native FastAPI policy hooks
+
+Use these with a `SecurityRuntime` installed on the app, an
+`APIRouter(route_class=SecurityRoute)`, and `Depends(profile.require(operation))`.
+See the [native policy walkthrough](../guides/route-signatures.md#operation-policies).
+
+::: semblance.security_adapter.SecurityRoute
+
+::: semblance.security_adapter.authorize_resource
+
+::: semblance.security_adapter.project_resource
+
+### Policy types
 
 ::: semblance.security.SecurityPolicy
 

@@ -2,8 +2,7 @@
 
 ## Phase 0.13 — Route models and security from function signatures
 
-**Target release:** Semblance 0.13.0.
-**Status:** Planned.
+Released with Semblance 0.13.0, Foundry 0.4.1, and Databricks 0.5.1.
 
 - Let `SemblanceAPI` infer request and response models from a typed function
   signature. Support typed paths, scalar and grouped query fields, embedded
@@ -17,11 +16,13 @@
 - Declare scoped OAuth guards from the configured token router. Select 0.12
   policies by their `METHOD /path-template` keys. Reuse those dependencies on
   native FastAPI routes with the resource and response projection hooks.
+- Use the resolved request and response contract for route validation, fixture
+  export, and property tests.
 - Keep `input=`, `output=`, and existing profile configuration available for
   routes and app-wide controls.
 
-See the [route signature plan](route_signature_plan.md) for inference rules,
-compatibility cases, and release checks.
+See the [route signatures guide](guides/route-signatures.md) for examples
+and the [upgrade guide](upgrading.md) for compatibility notes.
 
 ## Phase 0.12 — API security simulation
 

@@ -130,7 +130,7 @@ def test_seed_from_float(
     api.get("/item", input=QueryWithSeed, output=Item, seed_from="seed")(lambda: None)
     client = make_client(api.as_fastapi(), raise_server_exceptions=False)
 
-    with patch("semblance.api.build_response", wraps=build_response) as build:
+    with patch("semblance._execution.build_response", wraps=build_response) as build:
         response = client.get("/item", params={"seed": query_seed})
 
     assert response.status_code == 200

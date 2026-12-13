@@ -16,10 +16,12 @@ import webbrowser
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 from html import unescape
 from http.server import HTTPServer
 from pathlib import Path
 from time import monotonic, sleep
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -109,6 +111,49 @@ def app_file(site: Path, tmp_path: Path) -> Path:
     )
 
 
+def test_readme_per_request_seed(site: Path, tmp_path: Path) -> None:
+    starter = snippet(site, "guides/getting-started", "class UserQuery")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = [
+        block.split("\n```", maxsplit=1)[0] for block in readme.split("```python\n")[1:]
+    ]
+    test_source = next(block for block in blocks if "def test_users():" in block)
+    write(tmp_path, "app.py", starter)
+    write(tmp_path, "test_app.py", test_source)
+    test_command = [sys.executable, "-m", "pytest", "-q", "test_app.py"]
+    run(test_command, tmp_path)
+
+    recipe = next(
+        block for block in blocks if block.startswith("class SeededUserQuery(")
+    )
+    seeded_request = next(
+        block
+        for block in blocks
+        if block.startswith("response = client.get(") and '"seed": 42' in block
+    )
+    original_request = next(
+        line.strip()
+        for line in test_source.splitlines()
+        if line.lstrip().startswith("response = client.get(")
+    )
+    write(
+        tmp_path, "test_app.py", test_source.replace(original_request, seeded_request)
+    )
+    before_api, _ = starter.split("api = SemblanceAPI(", maxsplit=1)
+    source = before_api + recipe + "\napp = api.as_fastapi()\n"
+    app = write(tmp_path, "app.py", source)
+    run(test_command, tmp_path)
+    namespace = runpy.run_path(str(app))
+    with TestClient(namespace["app"]) as client:
+        first = client.get("/users?seed=42")
+        same = client.get("/users?seed=42")
+        different = client.get("/users?seed=43")
+        assert first.status_code == same.status_code == different.status_code == 200
+        assert first.json() == same.json()
+        assert first.json()[0]["created_at"] != different.json()[0]["created_at"]
+        assert client.get("/users").status_code == 422
+
+
 def test_testing_and_retry_guides(site: Path, tmp_path: Path) -> None:
     app_file(site, tmp_path)
     files = {
@@ -145,6 +190,163 @@ def test_cli_exports(site: Path, tmp_path: Path) -> None:
     assert all(row["name"] == "alice" and row["created_at"] for row in fixtures)
 
 
+def test_fixture_request_file_disables_legacy_fallback(
+    site: Path, tmp_path: Path
+) -> None:
+    app = app_file(site, tmp_path)
+    legacy_route = """
+class PathId(BaseModel):
+    id: int = 0
+
+
+@api.get("/users/{id}", input=PathId, output=PathId)
+def get_user():
+    pass
+
+
+"""
+    app.write_text(
+        app.read_text(encoding="utf-8").replace(
+            "app = api.as_fastapi()", legacy_route + "app = api.as_fastapi()"
+        ),
+        encoding="utf-8",
+    )
+    export = command(snippet(site, "guides/cli", "export fixtures app:api -o fixtures"))
+    run(export, tmp_path)
+    legacy_fixture = tmp_path / "fixtures/users_id_GET.json"
+    assert legacy_fixture.is_file()
+
+    requests = {"GET /users": {"query": {"name": "bob"}}}
+    write(tmp_path, "requests.json", json.dumps(requests))
+    export_with_requests = [*export, "--requests", "requests.json"]
+    result = subprocess.run(
+        export_with_requests,
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert "GET /users/{id}: missing path parameter 'id'" in result.stderr
+    assert not legacy_fixture.exists()
+    users = json.loads((tmp_path / "fixtures/users_GET.json").read_text())
+    assert users[0]["name"] == "bob"
+    assert (tmp_path / "fixtures/openapi.json").is_file()
+
+    requests["GET /users/{id}"] = {"path": {"id": "42"}}
+    write(tmp_path, "requests.json", json.dumps(requests))
+    run(export_with_requests, tmp_path)
+    assert legacy_fixture.is_file()
+
+
+def test_signature_property_walkthrough(site: Path, tmp_path: Path) -> None:
+    source = snippet(site, "guides/route-signatures", "class Order(BaseModel)")
+    write(tmp_path, "orders.py", source)
+    test_source = snippet(site, "guides/testing", "def test_orders(")
+    write(tmp_path, "test_orders.py", test_source)
+    result = run([sys.executable, "-m", "pytest", "-q", "test_orders.py"], tmp_path)
+    assert "1 passed" in result, result
+
+
+def test_cookbook_pagination(site: Path, tmp_path: Path) -> None:
+    starter = snippet(site, "guides/getting-started", "class UserQuery")
+    before_route, _ = starter.split('@api.get("/users"', maxsplit=1)
+    recipe = snippet(site, "guides/cookbook", "class UserListQuery")
+    source = before_route + recipe + "\napp = api.as_fastapi()\n"
+    path = write(tmp_path, "app.py", source)
+    run(["semblance", "validate", "app:api"], tmp_path)
+    with TestClient(runpy.run_path(str(path))["app"]) as client:
+        response = client.get("/users", params={"limit": 1, "offset": 1})
+        assert response.status_code == 200
+        page = response.json()
+        assert page["total"] >= 2
+        assert page["limit"] == page["offset"] == 1
+        (user,) = page["items"]
+        assert user["name"] == "alice"
+        assert datetime.fromisoformat(user["created_at"]).year == 2024
+        assert client.get("/users?limit=51").status_code == 422
+
+
+def test_cookbook_property_recipe(site: Path, tmp_path: Path) -> None:
+    app_file(site, tmp_path)
+    recipe = snippet(site, "guides/cookbook", "def test_user_contract(")
+    write(tmp_path, "test_user_contract.py", recipe)
+    result = run(
+        [sys.executable, "-m", "pytest", "-q", "test_user_contract.py"], tmp_path
+    )
+    assert "1 passed" in result, result
+
+
+def test_cookbook_rate_limiting(
+    site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starter = snippet(site, "guides/getting-started", "class UserQuery")
+    before_route, remaining = starter.split('@api.get("/users"', maxsplit=1)
+    _, after_route = remaining.split("app = api.as_fastapi()", maxsplit=1)
+    recipe = snippet(site, "guides/cookbook", "rate_limit=10")
+    source = before_route + recipe + "\napp = api.as_fastapi()" + after_route
+    namespace = runpy.run_path(str(write(tmp_path, "app.py", source)))
+    monkeypatch.setattr(
+        "semblance.rate_limit.time", SimpleNamespace(monotonic=lambda: 100.0)
+    )
+    with TestClient(namespace["app"]) as client:
+        for _ in range(10):
+            response = client.get("/users", params={"limit": 3})
+            assert response.status_code == 200
+            assert len(response.json()) == 3
+        assert client.get("/users").status_code == 429
+
+
+def test_signature_requests_and_fixture_export(site: Path, tmp_path: Path) -> None:
+    page = "guides/route-signatures"
+    app = snippet(site, page, "class Order(BaseModel)")
+    write_routes = snippet(site, page, "class OrderInput")
+    source = app.replace(
+        "app = api.as_fastapi()", write_routes + "\napp = api.as_fastapi()"
+    )
+    path = write(tmp_path, "orders.py", source)
+    with TestClient(runpy.run_path(str(path))["app"]) as client:
+        assert len(client.get("/orders?limit=3").json()) == 3
+        assert client.get("/orders?limit=0").status_code == 422
+        body = {"sku": "widget-01"}
+        assert client.post("/orders", json={"item": body}).status_code == 201
+        assert client.post("/orders", json=body).status_code == 422
+        deleted = client.delete("/orders/42")
+        assert deleted.status_code == 204
+        assert not deleted.content
+    cli_page = "guides/cli"
+    samples = snippet(site, cli_page, '"POST /orders"')
+    write(tmp_path, "orders-requests.json", samples)
+    export = snippet(site, cli_page, "--requests orders-requests.json")
+    run(command(export), tmp_path)
+    fixtures = tmp_path / "order-fixtures"
+    assert sorted(path.name for path in fixtures.iterdir()) == [
+        "openapi.json",
+        "orders_GET.json",
+        "orders_POST.json",
+    ]
+    assert set(json.loads((fixtures / "orders_POST.json").read_text())) == {
+        "order_id",
+        "status",
+    }
+
+
+def test_policy_fixture_export(site: Path, tmp_path: Path) -> None:
+    page = "guides/cli"
+    samples = snippet(site, page, '"GET /orders/{order_id}/status"')
+    command_block = snippet(site, page, "--requests policy-requests.json")
+    fixtures = tmp_path / "policy-fixtures"
+    args = command(command_block)
+    args[args.index("policy-requests.json")] = str(
+        write(tmp_path, "policy-requests.json", samples)
+    )
+    args[args.index("policy-fixtures")] = str(fixtures)
+    run(args, ROOT)
+    order = json.loads((fixtures / "orders_order_id_status_GET.json").read_text())
+    assert order["order_id"] == 42
+    assert set(order) == {"order_id", "status"}
+
+
 def test_stateful_guide(site: Path, tmp_path: Path) -> None:
     source = snippet(site, "guides/stateful-mode", "class EmptyQuery")
     namespace = runpy.run_path(str(write(tmp_path, "stateful.py", source)))
@@ -162,6 +364,28 @@ def test_stateful_guide(site: Path, tmp_path: Path) -> None:
         assert client.delete("/users/101").status_code == 204
         assert client.get("/users/101").status_code == 404
         assert client.get("/users").json() == []
+
+
+@pytest.mark.parametrize("explicit_status", [False, True])
+def test_stateful_post_identity(
+    site: Path, tmp_path: Path, explicit_status: bool
+) -> None:
+    source = snippet(site, "guides/stateful-mode", "class EmptyQuery")
+    if explicit_status:
+        before, rest = source.split('@api.post("/users"', maxsplit=1)
+        _, after = rest.split('@api.get("/users"', maxsplit=1)
+        replacement = snippet(site, "guides/stateful-mode", "status_code=201")
+        source = before + replacement + '\n\n@api.get("/users"' + after
+    namespace = runpy.run_path(str(write(tmp_path, "stateful.py", source)))
+    with TestClient(namespace["api"].as_fastapi()) as client:
+        user = {"id": 101, "name": "alice"}
+        first = client.post("/users", json=user)
+        second = client.post("/users", json=user)
+        assert (first.status_code, second.status_code) == (
+            (201, 409) if explicit_status else (200, 200)
+        )
+        if explicit_status:
+            assert client.get("/users").json() == [user]
 
 
 def test_pagination_guide(site: Path, tmp_path: Path) -> None:
@@ -247,6 +471,40 @@ def test_oauth_guide(site: Path, tmp_path: Path) -> None:
         token = response.json()["access_token"]
         items = client.get("/items", headers={"Authorization": f"Bearer {token}"})
     assert items.status_code == 200
+
+
+def test_signature_oauth_walkthrough(site: Path) -> None:
+    page = "guides/route-signatures"
+    startup = snippet(site, page, "semblance run examples.route_signatures.app:app")
+    token_curl = snippet(site, page, "orders-client:local-secret")
+    order_curl = snippet(site, page, "Authorization: Bearer <access_token>")
+    with server(command(startup), ROOT, 8000):
+        status, _ = curl("curl http://127.0.0.1:8000/orders/42/status", ROOT)
+        assert status == 401
+        status, token = curl(token_curl, ROOT)
+        assert status == 200
+        status, order = curl(
+            order_curl.replace("<access_token>", token["access_token"]), ROOT
+        )
+        assert status == 200
+        assert order["order_id"] == 42
+        result = run([sys.executable, "-m", "examples.route_signatures.client"], ROOT)
+        assert "'order_id': 42" in result
+
+
+@pytest.mark.parametrize("app", ["simulated_app", "native_app"])
+def test_signature_policy_walkthrough(site: Path, app: str) -> None:
+    page = "guides/route-signatures"
+    startup = snippet(site, page, "examples.route_signatures.policy_app:")
+    start = next(line for line in startup.splitlines() if line.endswith(":" + app))
+    request = snippet(site, page, "X-Order-Key: fixture-reader")
+    with server(command(start), ROOT, 8000):
+        status, order = curl(request, ROOT)
+    assert status == 200
+    assert order["order_id"] == 42
+    assert set(order) == {"order_id", "status"}
+    if app == "native_app":
+        assert order["status"] == "ready"
 
 
 @pytest.mark.parametrize(

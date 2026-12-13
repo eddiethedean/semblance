@@ -7,6 +7,7 @@ Start with [Getting started](getting-started.md), then choose the behavior your 
 | Guide | Description |
 |-------|-------------|
 | [Getting Started](getting-started.md) | Install, first API, and run |
+| [Route signatures](route-signatures.md) | Type path, query, and body inputs, declare responses, and reuse guards |
 | [Concepts](concepts.md) | Requests, responses, generation, seeding, and state |
 | [Realistic data with Capper](realistic-data.md) | Generate names, emails, companies, and cities |
 | [Input and Output Binding](input-output-binding.md) | FromInput, DateRangeFrom, query/body/path |

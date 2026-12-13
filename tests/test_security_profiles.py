@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 import pytest
-from fastapi import Request
+from fastapi import Depends, Request
 from pydantic import BaseModel, Field
 
 from semblance import (
@@ -935,7 +935,8 @@ def test_private_fixture_pages_do_not_emit_a_cursor_for_an_invisible_page() -> N
     }
 
 
-def test_verifier_extension_and_scenarios_are_instance_local() -> None:
+@pytest.mark.parametrize("annotated", [False, True])
+def test_verifier_extension_and_scenarios_are_instance_local(annotated: bool) -> None:
     def verify(request: Request, runtime: SecurityRuntime) -> CredentialEvidence | None:
         return (
             CredentialEvidence("alice", "test-hook")
@@ -946,11 +947,17 @@ def test_verifier_extension_and_scenarios_are_instance_local() -> None:
     profile = SecurityProfile(
         principals={"alice": Principal("alice")},
         schemes={"fixture": CredentialScheme("custom", verifier=verify)},
-        default=SecurityPolicy(requirements=(("fixture",),)),
+        operations={"GET /route": SecurityPolicy(requirements=(("fixture",),))},
         scenarios={"GET /route": (SecurityOutcome(503), SecurityOutcome(200))},
     )
     api = SemblanceAPI(security_profile=profile)
-    api.get("/route", input=Query, output=Query)(lambda: None)
+    if annotated:
+
+        @api.get("/route", dependencies=[Depends(profile.require("GET /route"))])
+        def check() -> Query:
+            raise AssertionError("declaration called")
+    else:
+        api.get("/route", input=Query, output=Query)(lambda: None)
     first = api.as_fastapi()
     second = api.as_fastapi()
     one, two = make_client(first), make_client(second)

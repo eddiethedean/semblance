@@ -30,6 +30,7 @@ Send requests from a second terminal. The server exposes interactive API docs at
 | [Request links](request_links.md) | Values copied from headers and cookies |
 | [Custom links](plugins.md) | A field supplied by an environment variable |
 | [Error simulation](error_simulation.md) | Configured success and failure responses |
+| [Typed order routes](../guides/route-signatures.md) | Validate typed inputs, declare success statuses, and reuse OAuth and operation policies |
 | [OAuth service client](../guides/oauth.md#serve-a-protected-route) | Request a token and call one protected endpoint |
 | [Two-tenant invoices](https://github.com/eddiethedean/semblance/tree/main/examples/security_profiles) | Browser login, tenant isolation, write denial, quota, and revocation. Requires a browser and two loopback ports. |
 | [Foundry browser app](https://github.com/eddiethedean/semblance/tree/main/examples/foundry_browser_oauth) | OSDK consent, refresh, and sign-out. Requires Node.js 22 and the Foundry adapter. |

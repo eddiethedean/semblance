@@ -18,7 +18,10 @@ Save this as **`app.py`**:
 {% include-markdown "../../examples/quickstart/app.py" %}
 ```
 
-`UserQuery` defines the accepted query parameters. `User` defines the response fields. `FromInput("name")` copies the requested name, and `DateRangeFrom(...)` generates timestamps within the requested date range.
+`Annotated[UserQuery, Query()]` exposes the model fields as query parameters.
+The return annotation `list[User]` defines the generated response.
+FastAPI validates `limit` against its bounds, and `list_count="limit"` uses
+that value to choose how many users to return. Try `/users?limit=3` for three results. `FromInput("name")` copies the requested name, and `DateRangeFrom(...)` generates timestamps within the requested date range.
 
 The function body is a registration placeholder. Semblance ignores it when generating responses.
 
@@ -88,6 +91,7 @@ With the same seed, date range, and dependency versions, the generated timestamp
 
 | Task | Guide |
 |---|---|
+| Add typed path and body parameters or migrate an explicit declaration | [Route signatures](route-signatures.md) |
 | Add realistic names and emails | [Realistic data with Capper](realistic-data.md) |
 | Write a pytest test for this API | [Testing](testing.md) |
 | Return a temporary failure, then recover | [Simulation options](simulation-options.md#scenario-steps) |

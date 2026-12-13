@@ -42,7 +42,10 @@ class User(BaseModel):
 
 If `start_date` and `end_date` are present on the input, `created_at` is a random datetime in that range. When `end <= start`, the result is `start`.
 
-## Input Sources
+## Input sources for explicit models
+
+The declarations below use `input=` and `output=`. See [Route signatures](route-signatures.md)
+for inferred inputs and outputs.
 
 ### Query Parameters (GET)
 
@@ -100,7 +103,9 @@ def delete_user_with_response():
     pass
 ```
 
-For DELETE, omit `output` for 204 No Content, or provide an output model for 200 with a generated body.
+For legacy explicit-model DELETE, omit `output` for 204 No Content. An output
+model gives a stateless DELETE a generated body. Stateful deletion by ID
+always sends 204 with an empty body.
 
 ## Output Types
 

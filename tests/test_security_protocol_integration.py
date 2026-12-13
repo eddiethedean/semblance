@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import ssl
 from base64 import b64encode
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -42,6 +43,17 @@ class Probe(BaseModel):
 def _app(
     implementation: str, profile: SecurityProfile | None, *, token: str | None = None
 ) -> tuple[FastAPI, str]:
+    if implementation == "core-annotated":
+        assert profile is not None and profile.default is not None
+        operation = "GET /probe"
+        profile = replace(profile, operations={operation: profile.default})
+        api = SemblanceAPI(security_profile=profile)
+
+        @api.get("/probe", dependencies=[Depends(profile.require(operation))])
+        def probe() -> Probe:
+            raise AssertionError("declaration called")
+
+        return api.as_fastapi(), "/probe"
     if implementation == "core":
         api = SemblanceAPI(security_profile=profile)
         api.get(
@@ -73,14 +85,21 @@ def _app(
     ).load_bundled_fixture().as_fastapi(), "/api/v2/ontologies"
 
 
-@pytest.mark.parametrize("implementation", ["core", "databricks", "foundry"])
-@pytest.mark.parametrize("profiled", [False, True])
+@pytest.mark.parametrize(
+    ("implementation", "profiled"),
+    [
+        (name, profiled)
+        for name in ("core", "databricks", "foundry")
+        for profiled in (False, True)
+    ]
+    + [("core-annotated", True)],
+)
 def test_shared_bearer_header_grammar(implementation: str, profiled: bool) -> None:
     token = "fixture-token"
     profile = None
     app_token: str | None = token
     if profiled:
-        if implementation == "core":
+        if implementation in {"core", "core-annotated"}:
             scheme = CredentialScheme(
                 "bearer", credentials=(FixtureCredential("fixture", "client", token),)
             )
@@ -130,7 +149,8 @@ def test_shared_bearer_header_grammar(implementation: str, profiled: bool) -> No
             assert token not in response.text
 
 
-def test_core_basic_header_grammar() -> None:
+@pytest.mark.parametrize("implementation", ["core", "core-annotated"])
+def test_core_basic_header_grammar(implementation: str) -> None:
     profile = SecurityProfile(
         principals={"client": Principal("client")},
         schemes={
@@ -145,7 +165,7 @@ def test_core_basic_header_grammar() -> None:
         },
         default=SecurityPolicy(requirements=(("access",),)),
     )
-    app, path = _app("core", profile)
+    app, path = _app(implementation, profile)
     encoded = b64encode(b"client:local-only")
     header = b"authorization"
     with TestClient(app) as client:
@@ -167,7 +187,9 @@ def test_core_basic_header_grammar() -> None:
             assert encoded not in response.content
 
 
-@pytest.mark.parametrize("implementation", ["core", "databricks", "foundry"])
+@pytest.mark.parametrize(
+    "implementation", ["core", "core-annotated", "databricks", "foundry"]
+)
 def test_shared_signatures_and_gateway_policy(implementation: str) -> None:
     pytest.importorskip("http_message_signatures")
     proof = HTTPMessageSignatures(
@@ -206,7 +228,9 @@ def test_shared_signatures_and_gateway_policy(implementation: str) -> None:
         assert client.get(path, headers=headers).status_code == 409
 
 
-@pytest.mark.parametrize("implementation", ["core", "databricks", "foundry"])
+@pytest.mark.parametrize(
+    "implementation", ["core", "core-annotated", "databricks", "foundry"]
+)
 def test_shared_mtls_maps_a_verified_peer(implementation: str, tmp_path: Path) -> None:
     ca, cert, key, clients = _test_certificates(tmp_path)
     client_certificate, _ = clients["valid"]

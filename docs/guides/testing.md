@@ -122,10 +122,10 @@ Successful execution exits with status 0 and no output.
 
 ## Test many inputs with Hypothesis
 
-Install Hypothesis:
+Install Hypothesis and the JSON Schema validator used for spec-based tests:
 
 ```bash
-pip install hypothesis
+pip install hypothesis jsonschema
 ```
 
 Save this standalone test as **`test_properties.py`**:
@@ -198,6 +198,38 @@ explicit client context manager shown above.
 
 `@pytest.mark.semblance_property_tests(app="app:api")` parametrizes tests
 that accept both `endpoint_path` and `endpoint_method`. Call the
-property helper with a strategy and expected output for the endpoint you
-want to exercise. The helper accepts 200, 201, and 204 as successes and
+legacy model-based helper with a strategy and expected output for the endpoint you
+want to exercise. In that mode, the helper accepts 200, 201, and 204 as successes and
 skips body validation and invariants on 204. It returns `None` on success.
+
+### Test a signature-based endpoint
+
+Save the first [route-signature example](route-signatures.md) as
+**`orders.py`**. Install the test dependencies from the start of this guide
+and run `python -m pip install hypothesis jsonschema`. Save the test below
+beside it as **`test_orders.py`**.
+
+Look up the endpoint from the installed pytest plugin's `endpoint_path` and
+`endpoint_method` parameters. The helper generates a request using path
+constraints, wire names, and the declared body shape. It checks the exact
+success status and the public response schema, including response projection.
+
+```python
+import pytest
+from semblance.property_testing import test_endpoint as check_endpoint
+
+
+@pytest.mark.semblance_property_tests(app="orders:api")
+def test_orders(semblance_api, semblance_client, endpoint_path, endpoint_method):
+    spec = semblance_api.get_spec(endpoint_path, endpoint_method)
+    assert spec is not None
+    check_endpoint(semblance_client, spec=spec)
+```
+
+Run `python -m pytest -q test_orders.py`. With the first example alone,
+pytest reports `1 passed`.
+
+Pass a Hypothesis `input_strategy` that produces wire request mappings for
+constraints that span fields or for guard credentials. It uses the same
+`path`, `query`, `headers`, and `json` keys as
+[fixture request samples](cli.md#export-fixtures).

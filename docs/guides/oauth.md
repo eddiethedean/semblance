@@ -40,9 +40,13 @@ curl -H "Authorization: Bearer <access_token>" http://127.0.0.1:8000/items
 ```
 
 Routes also accept `bearer_tokens` for static test tokens. If a route sets
-both options, either credential works. Routes with neither option stay open.
-Configured scopes describe issued tokens. Add a security profile to exercise
-scope-dependent operation and resource permissions. Pass `login` to the
+both options, either credential works. Use the standalone
+[`require_oauth(router)` guard](route-signatures.md#scoped-oauth) when a route
+needs to enforce OAuth scopes with `Security(..., scopes=[...])`, or use a
+[security profile](security.md#protect-a-route) for combined credentials and
+resource permissions. Choose one of those approaches per operation. A route
+without any authentication rule accepts unauthenticated requests.
+Pass `login` to the
 OAuth router to simulate signing in as a fixture user.
 [API security profiles](security.md)
 

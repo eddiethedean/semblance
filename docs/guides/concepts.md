@@ -4,15 +4,20 @@ A short overview of how Semblance works. Use this as a mental model and glossary
 
 ## Input model
 
-The **input model** is a Pydantic model that defines the shape of the request for an endpoint. For GET it usually describes query parameters (and path parameters if the route has `{id}` etc.). For POST, PUT, PATCH it describes the request body; path parameters are merged in. Field names and types determine validation and what your links can reference.
+FastAPI binds typed function parameters to the path, query, or JSON body.
+Use `Query()` to group query fields in a Pydantic model. Links and simulation
+options refer to validated Python field names. Existing declarations can
+provide an explicit Pydantic model with `input=`.
 
-See [Input and Output Binding](input-output-binding.md).
+See [Route signatures](route-signatures.md) and [Input and output binding](input-output-binding.md).
 
 ## Output model
 
-The **output model** is the Pydantic model that defines the response shape. It can be a single model or `list[Model]`. Semblance generates response instances from this model using Polyfactory; fields that have **links** get values from the request or from other output fields instead of random data.
+The return annotation defines the generated response shape. It can be a
+single model, `list[Model]`, or a pagination wrapper. You can also
+provide `output=` or `response_model=` explicitly. Semblance generates response instances from this model using Polyfactory; fields that have **links** get values from the request or from other output fields instead of random data.
 
-See [Input and Output Binding](input-output-binding.md).
+See [Route signatures](route-signatures.md) and [Input and output binding](input-output-binding.md).
 
 ## Links
 

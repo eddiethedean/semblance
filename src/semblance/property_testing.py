@@ -10,9 +10,25 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from typing import Annotated, Any, Protocol, cast, get_args, get_origin
+from fractions import Fraction
+from functools import reduce
+from importlib import import_module
+from math import ceil, floor, isfinite
+from operator import or_
+from shlex import join as shell_join
+from sys import float_info
+from types import UnionType
+from typing import Annotated, Any, Protocol, Union, cast, get_args, get_origin
 
-from pydantic import BaseModel
+from fastapi.encoders import jsonable_encoder
+from pydantic import AllowInfNan, BaseModel, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
+from starlette.routing import compile_path
+
+from semblance._endpoint import EndpointSpec
+from semblance._request_samples import HeaderValue, RequestSample, prepare_sample
+from semblance._route_signature import model_type
+from semblance._routing import legacy_path_params
 
 try:
     from hypothesis import given
@@ -21,11 +37,6 @@ except ImportError as e:
     raise ImportError(
         "Property-based testing requires hypothesis. Install with: pip install semblance[dev]"
     ) from e
-
-
-def _parse_path_params(path: str) -> list[str]:
-    """Extract path param names from template, e.g. '/users/{id}' -> ['id']."""
-    return re.findall(r"\{(\w+)\}", path)
 
 
 def _get_bare_annotation(annotation: type) -> type:
@@ -147,53 +158,372 @@ def _repro_python(
     return f'client.request("{method}", "{url}")'
 
 
+def _numeric_multiples(schema: dict[str, Any]) -> st.SearchStrategy[int | float]:
+    step = abs(Fraction(str(schema["multipleOf"])))
+    integers = schema["type"] == "integer"
+    if integers:
+        step = Fraction(step.numerator)
+    bounds = {
+        key: Fraction(str(schema[key])) / step
+        for key in ("minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum")
+        if key in schema
+    }
+    lower, upper = [], []
+    if "minimum" in bounds:
+        lower.append(ceil(bounds["minimum"]))
+    if "exclusiveMinimum" in bounds:
+        lower.append(floor(bounds["exclusiveMinimum"]) + 1)
+    if "maximum" in bounds:
+        upper.append(floor(bounds["maximum"]))
+    if "exclusiveMaximum" in bounds:
+        upper.append(ceil(bounds["exclusiveMaximum"]) - 1)
+    if not integers:
+        max_index = floor(Fraction(float_info.max) / step)
+        lower.append(-max_index)
+        upper.append(max_index)
+    indices = st.integers(
+        min_value=max(lower, default=None), max_value=min(upper, default=None)
+    )
+    if integers:
+        return indices.map(lambda index: index * step.numerator)
+    return indices.map(lambda index: float(index * step))
+
+
+def _has_finite_json_numbers(value: Any) -> bool:
+    if isinstance(value, float):
+        return isfinite(value)
+    if isinstance(value, dict):
+        return all(
+            _has_finite_json_numbers(key) and _has_finite_json_numbers(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return all(_has_finite_json_numbers(item) for item in value)
+    return True
+
+
+def _wire_value(annotation: Any, *, zone: str | None = None) -> st.SearchStrategy[Any]:
+    model = model_type(annotation)
+    if model is not None:
+        return _wire_model(model)
+    adapter: TypeAdapter[Any] = TypeAdapter(annotation)
+    schema = adapter.json_schema()
+
+    def matches_field(value: Any) -> bool:
+        try:
+            adapter.validate_python(value)
+        except ValidationError:
+            return False
+        return True
+
+    if (pattern := schema.get("pattern")) is not None:
+        # Python and Pydantic can differ on matches such as '$' before a newline.
+        return st.from_regex(pattern).filter(matches_field)
+    bare = (
+        get_args(annotation)[0] if get_origin(annotation) is Annotated else annotation
+    )
+    if zone == "headers" and get_origin(bare) is list:
+        return st.lists(
+            _wire_value(get_args(bare)[0], zone=zone),
+            min_size=schema.get("minItems", 0),
+            max_size=schema.get("maxItems"),
+        )
+    if (
+        zone in {"headers", "cookies"}
+        and schema.get("type") == "string"
+        and (
+            schema.get("format") == "binary"
+            or schema.keys() <= {"type", "minLength", "maxLength"}
+        )
+    ):
+        return st.text(
+            alphabet=st.characters(min_codepoint=33, max_codepoint=126),
+            min_size=schema.get("minLength", 0),
+            max_size=schema.get("maxLength"),
+        )
+    if (
+        zone is not None
+        and schema.get("type") in {"integer", "number"}
+        and "multipleOf" in schema
+    ):
+        return _numeric_multiples(schema).filter(matches_field)
+    strategy = st.from_type(annotation)
+    if bare is float and get_origin(annotation) is Annotated:
+        if AllowInfNan(allow_inf_nan=False) in get_args(annotation)[1:]:
+            strategy = strategy.filter(isfinite)
+    encoded = strategy.map(jsonable_encoder)
+    if zone is None:
+        # JSON numbers must be finite even when the input model accepts NaN
+        # and infinity. Check containers as well as plain scalar fields.
+        return encoded.filter(_has_finite_json_numbers)
+    return encoded
+
+
+def _wire_parameter(field: FieldInfo, *, zone: str) -> st.SearchStrategy[Any]:
+    # Remove None before applying constraints such as bounds or length.
+    # Optional parameters can be omitted by the enclosing dictionary.
+    annotation: Any = field.annotation
+    if get_origin(annotation) in (UnionType, Union):
+        members = get_args(annotation)
+        if type(None) in members:
+            annotation = reduce(
+                or_, (member for member in members if member is not type(None))
+            )
+    if field.metadata:
+        annotation = Annotated[annotation, *field.metadata]
+
+    strategy = _wire_value(annotation, zone=zone).filter(
+        lambda value: value is not None
+    )
+    if zone in {"headers", "cookies"}:
+
+        def printable(value: Any) -> bool:
+            values = (
+                value
+                if zone == "headers" and isinstance(value, (list, tuple))
+                else (value,)
+            )
+            return all(" " <= char <= "~" for item in values for char in str(item))
+
+        strategy = strategy.filter(printable)
+    if zone in {"headers", "query"} and field.is_required():
+        # Repeated parameters omit the key when their sequence is empty.
+        strategy = strategy.filter(
+            lambda value: not isinstance(value, (list, tuple)) or bool(value)
+        )
+    return strategy
+
+
+def _wire_model(model: type[BaseModel]) -> st.SearchStrategy[dict[str, Any]]:
+    required: dict[str, st.SearchStrategy[Any]] = {}
+    optional: dict[str, st.SearchStrategy[Any]] = {}
+    for name, field in model.model_fields.items():
+        alias = (
+            field.validation_alias
+            if isinstance(field.validation_alias, str)
+            else field.alias or name
+        )
+        (required if field.is_required() else optional)[alias] = _wire_value(
+            field.rebuild_annotation()
+        )
+    return st.fixed_dictionaries(required, optional=optional)
+
+
+def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
+    binding = spec._binding
+    if binding is None:
+        raise TypeError("get the endpoint spec from SemblanceAPI.get_spec()")
+    method = spec.methods[0]
+    _, _, convertors = compile_path(spec.path)
+    required: dict[str, dict[str, st.SearchStrategy[Any]]] = {
+        zone: {} for zone in ("path", "query", "headers", "cookies")
+    }
+    optional: dict[str, dict[str, st.SearchStrategy[Any]]] = {
+        zone: {} for zone in required
+    }
+    body_strategy: st.SearchStrategy[Any] | None = None
+    body_required = False
+
+    for zone, alias, info in binding.request_fields():
+        if zone == "body":
+            if body_strategy is None:
+                body_required = info.is_required()
+                body_strategy = _wire_value(info.rebuild_annotation())
+                if getattr(info, "embed", False):
+                    body_strategy = st.fixed_dictionaries({alias: body_strategy})
+            continue
+
+        strategy = _wire_parameter(info, zone=zone)
+        if zone == "path":
+            pattern = re.compile(convertors[alias].regex)
+
+            def accepted(value: Any, pattern: re.Pattern[str] = pattern) -> bool:
+                return (
+                    str(value) not in {".", ".."}
+                    and pattern.fullmatch(str(value)) is not None
+                )
+
+            strategy = strategy.filter(accepted)
+        bucket = required if info.is_required() else optional
+        bucket[zone].setdefault(alias, strategy)
+
+    if not binding.inferred:
+        for name, convertor in convertors.items():
+            if name in required["path"]:
+                continue
+            field_info = spec.input_model.model_fields.get(name)
+            if field_info is not None:
+                required["path"][name] = _wire_parameter(field_info, zone="path")
+            else:
+                required["path"][name] = st.from_regex(
+                    convertor.regex, fullmatch=True
+                ).filter(lambda value: value not in {"", ".", ".."})
+
+    @st.composite
+    def sample(draw: st.DrawFn) -> RequestSample:
+        path = draw(st.fixed_dictionaries(required["path"], optional=optional["path"]))
+        query = draw(
+            st.fixed_dictionaries(required["query"], optional=optional["query"])
+        )
+        if not binding.inferred:
+            query = {name: value for name, value in query.items() if name not in path}
+        header_values = draw(
+            st.fixed_dictionaries(required["headers"], optional=optional["headers"])
+        )
+        headers: dict[str, HeaderValue] = {
+            name: [str(item) for item in value]
+            if isinstance(value, (list, tuple))
+            else str(value)
+            for name, value in header_values.items()
+            if value is not None
+        }
+        cookies = draw(
+            st.fixed_dictionaries(required["cookies"], optional=optional["cookies"])
+        )
+        if cookies:
+            headers["cookie"] = "; ".join(
+                f"{name}={value}" for name, value in cookies.items()
+            )
+        result: RequestSample = {"path": path, "query": query, "headers": headers}
+        if body_strategy is not None and (body_required or draw(st.booleans())):
+            payload = draw(body_strategy)
+            if (
+                not binding.inferred
+                and method == "DELETE"
+                and isinstance(payload, dict)
+            ):
+                payload = {
+                    key: value for key, value in payload.items() if key not in path
+                }
+            result["json"] = payload
+        return result
+
+    return sample()
+
+
+def _test_spec(
+    client: _HTTPClientProtocol,
+    spec: EndpointSpec,
+    strategy: st.SearchStrategy[RequestSample] | None,
+    validate_response: bool,
+    invariants: tuple[Callable[..., bool], ...],
+) -> None:
+    validator = None
+    if validate_response and spec.response_model is not None:
+        try:
+            jsonschema = import_module("jsonschema")
+        except ImportError as exc:
+            raise ImportError(
+                "Property tests against an endpoint spec require jsonschema"
+            ) from exc
+        adapter: TypeAdapter[Any] = TypeAdapter(spec.response_model)
+        validator = jsonschema.Draft202012Validator(
+            adapter.json_schema(mode="serialization")
+        )
+    method = spec.methods[0]
+
+    @given(strategy if strategy is not None else _strategy_for_spec(spec))
+    def _run(sample: RequestSample) -> None:
+        request = prepare_sample(spec.path, sample)
+        response = client.request(method, request.url, **request.kwargs())
+        try:
+            assert response.status_code == spec.status_code, (
+                f"expected {spec.status_code}, got {response.status_code}: {response.text}"
+            )
+            if spec.status_code == 204:
+                assert not getattr(response, "content", response.text), (
+                    "204 has a response body"
+                )
+                return
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise AssertionError("expected a JSON response") from exc
+            if validator is not None:
+                errors = list(validator.iter_errors(payload))
+                assert not errors, errors[0].message
+            for invariant in invariants:
+                assert invariant(sample, payload), f"Invariant failed: {invariant}"
+        except AssertionError as exc:
+            command = ["curl", "-X", method, request.url]
+            for name, value in request.header_items():
+                command.extend(["-H", f"{name}: {value}" if value else f"{name};"])
+            if request.content is not None:
+                command.extend(["--data-binary", request.content])
+            args = ", ".join(
+                f"{name}={value!r}" for name, value in request.kwargs().items()
+            )
+            snippet = f"client.request({method!r}, {request.url!r}{', ' if args else ''}{args})"
+            raise AssertionError(
+                f"{exc}\n\nReproduce with curl:\n  {shell_join(command)}\n\nOr Python:\n  {snippet}"
+            ) from exc
+
+    _run()
+
+
 def test_endpoint(
     client: _HTTPClientProtocol,
-    method: str,
-    path: str,
-    input_strategy: st.SearchStrategy[BaseModel],
-    output_model: type,
+    method: str | None = None,
+    path: str | None = None,
+    input_strategy: st.SearchStrategy[Any] | None = None,
+    output_model: type | None = None,
     path_params: dict[str, str] | None = None,
     validate_response: bool = True,
-    invariants: tuple[Callable[[BaseModel, object], bool], ...] = (),
+    invariants: tuple[Callable[..., bool], ...] = (),
+    *,
+    spec: EndpointSpec | None = None,
 ) -> None:
     """
     Run a property-based test: draw input from input_strategy, call the
     endpoint, assert status and that response conforms to output_model.
-    Optional invariants are (input, output) -> bool; all must hold.
+    With spec=, the helper uses the route's wire inputs and declared success
+    contract. An optional input_strategy then produces RequestSample mappings.
+    Optional invariants receive the input and the decoded response.
     """
+    if spec is not None:
+        if any(
+            value is not None for value in (method, path, output_model, path_params)
+        ):
+            raise TypeError(
+                "use spec= or the model-based method, path, and output options"
+            )
+        _test_spec(client, spec, input_strategy, validate_response, invariants)
+        return
+    if method is None or path is None or input_strategy is None or output_model is None:
+        raise TypeError(
+            "provide spec= or method, path, input_strategy, and output_model"
+        )
+    route_method, route_path, response_model = method, path, output_model
     path_params = path_params or {}
     path_params_from_template = {
-        k: (path_params.get(k) or "placeholder") for k in _parse_path_params(path)
+        k: (path_params.get(k) or "placeholder") for k in legacy_path_params(path)
     }
 
     @given(input_strategy)
     def _run(input_instance: BaseModel) -> None:
         data = input_instance.model_dump()
-        url = path
+        url = route_path
         for key, val in path_params_from_template.items():
             url = url.replace("{" + key + "}", str(val))
-        if method.upper() == "GET":
+        if route_method.upper() == "GET":
             from urllib.parse import urlencode
 
             query = urlencode(data)
             url = f"{url}?{query}" if query else url
             r = client.get(url)
-        elif method.upper() in ("POST", "PUT", "PATCH"):
-            r = client.request(method.upper(), url, json=data)
-        elif method.upper() == "DELETE":
+        elif route_method.upper() in ("POST", "PUT", "PATCH"):
+            r = client.request(route_method.upper(), url, json=data)
+        elif route_method.upper() == "DELETE":
             r = client.delete(url)
         else:
-            raise ValueError(f"Unsupported method {method}")
+            raise ValueError(f"Unsupported method {route_method}")
         try:
             assert r.status_code in (200, 201, 204), (r.status_code, r.text)
             if r.status_code == 204:
                 return
             body = r.json()
             if validate_response:
-                from pydantic import TypeAdapter
-
-                adapter: TypeAdapter[Any] = TypeAdapter(output_model)
+                adapter: TypeAdapter[Any] = TypeAdapter(response_model)
                 adapter.validate_python(body)
             for inv in invariants:
                 assert inv(input_instance, body), f"Invariant failed: {inv}"
@@ -205,13 +535,13 @@ def test_endpoint(
                 else data
             )
             curl_s = _repro_curl(
-                method.upper(),
+                route_method.upper(),
                 url,
-                data_serializable if method.upper() != "GET" else None,
+                data_serializable if route_method.upper() != "GET" else None,
             )
             py_s = _repro_python(
-                method.upper(),
-                path,
+                route_method.upper(),
+                route_path,
                 path_params_from_template,
                 data_serializable,
             )
