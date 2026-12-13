@@ -665,7 +665,10 @@ def test_dependency_body_preserves_function_scoped_override():
     assert client.post("/records", json={"color": "blue"}).status_code == 403
 
 
-@pytest.mark.parametrize("case", ["null", "embedded-null", "raw-json"])
+@pytest.mark.parametrize(
+    "case",
+    ["null", "embedded-null", "embedded-validation-alias", "raw-json", "raw-null"],
+)
 def test_dependency_body_policies_follow_fastapi_validation(case):
     class Update(BaseModel):
         color: str | None = "blue"
@@ -676,11 +679,28 @@ def test_dependency_body_policies_follow_fastapi_validation(case):
     def clear_color(value):
         return {"color": None} if value is None else value
 
+    async def read_json(request: Request) -> None:
+        assert await request.json() is None
+
+    dependencies = []
     media_type = "application/json"
     if case == "raw-json":
         media_type = "text/plain"
         body_input = Annotated[Json[Update], Body(media_type=media_type)]
         content = '{"color":"blue"}'
+    elif case == "raw-null":
+        media_type = "text/plain"
+        body_input = Annotated[
+            Json[Annotated[Update, BeforeValidator(clear_color)]],
+            Body(media_type=media_type),
+        ]
+        dependencies = [Depends(read_json)]
+        content = "null"
+    elif case == "embedded-validation-alias":
+        body_input = Annotated[
+            Update, Body(embed=True, alias="update", validation_alias="wire")
+        ]
+        content = '{"wire":{"color":"blue"}}'
     elif case == "embedded-null":
         body_input = Annotated[
             Update, BeforeValidator(clear_color), Body(embed=True, alias="update")
@@ -701,17 +721,17 @@ def test_dependency_body_policies_follow_fastapi_validation(case):
     def bind(payload: body_input) -> None:
         pass
 
-    @api.post("/direct")
+    @api.post("/direct", dependencies=dependencies)
     def direct(payload: body_input) -> Result: ...
 
-    @api.post("/dependency", dependencies=[Depends(bind)])
+    @api.post("/dependency", dependencies=[*dependencies, Depends(bind)])
     def dependency() -> Result: ...
 
     client = make_client(api.as_fastapi())
     request = {"content": content, "headers": {"Content-Type": media_type}}
     direct_status = client.post("/direct", **request).status_code
-    # FastAPI 0.115 reports null for a required body as missing.
-    assert direct_status in ({403} if case == "raw-json" else {403, 422})
+    # FastAPI 0.115 reports null and an unrecognized envelope key as missing.
+    assert direct_status in ({403} if media_type == "text/plain" else {403, 422})
     assert client.post("/dependency", **request).status_code == direct_status
 
 

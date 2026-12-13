@@ -3,7 +3,8 @@
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Iterator
 from contextlib import asynccontextmanager
 from copy import copy
-from functools import wraps
+from email.message import Message
+from functools import cached_property, wraps
 from inspect import (
     isasyncgenfunction,
     isclass,
@@ -27,6 +28,7 @@ _ANALYZE_USES_PATH_NAMES = (
     "path_param_names" in signature(utils.analyze_param).parameters
 )
 _PARAM_ALIASES = getattr(utils, "_get_param_aliases", None)
+_VALIDATION_ALIAS = getattr(utils, "get_validation_alias", None)
 _MISSING = object()
 
 
@@ -44,6 +46,19 @@ _VALIDATES_EXPLICIT_NULL = _fastapi_validates_explicit_null()
 
 def _body_value_supplied(value: Any) -> bool:
     return value is not _MISSING and (value is not None or _VALIDATES_EXPLICIT_NULL)
+
+
+def _decodes_json(route: APIRoute, request: Request) -> bool:
+    content_type = request.headers.get("content-type")
+    if not content_type:
+        strict = getattr(route, "strict_content_type", False)
+        return not getattr(strict, "value", strict)
+    message = Message()
+    message["content-type"] = content_type
+    subtype = message.get_content_subtype()
+    return message.get_content_maintype() == "application" and (
+        subtype == "json" or subtype.endswith("+json")
+    )
 
 
 def _observe_call(
@@ -95,6 +110,7 @@ class _ObservingOverrides:
         self.path_names = get_path_param_names(route.path)
         self.embed = route._embed_body_fields
         self.provider = route.dependency_overrides_provider
+        self.decodes_json = _decodes_json(route, request)
         self.request = request
         self.supplied = supplied
         self.bodies = {
@@ -120,11 +136,15 @@ class _ObservingOverrides:
             if field is not None and isinstance(field.field_info, Body):
                 yield field
 
+    @cached_property
+    def received_body(self) -> Any:
+        # A dependency may read JSON even when FastAPI passes bytes to validation.
+        if self.decodes_json:
+            return getattr(self.request, "_json", _MISSING)
+        return getattr(self.request, "_body", b"") or _MISSING
+
     def _supplied_body_names(self, fields: Iterable[Any]) -> tuple[str, ...]:
-        # FastAPI caches decoded JSON, or passes the original bytes to validation.
-        received = getattr(self.request, "_json", _MISSING)
-        if received is _MISSING:
-            received = getattr(self.request, "_body", b"") or _MISSING
+        received = self.received_body
         if not _body_value_supplied(received):
             return ()
         fields = tuple(fields)
@@ -143,21 +163,32 @@ class _ObservingOverrides:
             return True
         if not isinstance(received, dict):
             return False
-        aliases = (
-            (alias for alias, _ in _PARAM_ALIASES(field))
-            if _PARAM_ALIASES is not None
-            else (field.alias,)
-        )
+        if _PARAM_ALIASES is not None:
+            aliases = tuple(alias for alias, _ in _PARAM_ALIASES(field))
+        elif _VALIDATION_ALIAS is not None:
+            aliases = (_VALIDATION_ALIAS(field),)
+        else:
+            aliases = (field.alias,)
         value = next(
             (received[alias] for alias in aliases if alias in received), _MISSING
         )
         return _body_value_supplied(value)
 
+    @property
+    def overrides(self) -> dict[Callable[..., Any], Callable[..., Any]]:
+        return getattr(self.provider, "dependency_overrides", {})
+
+    # Some FastAPI releases inspect overrides before resolving dependency values.
+    def __contains__(self, original: object) -> bool:
+        return original in self.overrides
+
+    def __getitem__(self, original: Callable[..., Any]) -> Callable[..., Any]:
+        return self.overrides[original]
+
     def get(
         self, original: Callable[..., Any], default: Callable[..., Any]
     ) -> Callable[..., Any]:
-        overrides = getattr(self.provider, "dependency_overrides", {})
-        call = overrides.get(original, default)
+        call = self.overrides.get(original, default)
         fields = self.bodies.get(call)
         if fields is None:
             fields = self.bodies[call] = tuple(self._override_fields(call))
