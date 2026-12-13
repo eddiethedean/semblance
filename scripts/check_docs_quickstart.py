@@ -70,8 +70,7 @@ def main(site: Path) -> None:
         destination = Path(directory)
         destination.joinpath("app.py").write_text(starter, encoding="utf-8")
         destination.joinpath("reference_route.py").write_text(
-            "from app import User, UserQuery, api\n\n" + reference_route,
-            encoding="utf-8",
+            reference_route, encoding="utf-8"
         )
         destination.joinpath("test_app.py").write_text(test_source, encoding="utf-8")
         subprocess.run(
@@ -80,9 +79,10 @@ def main(site: Path) -> None:
             env=env,
             check=True,
         )
-        subprocess.run(
-            [cli, "validate", "app:api"], cwd=destination, env=env, check=True
-        )
+        for target in ("app:api", "reference_route:api"):
+            subprocess.run(
+                [cli, "validate", target], cwd=destination, env=env, check=True
+            )
         subprocess.run(
             [cli, "export", "openapi", "app:api", "-o", "openapi.json"],
             cwd=destination,

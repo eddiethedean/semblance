@@ -16,6 +16,7 @@ import webbrowser
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 from html import unescape
 from http.server import HTTPServer
 from pathlib import Path
@@ -110,6 +111,27 @@ def app_file(site: Path, tmp_path: Path) -> Path:
     )
 
 
+def test_readme_per_request_seed(site: Path, tmp_path: Path) -> None:
+    starter = snippet(site, "guides/getting-started", "class UserQuery")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    recipe = next(
+        block.split("\n```", maxsplit=1)[0]
+        for block in readme.split("```python\n")[1:]
+        if block.startswith("class SeededUserQuery(")
+    )
+    before_api, _ = starter.split("api = SemblanceAPI(", maxsplit=1)
+    source = before_api + recipe + "\napp = api.as_fastapi()\n"
+    namespace = runpy.run_path(str(write(tmp_path, "app.py", source)))
+    with TestClient(namespace["app"]) as client:
+        first = client.get("/users?seed=42")
+        same = client.get("/users?seed=42")
+        different = client.get("/users?seed=43")
+        assert first.status_code == same.status_code == different.status_code == 200
+        assert first.json() == same.json()
+        assert first.json()[0]["created_at"] != different.json()[0]["created_at"]
+        assert client.get("/users").status_code == 422
+
+
 def test_testing_and_retry_guides(site: Path, tmp_path: Path) -> None:
     app_file(site, tmp_path)
     files = {
@@ -146,6 +168,55 @@ def test_cli_exports(site: Path, tmp_path: Path) -> None:
     assert all(row["name"] == "alice" and row["created_at"] for row in fixtures)
 
 
+def test_fixture_request_file_disables_legacy_fallback(
+    site: Path, tmp_path: Path
+) -> None:
+    app = app_file(site, tmp_path)
+    legacy_route = """
+class PathId(BaseModel):
+    id: int = 0
+
+
+@api.get("/users/{id}", input=PathId, output=PathId)
+def get_user():
+    pass
+
+
+"""
+    app.write_text(
+        app.read_text(encoding="utf-8").replace(
+            "app = api.as_fastapi()", legacy_route + "app = api.as_fastapi()"
+        ),
+        encoding="utf-8",
+    )
+    export = command(snippet(site, "guides/cli", "export fixtures app:api -o fixtures"))
+    run(export, tmp_path)
+    legacy_fixture = tmp_path / "fixtures/users_id_GET.json"
+    assert legacy_fixture.is_file()
+
+    requests = {"GET /users": {"query": {"name": "bob"}}}
+    write(tmp_path, "requests.json", json.dumps(requests))
+    export_with_requests = [*export, "--requests", "requests.json"]
+    result = subprocess.run(
+        export_with_requests,
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert "GET /users/{id}: missing path parameter 'id'" in result.stderr
+    assert not legacy_fixture.exists()
+    users = json.loads((tmp_path / "fixtures/users_GET.json").read_text())
+    assert users[0]["name"] == "bob"
+    assert (tmp_path / "fixtures/openapi.json").is_file()
+
+    requests["GET /users/{id}"] = {"path": {"id": "42"}}
+    write(tmp_path, "requests.json", json.dumps(requests))
+    run(export_with_requests, tmp_path)
+    assert legacy_fixture.is_file()
+
+
 def test_signature_property_walkthrough(site: Path, tmp_path: Path) -> None:
     source = snippet(site, "guides/route-signatures", "class Order(BaseModel)")
     write(tmp_path, "orders.py", source)
@@ -153,6 +224,25 @@ def test_signature_property_walkthrough(site: Path, tmp_path: Path) -> None:
     write(tmp_path, "test_orders.py", test_source)
     result = run([sys.executable, "-m", "pytest", "-q", "test_orders.py"], tmp_path)
     assert "1 passed" in result, result
+
+
+def test_cookbook_pagination(site: Path, tmp_path: Path) -> None:
+    starter = snippet(site, "guides/getting-started", "class UserQuery")
+    before_route, _ = starter.split('@api.get("/users"', maxsplit=1)
+    recipe = snippet(site, "guides/cookbook", "class UserListQuery")
+    source = before_route + recipe + "\napp = api.as_fastapi()\n"
+    path = write(tmp_path, "app.py", source)
+    run(["semblance", "validate", "app:api"], tmp_path)
+    with TestClient(runpy.run_path(str(path))["app"]) as client:
+        response = client.get("/users", params={"limit": 1, "offset": 1})
+        assert response.status_code == 200
+        page = response.json()
+        assert page["total"] >= 2
+        assert page["limit"] == page["offset"] == 1
+        (user,) = page["items"]
+        assert user["name"] == "alice"
+        assert datetime.fromisoformat(user["created_at"]).year == 2024
+        assert client.get("/users?limit=51").status_code == 422
 
 
 def test_cookbook_property_recipe(site: Path, tmp_path: Path) -> None:
@@ -252,6 +342,28 @@ def test_stateful_guide(site: Path, tmp_path: Path) -> None:
         assert client.delete("/users/101").status_code == 204
         assert client.get("/users/101").status_code == 404
         assert client.get("/users").json() == []
+
+
+@pytest.mark.parametrize("explicit_status", [False, True])
+def test_stateful_post_identity(
+    site: Path, tmp_path: Path, explicit_status: bool
+) -> None:
+    source = snippet(site, "guides/stateful-mode", "class EmptyQuery")
+    if explicit_status:
+        before, rest = source.split('@api.post("/users"', maxsplit=1)
+        _, after = rest.split('@api.get("/users"', maxsplit=1)
+        replacement = snippet(site, "guides/stateful-mode", "status_code=201")
+        source = before + replacement + '\n\n@api.get("/users"' + after
+    namespace = runpy.run_path(str(write(tmp_path, "stateful.py", source)))
+    with TestClient(namespace["api"].as_fastapi()) as client:
+        user = {"id": 101, "name": "alice"}
+        first = client.post("/users", json=user)
+        second = client.post("/users", json=user)
+        assert (first.status_code, second.status_code) == (
+            (201, 409) if explicit_status else (200, 200)
+        )
+        if explicit_status:
+            assert client.get("/users").json() == [user]
 
 
 def test_pagination_guide(site: Path, tmp_path: Path) -> None:

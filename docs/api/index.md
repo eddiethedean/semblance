@@ -41,16 +41,26 @@ list size, offsets, and filtering count toward the limit.
 
 ### Register a route
 
+Save the [starter app](../guides/getting-started.md) as `app.py`. Save
+the example below beside it as `reference_route.py`. This example reuses
+the starter's models and registers the route on its own API instance.
+
 ```python
 from typing import Annotated
 
+from app import User, UserQuery
 from fastapi import Query
+from semblance import SemblanceAPI
+
+api = SemblanceAPI()
+
 
 @api.get("/users", list_count=2)
 def users(query: Annotated[UserQuery, Query()]) -> list[User]:
     raise NotImplementedError
 ```
 
+Check the registration with `semblance validate reference_route:api`.
 Semblance infers inputs from FastAPI parameter declarations and the
 generated response from the return annotation. The [route signatures guide](../guides/route-signatures.md)
 explains supported input sources, empty responses, and migration from explicit models.
@@ -75,6 +85,10 @@ explains supported input sources, empty responses, and migration from explicit m
 | `scenario` | `None` | Ordered `ScenarioStep` statuses; holds the final step |
 | `page_table` | `None` | Declared token-to-page mapping |
 | `summary`, `description`, `tags` | `None` | OpenAPI documentation metadata |
+
+On stateful writes, supplying `status_code=` or `response_model=` enables
+the [stricter identity rules](../guides/stateful-mode.md#ids-and-collection-paths),
+including for routes that still declare explicit input models.
 
 DELETE accepts the request and response options above, plus `rate_limit`,
 `bearer_tokens`, `oauth`, `errors`, `scenario`, `page_table`, and OpenAPI

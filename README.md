@@ -138,7 +138,30 @@ The input is `GET /users?name=testuser`. The test client calls the app in proces
 ]
 ```
 
-Run `python -m pytest -q test_app.py`. The result is `1 passed` (timing varies). Use `seed_from="seed"` on a route to take a per-request seed from an input field, or add Hypothesis for [property-based tests](https://semblance.readthedocs.io/en/latest/guides/testing/).
+Run `python -m pytest -q test_app.py`. The result is `1 passed` (timing varies).
+See the [testing guide](https://semblance.readthedocs.io/en/latest/guides/testing/)
+for property-based tests.
+
+To let callers choose the generation seed, replace the `api = SemblanceAPI(seed=42)`
+line and the `/users` declaration with this block. Keep the model definitions
+and the final `app = api.as_fastapi()` line. A global seed takes precedence
+over `seed_from`, so this version creates the API without a global seed.
+
+```python
+class SeededUserQuery(UserQuery):
+    seed: int
+
+
+api = SemblanceAPI()
+
+
+@api.get("/users", list_count="limit", seed_from="seed")
+def users(query: Annotated[SeededUserQuery, Query()]) -> list[User]:
+    raise NotImplementedError
+```
+
+Repeat `GET /users?seed=42` for the same response, or change the seed for
+different generated timestamps. The seed is a required query parameter.
 
 ## Examples
 

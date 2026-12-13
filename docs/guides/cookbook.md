@@ -6,18 +6,26 @@ These snippets extend an existing app and its models. For a complete first app, 
 
 ## Pagination
 
-Use `PageParams` in your input model and `PaginatedResponse[Model]` as the output type:
+In the [starter app](getting-started.md), replace the `/users` declaration
+with the following block. Keep its imports, models, and API instance.
+`PageParams` adds `offset`, and putting `UserQuery` first keeps its
+`limit` constraints and the fields used to generate each user.
 
 ```python
 from semblance import PageParams, PaginatedResponse
 
-class UserListQuery(PageParams, BaseModel):
-    name: str = "alice"
 
-@api.get("/users", input=UserListQuery, output=PaginatedResponse[User])
-def users():
+class UserListQuery(UserQuery, PageParams):
     pass
+
+
+@api.get("/users")
+def users(query: Annotated[UserListQuery, Query()]) -> PaginatedResponse[User]:
+    raise NotImplementedError
 ```
+
+Try `GET /users?limit=1&offset=1`. The response has one user in `items`
+and includes `total`, `limit`, and `offset`.
 
 See [Pagination](pagination.md) and the [pagination example](../examples/pagination.md).
 

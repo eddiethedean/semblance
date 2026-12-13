@@ -29,8 +29,11 @@ See [Route signatures](guides/route-signatures.md#migrate-an-explicit-declaratio
 to adopt typed parameters and return annotations incrementally. Stateful item
 DELETE still sends an empty 204 response, and OpenAPI now documents that
 status even on a legacy route with an explicit output model. Regenerate
-clients that use a previously exported schema. For migrated stateful write
-routes, verify [identity field and path constraints](guides/stateful-mode.md#ids-and-collection-paths).
+clients that use a previously exported schema. For stateful writes that adopt
+signature inference, `status_code=`, or `response_model=`, verify the
+[identity field and path constraints](guides/stateful-mode.md#ids-and-collection-paths).
+Even a change to `status_code=` alone can make an explicit collection POST
+return 409 for an ID already in the store.
 
 ## Upgrade from a release before 0.12
 

@@ -136,6 +136,13 @@ the missing input or the HTTP status on stderr. Other operations continue
 exporting.
 
 Pass `--requests requests.json` to supply required inputs or guard headers.
+A request file, including an empty mapping, turns off legacy fallback
+sampling for the entire export. Explicit routes omitted from the mapping
+also lose the fallback of `1` for path parameters and `{}` for write bodies.
+Before reusing an output directory, supply required values for every
+operation that relies on these fallbacks. A missing value can remove a
+previous fixture even when the command exits successfully.
+
 Each key is an uppercase method followed by the path from OpenAPI. A route
 declared as `/orders/{id:int}` uses the key `GET /orders/{id}`. The request's
 `path`, `query`, and `headers` objects use wire names. Use an array of strings

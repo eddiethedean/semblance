@@ -152,19 +152,32 @@ legacy response with an `id` field set to `None` or an empty string can get
 a UUID if the field accepts it.
 
 For [signature-based routes](route-signatures.md), use one trailing path
-parameter for item writes. For example, `/users/{user_id:int}` maps to
+parameter for item writes. The same identity rules apply when you add
+`status_code=` or `response_model=` to an existing explicit route. For example, `/users/{user_id:int}` maps to
 `/users`. Use `user_id` as the Python field name on the stored model.
 A serialization alias such as `Field(serialization_alias="id")` can expose
 the same value under a different JSON key.
 
-A typed collection POST uses the identity field of its registered item
-routes. App construction and `semblance validate` reject a missing
+A collection POST using these rules takes its identity field from its
+registered item routes. App construction and `semblance validate` reject a missing
 identity field or conflicting item field names. With an item GET,
 Semblance checks that the generated ID meets its path constraints and
 that any ID sent on the wire resolves to the same record. Invalid
-identities can return 422. A duplicate generated ID returns 409 on a
-typed POST with known identity. Fixed seeds can repeat generated IDs.
+identities can return 422. A duplicate ID returns 409 on a POST with known
+identity under these rules. Fixed seeds can repeat generated IDs.
 Bind a distinct ID from each request or use PUT with a distinct path ID.
+
+To return 201 on creation, replace the `create_user` declaration in the
+CRUD example with this version:
+
+```python
+@api.post("/users", input=UserInput, output=User, status_code=201)
+def create_user():
+    pass
+```
+
+The first POST with a given ID returns 201. Repeating that ID returns 409.
+The original explicit declaration accepted both requests.
 
 Semblance generates, authorizes, and renders a successful write response
 before saving the record. An identity check or response validation failure
