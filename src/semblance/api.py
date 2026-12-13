@@ -7,11 +7,8 @@ output models define response shapes. Endpoint handlers are optional—Semblance
 generates responses from schemas and link metadata.
 """
 
-import asyncio
-import hmac
-import random
 from collections.abc import Callable, Coroutine, Sequence
-from typing import Any, NoReturn, Self, TypeVar, Unpack, cast, get_origin
+from typing import Any, Self, TypeVar, Unpack, cast, get_origin
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, params
@@ -36,8 +33,15 @@ from semblance._collections import (
 from semblance._dependency_body import observing_handler
 from semblance._endpoint import _OMITTED, EndpointOptions, _Omitted
 from semblance._endpoint import EndpointSpec as EndpointSpec
+from semblance._execution import (
+    Simulation,
+    authorize_fields,
+    authorize_resource,
+    read_item,
+    request_security,
+    stored_list,
+)
 from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
-from semblance._path_input import merge_path_input
 from semblance._registration import compile_endpoint
 from semblance._route_signature import (
     patch_request_schema,
@@ -50,12 +54,9 @@ from semblance._routing import (
     openapi_path,
     stateful_item_path,
 )
-from semblance.authorization import read_bearer_token
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
 from semblance.factory import (
-    ListGenerationLimitError,
-    build_response,
     validate_response,
 )
 from semblance.oauth import OAuthEngine
@@ -67,7 +68,6 @@ from semblance.pagination import (
     is_page_slice_output,
 )
 from semblance.rate_limit import RateLimiter
-from semblance.resolver import get_output_model_for_type
 from semblance.security import (
     SecurityContext,
     SecurityError,
@@ -80,14 +80,6 @@ from semblance.security import (
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore, _ids_match
 from semblance.validation import duplicate_endpoint_error, validate_specs
-
-
-def _validation_error_detail(exc: ValidationError) -> list[dict[str, Any]]:
-    """Return JSON-safe Pydantic details, preserving exception context as text."""
-    return cast(
-        list[dict[str, Any]],
-        jsonable_encoder(exc.errors(), custom_encoder={Exception: str}),
-    )
 
 
 class _UnprocessableEntityResponse(BaseModel):
@@ -577,6 +569,13 @@ class SemblanceAPI:
             app.add_middleware(cast(Any, mw_class), **mw_kwargs)
         if self._security_profile is not None:
             self._install_security(app, self._security_profile)
+        simulation = Simulation(
+            seed=self._seed,
+            default_list_count=self._default_list_count,
+            max_generation_attempts=self._max_generation_attempts,
+            rate_limiter=self._rate_limiter,
+            scenario_index=self._scenario_index,
+        )
         seen: set[tuple[str, str]] = set()
         for spec in self._specs:
             if spec.page_table is None:
@@ -595,7 +594,9 @@ class SemblanceAPI:
             for method in spec.methods:
                 if error := duplicate_endpoint_error(seen, spec.path, method):
                     raise ValueError(error)
-                self._register_handler(app, spec, collection_ids.get(spec.path))
+                self._register_handler(
+                    app, spec, collection_ids.get(spec.path), simulation
+                )
 
         bindings = {
             (spec.methods[0], openapi_path(spec.path)): spec._binding
@@ -724,64 +725,6 @@ class SemblanceAPI:
 
             runtime.controls.wrap(app, formatter=bound_error)
 
-    @staticmethod
-    def _security(request: Request) -> tuple[SecurityRuntime, SecurityContext] | None:
-        runtime = getattr(request.app.state, "security", None)
-        context = getattr(request.state, "security_context", None)
-        if isinstance(runtime, SecurityRuntime) and isinstance(
-            context, SecurityContext
-        ):
-            return runtime, context
-        return None
-
-    def _authorize_resource(self, request: Request, resource: BaseModel) -> None:
-        security = self._security(request)
-        if security is not None:
-            runtime, context = security
-            runtime.authorize(context, resource=resource)
-
-    def _raise_stateful_not_found(
-        self, request: Request, collection_path: str, id_field: str, id_value: object
-    ) -> NoReturn:
-        security = self._security(request)
-        if security is not None:
-            runtime, context = security
-            if context.policy is not None and context.policy.conceal:
-                runtime.reject(context, 404, "resource_not_found")
-
-        detail: str | dict[str, str] = "Not found"
-        if self._verbose_errors:
-            detail = {
-                "detail": "Not found",
-                "collection": collection_path,
-                "id_field": id_field,
-                "id_value": str(id_value),
-            }
-        raise HTTPException(status_code=404, detail=detail)
-
-    def _write_fields(
-        self,
-        request: Request,
-        fields: set[str],
-        *,
-        current: BaseModel | None = None,
-        replacement: BaseModel | None = None,
-    ) -> None:
-        security = self._security(request)
-        if security is not None:
-            runtime, context = security
-            if (
-                current is not None
-                and replacement is not None
-                and context.policy is not None
-            ):
-                fields = fields | {
-                    name
-                    for name in context.policy.write_roles
-                    if getattr(current, name, None) != getattr(replacement, name, None)
-                }
-            runtime.authorize(context, fields=fields)
-
     def _route_response(
         self,
         spec: EndpointSpec,
@@ -793,7 +736,7 @@ class SemblanceAPI:
     ) -> BaseModel | list[BaseModel] | JSONResponse:
         annotation = spec.output_annotation
         assert annotation is not None
-        security = self._security(request)
+        security = request_security(request)
         if security is not None:
             runtime, context = security
             if (
@@ -852,272 +795,6 @@ class SemblanceAPI:
                 )
             return JSONResponse(payload, status_code=spec.status_code)
         return value
-
-    def _resolve_seed(
-        self, seed_from: str | None, input_instance: BaseModel
-    ) -> int | None:
-        """Resolve seed from API default or input field."""
-        if self._seed is not None:
-            return self._seed
-        if seed_from:
-            val = input_instance.model_dump().get(seed_from)
-            if val is not None:
-                try:
-                    return int(val)
-                except (TypeError, ValueError, OverflowError):
-                    pass
-        return None
-
-    async def _await_latency(self, latency_ms: float, jitter_ms: float) -> None:
-        """Await latency simulation. Call from async handler."""
-        if latency_ms <= 0 and jitter_ms <= 0:
-            return
-        base_s = latency_ms / 1000
-        jitter_s = random.uniform(-jitter_ms, jitter_ms) / 1000
-        duration = max(0, base_s + jitter_s)
-        if duration > 0:
-            await asyncio.sleep(duration)
-
-    def _maybe_raise_error(
-        self, error_rate: float, error_codes: list[int], seed: int | None
-    ) -> None:
-        """With probability error_rate, raise HTTPException."""
-        if error_rate <= 0:
-            return
-        rng = random.Random(seed) if seed is not None else random
-        if rng.random() < error_rate:
-            code = rng.choice(error_codes)
-            raise HTTPException(status_code=code, detail="Simulated error")
-
-    def _resolve_list_count(
-        self, list_count: int | str | None, input_instance: BaseModel
-    ) -> int:
-        """Resolve list_count to int; when str, use input field value."""
-        if isinstance(list_count, int):
-            return max(1, list_count)
-        if list_count is None:
-            return max(1, self._default_list_count)
-        val = input_instance.model_dump().get(list_count, 5)
-        try:
-            n = int(val) if val is not None else 5
-            return max(1, n)
-        except (TypeError, ValueError, OverflowError):
-            return 5
-
-    def _check_rate_limit(self, spec: EndpointSpec) -> None:
-        """Raise HTTPException 429 if rate limit exceeded."""
-        if spec.rate_limit is None or spec.rate_limit <= 0:
-            return
-        method = spec.methods[0]
-        if not self._rate_limiter.check_and_record(spec.path, method, spec.rate_limit):
-            raise HTTPException(
-                status_code=429, detail="Rate limit exceeded (simulated)"
-            )
-
-    def _check_bearer(self, spec: EndpointSpec, request: Request) -> None:
-        """Check the static allow-list and any OAuth engine enabled for the route."""
-        allowed = spec.bearer_tokens
-        oauth = spec.oauth
-        if allowed is None and oauth is None:
-            return
-        challenge = {"WWW-Authenticate": "Bearer"} if oauth is not None else None
-        try:
-            presented = read_bearer_token(request.headers.getlist("authorization"))
-        except ValueError:
-            presented = None
-        if presented is None:
-            raise HTTPException(
-                status_code=401, detail="Unauthorized", headers=challenge
-            )
-        matched = False
-        for token in allowed or ():
-            if len(presented) != len(token):
-                continue
-            try:
-                if hmac.compare_digest(presented, token):
-                    matched = True
-            except TypeError:
-                continue
-        if not matched and (oauth is None or not oauth.accepts(presented)):
-            raise HTTPException(
-                status_code=401, detail="Unauthorized", headers=challenge
-            )
-
-    def _apply_error_map(self, spec: EndpointSpec, merged: BaseModel) -> None:
-        if not spec.errors:
-            return
-        for case in spec.errors:
-            if case.when(merged):
-                raise HTTPException(status_code=case.status, detail=case.detail)
-
-    def _apply_scenario(self, spec: EndpointSpec) -> None:
-        if not spec.scenario:
-            return
-        key = (spec.methods[0], spec.path)
-        idx = self._scenario_index.get(key, 0)
-        step = spec.scenario[min(idx, len(spec.scenario) - 1)]
-        self._scenario_index[key] = idx + 1
-        if step.status != 200:
-            detail = step.detail if step.detail is not None else "Simulated error"
-            raise HTTPException(status_code=step.status, detail=detail)
-
-    async def _after_validated_input(
-        self,
-        spec: EndpointSpec,
-        merged: BaseModel,
-        *,
-        simulate_random_errors: bool = True,
-    ) -> int | None:
-        seed = self._resolve_seed(spec.seed_from, merged)
-        self._apply_error_map(spec, merged)
-        self._apply_scenario(spec)
-        if simulate_random_errors:
-            self._maybe_raise_error(spec.error_rate, spec.error_codes, seed)
-        await self._await_latency(spec.latency_ms, spec.jitter_ms)
-        return seed
-
-    async def _run_preamble(
-        self,
-        spec: EndpointSpec,
-        request: Request,
-        values: dict[str, Any],
-    ) -> tuple[BaseModel, int | None, set[str]]:
-        self._check_rate_limit(spec)
-        self._check_bearer(spec, request)
-        binding = spec._binding
-        assert binding is not None
-        data, supplied = binding.bind(values)
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            supplied.update(
-                getattr(request.state, "_semblance_dependency_body_fields", ())
-            )
-            self._write_fields(request, supplied)
-        try:
-            if binding.inferred:
-                assert data is not None
-                merged = data
-            else:
-                merged = merge_path_input(
-                    spec.input_model, data, dict(request.path_params)
-                )
-        except (HTTPException, ValidationError) as exc:
-            if self._security(request) is not None:
-                raise HTTPException(422, "Invalid request input") from None
-            if isinstance(exc, ValidationError):
-                raise HTTPException(422, _validation_error_detail(exc)) from None
-            raise
-        seed = await self._after_validated_input(spec, merged)
-        return merged, seed, supplied
-
-    def _page_table_response(
-        self,
-        spec: EndpointSpec,
-        request: Request,
-        merged: BaseModel,
-        output_annotation: type,
-    ) -> BaseModel | list[BaseModel]:
-        table = spec.page_table
-        assert table is not None
-        raw = merged.model_dump().get(table.token_field)
-        key: str | None = None if raw in (None, "") else str(raw)
-        if key not in table.pages:
-            raise HTTPException(status_code=400, detail="Invalid page token")
-        is_list = get_origin(output_annotation) is list
-        if is_list:
-            model = get_output_model_for_type(output_annotation)
-        else:
-            if not is_page_slice_output(output_annotation):
-                raise TypeError("page_table requires list[Model] or PageSlice[Model]")
-            slice_model = cast(type[BaseModel], output_annotation)
-            items_field = slice_model.model_fields.get("items")
-            model = (
-                get_output_model_for_type(items_field.annotation)
-                if items_field is not None and items_field.annotation is not None
-                else None
-            )
-        if model is None:
-            raise TypeError("page_table requires list[Model] or PageSlice[Model]")
-
-        security = self._security(request)
-        filtered = security is not None and _requires_resource(security[1].policy)
-
-        def items_for(token: str | None) -> list[BaseModel]:
-            items = [
-                model.model_validate(item) if isinstance(item, dict) else item
-                for item in table.pages[token]
-            ]
-            if security is not None:
-                runtime, context = security
-                return [
-                    item for item in items if runtime.visible(context, resource=item)
-                ]
-            return items
-
-        items = items_for(key)
-        next_token = table.next_tokens.get(key)
-        if filtered:
-            # Configured fixture pages preserve their tokens. Skip pages that have
-            # fixture rows but no rows the caller is permitted to read.
-            if key is not None and table.pages[key] and not items:
-                raise HTTPException(status_code=400, detail="Invalid page token")
-            seen = {key}
-            while next_token is not None and next_token in table.pages:
-                if next_token in seen:
-                    next_token = None
-                    break
-                seen.add(next_token)
-                candidates = items_for(next_token)
-                if candidates or not table.pages[next_token]:
-                    if not items and key is None and table.pages[key]:
-                        items = candidates
-                        next_token = table.next_tokens.get(next_token)
-                    else:
-                        break
-                else:
-                    next_token = table.next_tokens.get(next_token)
-        if is_list:
-            return items
-        return cast(type[BaseModel], output_annotation).model_validate(
-            {"items": items, "next_page_token": next_token}
-        )
-
-    def _generated_response(
-        self,
-        spec: EndpointSpec,
-        request: Request,
-        merged: BaseModel,
-        seed: int | None,
-        output_annotation: type,
-        list_count: int | str | None,
-        filter_by: str | None,
-    ) -> BaseModel | list[BaseModel]:
-        if spec.page_table is not None:
-            return self._page_table_response(spec, request, merged, output_annotation)
-        count = self._resolve_list_count(list_count, merged)
-        security = self._security(request)
-        visibility: Callable[[BaseModel], bool] | None = None
-        if security is not None:
-            runtime, context = security
-            if _requires_resource(context.policy):
-
-                def visible(item: BaseModel) -> bool:
-                    return runtime.visible(context, resource=item)
-
-                visibility = visible
-        try:
-            return build_response(
-                output_annotation,
-                spec.input_model,
-                merged,
-                list_count=count,
-                seed=seed,
-                filter_by=filter_by,
-                request=request,
-                max_generation_attempts=self._max_generation_attempts,
-                item_visible=visibility,
-            )
-        except ListGenerationLimitError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def _openapi_responses(
         self, spec: EndpointSpec, *, serves_stored_list: bool = False
@@ -1240,42 +917,17 @@ class SemblanceAPI:
             kwargs["tags"] = spec.tags
         return kwargs
 
-    def _get_stored_list(
-        self, spec: EndpointSpec, request: Request, merged: BaseModel
-    ) -> BaseModel | list[BaseModel] | JSONResponse:
-        assert self._store is not None
-        items = self._store.get_all(spec.path)
-        if spec.filter_by:
-            target = merged.model_dump().get(spec.filter_by)
-            items = [
-                item for item in items if getattr(item, spec.filter_by, None) == target
-            ]
-        security = self._security(request)
-        if security is not None:
-            runtime, context = security
-            items = [item for item in items if runtime.visible(context, resource=item)]
-        return self._route_response(spec, request, items)
-
-    def _generate(
-        self, spec: EndpointSpec, request: Request, merged: BaseModel, seed: int | None
-    ) -> BaseModel | list[BaseModel]:
-        annotation = spec.output_annotation
-        assert annotation is not None
-        return self._generated_response(
-            spec, request, merged, seed, annotation, spec.list_count, spec.filter_by
-        )
-
     def _read_item(
         self, request: Request, item: ItemIdentity, *, required: bool
     ) -> BaseModel | None:
         assert self._store is not None
-        collection, field, value = item
-        record = self._store.get_by_id(collection, value, field)
-        if record is not None:
-            self._authorize_resource(request, record)
-        elif required:
-            self._raise_stateful_not_found(request, collection, field, value)
-        return record
+        return read_item(
+            self._store,
+            request,
+            item,
+            required=required,
+            verbose_errors=self._verbose_errors,
+        )
 
     def _verify_collection_id(
         self,
@@ -1402,6 +1054,7 @@ class SemblanceAPI:
         supplied: set[str],
         item: ItemIdentity | None,
         lookup: ItemLookup | None,
+        simulation: Simulation,
     ) -> BaseModel | list[BaseModel] | JSONResponse:
         store = self._store
         assert store is not None
@@ -1412,12 +1065,12 @@ class SemblanceAPI:
                 if item and method == "PATCH"
                 else None
             )
-            record = self._generate(spec, request, merged, seed)
+            record = simulation.generate(spec, request, merged, seed)
             if isinstance(record, list) or (item is None and method != "POST"):
                 if item is not None and method != "POST":
                     raise TypeError(f"{method} response must be a single model")
                 if isinstance(record, BaseModel):
-                    self._authorize_resource(request, record)
+                    authorize_resource(request, record)
                 return self._route_response(spec, request, record)
             if item is not None:
                 collection, field, value = item
@@ -1463,11 +1116,9 @@ class SemblanceAPI:
                     is not None
                 ):
                     raise HTTPException(409, "A record with that ID already exists")
-            self._authorize_resource(request, record)
+            authorize_resource(request, record)
             if current is not None and method in {"PUT", "PATCH"}:
-                self._write_fields(
-                    request, supplied, current=current, replacement=record
-                )
+                authorize_fields(request, supplied, current=current, replacement=record)
             response = self._route_response(
                 spec, request, record, serialize=True, lookup=lookup
             )
@@ -1478,7 +1129,11 @@ class SemblanceAPI:
             return response
 
     def _register_handler(
-        self, app: FastAPI, spec: EndpointSpec, lookup: ItemLookup | None
+        self,
+        app: FastAPI,
+        spec: EndpointSpec,
+        lookup: ItemLookup | None,
+        simulation: Simulation,
     ) -> None:
         binding = spec._binding
         assert binding is not None
@@ -1493,9 +1148,12 @@ class SemblanceAPI:
 
         async def handler(**values: Any) -> BaseModel | list[BaseModel] | Response:
             request = values.pop(binding.request_name)
-            merged, seed, supplied = await self._run_preamble(spec, request, values)
+            merged, seed, supplied = await simulation.prepare(spec, request, values)
             if serves_stored_list:
-                return self._get_stored_list(spec, request, merged)
+                assert store is not None
+                return self._route_response(
+                    spec, request, stored_list(store, spec, request, merged)
+                )
             item = (
                 item_identity(spec, merged, request.path_params)
                 if store is not None
@@ -1513,20 +1171,20 @@ class SemblanceAPI:
                     store.remove(collection, value, field)
                 return Response(status_code=204)
             if spec.status_code == 204:
-                security = self._security(request)
+                security = request_security(request)
                 if security is not None and _requires_resource(security[1].policy):
-                    self._authorize_resource(request, merged)
+                    authorize_resource(request, merged)
                 return Response(status_code=204)
             if store is not None and method in {"POST", "PUT", "PATCH"}:
                 return self._write_record(
-                    spec, request, merged, seed, supplied, item, lookup
+                    spec, request, merged, seed, supplied, item, lookup, simulation
                 )
-            generated = self._generate(spec, request, merged, seed)
+            generated = simulation.generate(spec, request, merged, seed)
             if isinstance(generated, BaseModel) and (
                 method != "GET"
                 or not isinstance(generated, (PaginatedResponse, PageSlice))
             ):
-                self._authorize_resource(request, generated)
+                authorize_resource(request, generated)
             return self._route_response(spec, request, generated)
 
         handler.__signature__ = binding.signature  # type: ignore[attr-defined]

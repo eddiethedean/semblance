@@ -1007,7 +1007,7 @@ class TestValidateResponses:
         class BadItem:
             name = 123
 
-        with patch("semblance.api.build_response", return_value=[BadItem()]):
+        with patch("semblance._execution.build_response", return_value=[BadItem()]):
             with pytest.raises(ValidationError):
                 client.get("/users?name=x")
 

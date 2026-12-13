@@ -23,6 +23,7 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, BeforeValidator, Field, Json, field_serializer
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI
+from semblance._execution import Simulation
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
 from semblance.oauth_http import OAuthPaths, create_oauth_router
 from semblance.security import (
@@ -555,15 +556,15 @@ def test_dependency_body_supplied_fields_follow_write_policy(embedded, monkeypat
     def records() -> list[Result]: ...
 
     generated = []
-    generate = api._generate
+    generate = Simulation.generate
 
-    def track_generation(spec, request, merged, seed):
+    def track_generation(self, spec, request, merged, seed):
         if spec.path == "/dependency":
             assert "color" not in type(merged).model_fields
         generated.append(spec.path)
-        return generate(spec, request, merged, seed)
+        return generate(self, spec, request, merged, seed)
 
-    monkeypatch.setattr(api, "_generate", track_generation)
+    monkeypatch.setattr(Simulation, "generate", track_generation)
     app = api.as_fastapi()
     client = make_client(app)
     viewer = {"X-Key": "viewer-key"}
