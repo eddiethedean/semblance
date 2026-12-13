@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from functools import partial
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -88,14 +87,14 @@ def _verify_id(
     route: EndpointSpec | None,
     *,
     public_segment: str | None = None,
-    matches_reader: Callable[[str], bool] | None = None,
+    writer_context: tuple[Request, str] | None = None,
 ) -> object:
     valid = value is not None and value != ""
     if valid and route is None:
         return value
     if valid and route is not None:
         try:
-            return _verify_route_id(route, field, value, public_segment, matches_reader)
+            return _verify_route_id(route, field, value, public_segment, writer_context)
         except (AssertionError, TypeError, ValueError, OverflowError):
             pass
     kind = "Generated" if public_segment is None else "Serialized"
@@ -107,7 +106,7 @@ def _verify_route_id(
     field: str,
     value: object,
     public_segment: str | None,
-    matches_reader: Callable[[str], bool] | None,
+    writer_context: tuple[Request, str] | None,
 ) -> object:
     regex, path, convertors = compile_path(route.path)
     convertor = convertors[field]
@@ -119,7 +118,7 @@ def _verify_route_id(
     url = path.replace(f"{{{field}}}", segment)
     if regex.fullmatch(url) is None:
         raise ValueError("ID does not match the item route")
-    if matches_reader is not None and not matches_reader(url):
+    if writer_context is not None and not _matches_reader(*writer_context, route, url):
         raise ValueError("The public URL does not reach the item reader")
     bound = convertor.convert(segment)
     if binding.inferred:
@@ -185,11 +184,6 @@ def check_public_item_id(
     *,
     read_conflict: Callable[[ItemIdentity], BaseModel | None],
 ) -> None:
-    matches_reader = (
-        partial(_matches_reader, request, spec.path, reader)
-        if reader is not None
-        else None
-    )
     segments: list[str | None] = list(
         _public_id_segments(field, record, exposed, payload)
     )
@@ -201,7 +195,9 @@ def check_public_item_id(
             field,
             reader or spec,
             public_segment=segment,
-            matches_reader=matches_reader if segment is not None else None,
+            writer_context=(request, spec.path)
+            if reader is not None and segment is not None
+            else None,
         )
         if reader is not None and read_conflict((collection, field, bound)) is not None:
             raise HTTPException(409, "A record with that ID already exists")
