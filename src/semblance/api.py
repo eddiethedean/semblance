@@ -62,6 +62,7 @@ from semblance.security import (
     SecurityProfile,
     SecurityRuntime,
     _guard_requirements,
+    _patch_guard_security,
     _policy_selection,
     _requires_resource,
 )
@@ -944,7 +945,13 @@ class SemblanceAPI:
             original_openapi = app.openapi
 
             def openapi() -> dict[str, Any]:
-                return patch_request_schema(original_openapi(), bindings)
+                document = patch_request_schema(original_openapi(), bindings)
+                paths = document.get("paths", {})
+                for (method, path), binding in bindings.items():
+                    operation = paths.get(path, {}).get(method.lower())
+                    if operation is not None:
+                        _patch_guard_security(operation, binding.graph)
+                return document
 
             app.openapi = openapi  # type: ignore[method-assign]
         app.state._semblance_inferred = {
