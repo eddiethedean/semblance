@@ -13,22 +13,36 @@ from typing import Any, Self, TypeVar, Unpack
 from fastapi import FastAPI, params
 from pydantic import BaseModel
 
-from semblance._app import build_app
-from semblance._collections import collection_identities
-from semblance._endpoint import _OMITTED, EndpointOptions, _Omitted
+from semblance._app import build_app as _build_app
+from semblance._collections import collection_identities as _collection_identities
+from semblance._endpoint import _OMITTED, _Omitted
+from semblance._endpoint import EndpointOptions as _EndpointOptions
 from semblance._endpoint import EndpointSpec as EndpointSpec
-from semblance._execution import Simulation
-from semblance._registration import compile_endpoint
+from semblance._execution import Simulation as _Simulation
+from semblance._registration import compile_endpoint as _compile_endpoint
+from semblance.authorization import read_bearer_token as read_bearer_token
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
+from semblance.factory import ListGenerationLimitError as ListGenerationLimitError
+from semblance.factory import build_response as build_response
+from semblance.factory import validate_response as validate_response
 from semblance.oauth import OAuthEngine
 from semblance.pagination import (
     DEFAULT_MAX_GENERATION_ATTEMPTS,
     PageTable,
 )
+from semblance.pagination import PageSlice as PageSlice
+from semblance.pagination import PaginatedResponse as PaginatedResponse
+from semblance.pagination import is_page_slice_output as is_page_slice_output
 from semblance.rate_limit import RateLimiter
+from semblance.resolver import get_output_model_for_type as get_output_model_for_type
+from semblance.security import SecurityContext as SecurityContext
+from semblance.security import SecurityError as SecurityError
 from semblance.security import SecurityProfile
+from semblance.security import SecurityRuntime as SecurityRuntime
+from semblance.security_controls import ControlDenied as ControlDenied
 from semblance.state import StatefulStore
+from semblance.validation import validate_specs as validate_specs
 
 _Declaration = TypeVar("_Declaration", bound=Callable[..., Any])
 
@@ -452,10 +466,10 @@ class SemblanceAPI:
         response_model: type | None | _Omitted,
         status_code: int | None,
         dependencies: Sequence[params.Depends],
-        **options: Unpack[EndpointOptions],
+        **options: Unpack[_EndpointOptions],
     ) -> Callable[[_Declaration], _Declaration]:
         def decorator(func: _Declaration) -> _Declaration:
-            spec = compile_endpoint(
+            spec = _compile_endpoint(
                 path,
                 method,
                 func,
@@ -486,21 +500,21 @@ class SemblanceAPI:
 
     def _collection_identity_errors(self) -> list[str]:
         try:
-            collection_identities(self._specs, stateful=self._store is not None)
+            _collection_identities(self._specs, stateful=self._store is not None)
         except ValueError as exc:
             return [str(exc)]
         return []
 
     def as_fastapi(self) -> FastAPI:
         """Build and return a FastAPI application with all registered endpoints."""
-        simulation = Simulation(
+        simulation = _Simulation(
             seed=self._seed,
             default_list_count=self._default_list_count,
             max_generation_attempts=self._max_generation_attempts,
             rate_limiter=self._rate_limiter,
             scenario_index=self._scenario_index,
         )
-        return build_app(
+        return _build_app(
             self._specs,
             simulation,
             middleware=self._middleware,

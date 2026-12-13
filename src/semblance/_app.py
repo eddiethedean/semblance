@@ -56,7 +56,7 @@ from semblance.security import (
 )
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore
-from semblance.validation import duplicate_endpoint_error, validate_specs
+from semblance.validation import _duplicate_endpoint_error, validate_specs
 
 
 class _UnprocessableEntityResponse(BaseModel):
@@ -116,7 +116,7 @@ def build_app(
     for spec in specs:
         item_route = stateful_item_path(spec.path) if store is not None else None
         for method in spec.methods:
-            if error := duplicate_endpoint_error(seen, spec.path, method):
+            if error := _duplicate_endpoint_error(seen, spec.path, method):
                 raise ValueError(error)
             _register_generated_route(
                 app,

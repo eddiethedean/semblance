@@ -6,11 +6,11 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter
 from starlette.routing import compile_path
 
 from semblance._endpoint import EndpointSpec
-from semblance._path_input import merge_path_input
+from semblance._path_input import validate_standalone_path_field
 from semblance._route_signature import model_type
 from semblance._routing import (
     legacy_collection_path,
@@ -126,20 +126,8 @@ def _verify_route_id(
         adapter: TypeAdapter[Any] = TypeAdapter(info.rebuild_annotation())
         bound = adapter.validate_python(bound)
     elif route.methods == ["GET"] and field in route.input_model.model_fields:
-        # Explicit GETs validate the URL through the model, then look up the
-        # original converter value. Required query inputs belong to the GET.
-        try:
-            merge_path_input(route.input_model, None, {field: bound})
-        except ValidationError as exc:
-            # Pydantic also reports dependent factories skipped after a
-            # missing query field. The GET will validate those fields together.
-            errors = exc.errors()
-            if any(
-                error["type"] not in {"missing", "default_factory_not_called"}
-                or error["loc"] == (field,)
-                for error in errors
-            ) or not any(error["type"] == "missing" for error in errors):
-                raise
+        # The explicit GET uses the original converter value for its lookup.
+        validate_standalone_path_field(route.input_model, field, bound)
     if not _ids_match(value, bound):
         raise ValueError("ID does not match the store lookup value")
     return bound

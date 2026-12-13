@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from semblance._routing import openapi_path
+from semblance._routing import openapi_path as _openapi_path
 from semblance.links import (
     ComputedFrom,
     DateRangeFrom,
@@ -176,7 +176,7 @@ def validate_specs(
     return errors
 
 
-def duplicate_endpoint_error(
+def _duplicate_endpoint_error(
     seen: dict[tuple[str, str], str],
     path: str,
     method: str,
@@ -184,8 +184,11 @@ def duplicate_endpoint_error(
     normalize_method: bool = False,
 ) -> str | None:
     """Track a route and report a repeated declaration."""
-    documented_path = openapi_path(path)
     verb = (method or "GET").upper() if normalize_method else method
+    try:
+        documented_path = _openapi_path(path)
+    except (AssertionError, ValueError) as exc:
+        return f"{verb} {path}: {exc}"
     key = (documented_path, verb)
     previous = seen.get(key)
     if previous is None:
@@ -215,7 +218,7 @@ def get_duplicate_endpoint_errors(specs: list[Any]) -> list[str]:
         if path is None or methods is None:
             continue
         for method in methods:
-            if error := duplicate_endpoint_error(
+            if error := _duplicate_endpoint_error(
                 seen, path, method, normalize_method=True
             ):
                 errors.append(error)

@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 import pytest
@@ -439,3 +440,21 @@ def test_validate_rejects_converter_routes_with_the_same_openapi_operation(
         main()
     assert exc.value.code == 1
     assert message in capsys.readouterr().err
+
+
+def test_validate_reports_invalid_paths_and_continues(monkeypatch, capsys):
+    specs = [
+        SimpleNamespace(path=path, methods=["GET"])
+        for path in ("/orders/{id:missing}", "/orders/{id}/{id}", "/other", "/other")
+    ]
+    target = SimpleNamespace(get_endpoint_specs=lambda: specs)
+    monkeypatch.setattr("semblance.cli._load_target", lambda name: target)
+    monkeypatch.setattr(sys, "argv", ["semblance", "validate", "orders:api"])
+
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    diagnostics = capsys.readouterr().err
+    assert "GET /orders/{id:missing}: Unknown path convertor" in diagnostics
+    assert "GET /orders/{id}/{id}: Duplicated param name" in diagnostics
+    assert "Duplicate GET endpoint registered for path '/other'" in diagnostics

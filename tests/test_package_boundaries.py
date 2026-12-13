@@ -5,7 +5,10 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import semblance.api as api
 import semblance.security as security
+from semblance.factory import build_response
+from semblance.pagination import PageSlice, PaginatedResponse
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_SRC = ROOT / "src" / "semblance"
@@ -67,6 +70,14 @@ def test_databricks_does_not_import_foundry_or_private_semblance() -> None:
 
 def test_security_keeps_route_iteration_private() -> None:
     assert not hasattr(security, "api_routes")
+
+
+def test_api_preserves_consumer_imports() -> None:
+    assert api.PageSlice is PageSlice
+    assert api.PaginatedResponse is PaginatedResponse
+    assert api.build_response is build_response
+    for name in ("Simulation", "compile_endpoint", "build_app", "EndpointOptions"):
+        assert not hasattr(api, name)
 
 
 def test_route_internals_do_not_import_the_api_builder():

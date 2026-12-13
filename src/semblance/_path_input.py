@@ -269,6 +269,56 @@ def _reads_parent_data(node: Any, definitions: dict[str, Any], seen: set[int]) -
     )
 
 
+@lru_cache(maxsize=128)
+def _standalone_path_validator(
+    model: type[BaseModel], name: str
+) -> SchemaValidator | None:
+    schema = model.__pydantic_core_schema__
+    definitions: list[core_schema.CoreSchema] = []
+    if schema["type"] == "definitions":
+        definitions = schema["definitions"]
+        schema = schema["schema"]
+    by_ref = {definition["ref"]: definition for definition in definitions}
+
+    # Find the field beneath model validators. Those validators, plus any
+    # field validators that can read sibling data, belong to the actual GET.
+    config: core_schema.CoreConfig | None = None
+    while schema["type"] != "model-fields":
+        if schema["type"] == "definition-ref":
+            schema = by_ref[schema["schema_ref"]]
+        elif schema["type"] == "model":
+            config = schema.get("config")
+            schema = schema["schema"]
+        elif schema["type"] in ("function-before", "function-after", "function-wrap"):
+            schema = schema["schema"]
+        else:
+            return None
+    if name not in schema["fields"]:
+        return None
+    field_schema = schema["fields"][name]["schema"]
+    if field_schema["type"] == "default":
+        field_schema = field_schema["schema"]
+    # An after validator can be deferred along with later transformations.
+    # The inner schema still checks constraints on the untransformed path value.
+    while field_schema["type"] == "function-after" and _reads_parent_data(
+        field_schema, by_ref, set()
+    ):
+        field_schema = field_schema["schema"]
+    if _reads_parent_data(field_schema, by_ref, set()):
+        return None
+    return SchemaValidator(
+        core_schema.definitions_schema(field_schema, definitions), config
+    )
+
+
+def validate_standalone_path_field(
+    model: type[BaseModel], name: str, value: object
+) -> None:
+    validator = _standalone_path_validator(model, name)
+    if validator is not None:
+        validator.validate_python(value)
+
+
 def _nested_input_schema(
     schema: core_schema.CoreSchema, definitions: dict[str, Any]
 ) -> core_schema.CoreSchema:

@@ -7,6 +7,7 @@ from typing import cast
 from fastapi import Request, routing
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
+from starlette._utils import get_route_path
 from starlette.routing import (
     BaseRoute,
     Host,
@@ -14,7 +15,6 @@ from starlette.routing import (
     Mount,
     Router,
     compile_path,
-    replace_params,
 )
 from starlette.types import Scope
 
@@ -88,8 +88,18 @@ def matching_get_route(
     active = getattr(routing, "_get_scope_effective_route_context", None)
     current = (active(request.scope) if active else None) or request.scope.get("route")
     prefix = getattr(current, "path", declared_path).removesuffix(declared_path)
-    _, template, converters = compile_path(prefix)
-    prefix, _ = replace_params(template, converters, dict(request.path_params))
+    if prefix:
+        prefix_pattern, _, _ = compile_path(prefix)
+        declared_pattern, _, _ = compile_path(declared_path)
+        # Keep the incoming prefix spelling, including values like "007".
+        route_path = get_route_path(request.scope)
+        match = re.fullmatch(
+            f"({prefix_pattern.pattern[1:-1]}){declared_pattern.pattern[1:-1]}",
+            route_path,
+        )
+        if match is None:
+            return None
+        prefix = match[1]
     scope: Scope = {
         **request.scope,
         "method": "GET",

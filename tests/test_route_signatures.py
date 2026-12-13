@@ -13,6 +13,7 @@ from pydantic import (
     field_serializer,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from semblance import FromInput, SemblanceAPI
@@ -610,8 +611,19 @@ def test_stateful_item_replacement_can_keep_the_same_public_id(method):
     assert client.get("/records/1").json() == {"id": 1, "label": "updated"}
 
 
-@pytest.mark.parametrize("shadowed", [False, True])
-def test_stateful_item_write_resolves_get_under_router_prefix(shadowed):
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+@pytest.mark.parametrize(
+    ("tenant_template", "tenant", "shadow_tenant"),
+    [
+        ("{tenant}", "demo", None),
+        ("{tenant}", "demo", "demo"),
+        ("{tenant:int}", "007", "007"),
+        ("{tenant:int}", "007", "7"),
+    ],
+)
+def test_stateful_write_resolves_get_under_router_prefix(
+    method, tenant_template, tenant, shadow_tenant
+):
     from fastapi import APIRouter
 
     api = SemblanceAPI(stateful=True)
@@ -622,21 +634,33 @@ def test_stateful_item_write_resolves_get_under_router_prefix(shadowed):
     @api.get("/records/{id}")
     def get(id: int) -> IdResult: ...
 
+    @api.post("/records", status_code=201)
+    def create(payload: IdResult) -> IdResult: ...
+
+    @api.get("/records")
+    def records() -> list[IdResult]: ...
+
     parent = FastAPI()
-    if shadowed:
-        parent.get("/api/v1/demo/records/42")(lambda: {"source": "parent"})
+    if shadow_tenant is not None:
+        parent.get(f"/api/v1/{shadow_tenant}/records/42")(lambda: {"source": "parent"})
     nested = APIRouter()
-    nested.include_router(api.as_fastapi().router, prefix="/v1/{tenant}")
+    nested.include_router(api.as_fastapi().router, prefix=f"/v1/{tenant_template}")
     parent.include_router(nested, prefix="/api")
 
     client = make_client(parent)
-    path = "/api/v1/demo/records/42"
-    written = client.put(path)
-    if shadowed:
+    collection = f"/api/v1/{tenant}/records"
+    path = f"{collection}/42"
+    written = (
+        client.post(collection, json={"id": 42})
+        if method == "POST"
+        else client.put(path)
+    )
+    if shadow_tenant == tenant:
         assert written.status_code == 422
         assert client.get(path).json() == {"source": "parent"}
+        assert client.get(collection).json() == []
     else:
-        assert written.status_code == 200
+        assert written.status_code == (201 if method == "POST" else 200)
         assert client.get(path).json() == written.json() == {"id": 42}
 
 
@@ -1068,6 +1092,58 @@ def test_collection_post_defers_get_default_that_depends_on_query_input():
     accepted = client.post("/orders", json={"order_id": 42, "label": "readable"})
     assert accepted.status_code == 201
     assert client.get("/orders/42?tenant=demo&display=DEMO").json() == accepted.json()
+
+
+def test_writes_defer_get_validators_that_need_query_inputs():
+    defaults = []
+
+    def next_serial():
+        defaults.append("created")
+        return len(defaults)
+
+    class ReaderInput(BaseModel):
+        tenant: str
+        order_id: int = Field(2, gt=0)
+        limit: int = 10
+        serial: int = Field(default_factory=next_serial)
+
+        @field_validator("order_id")
+        @classmethod
+        def check_tenant(cls, value, info):
+            if info.data["tenant"] != "demo":
+                raise ValueError("unknown tenant")
+            return value
+
+        @model_validator(mode="after")
+        def check_limit(self):
+            if self.order_id > self.limit:
+                raise ValueError("ID above limit")
+            return self
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders", status_code=201)
+    def create(payload: OrderInput) -> Order: ...
+
+    @api.put("/orders/{order_id:int}")
+    def put(order_id: int, payload: Input) -> Order: ...
+
+    @api.get("/orders/{order_id:int}", input=ReaderInput, output=Order)
+    def read(): ...
+
+    client = make_client(api.as_fastapi())
+    invalid = client.post("/orders", json={"order_id": 0, "label": "invalid"})
+    assert invalid.status_code == 422
+    assert "Generated ID" in invalid.json()["detail"]
+    created = client.post("/orders", json={"order_id": 42, "label": "created"})
+    updated = client.put("/orders/42", json={"label": "updated"})
+    assert created.status_code == 201
+    assert updated.status_code == 200
+    assert defaults == []
+    assert client.get("/orders/42?tenant=demo").status_code == 422
+    assert client.get("/orders/42?tenant=other&limit=50").status_code == 422
+    assert client.get("/orders/42?tenant=demo&limit=50").json() == updated.json()
+    assert defaults
 
 
 def test_inferred_request_binding_matches_native_fastapi():
