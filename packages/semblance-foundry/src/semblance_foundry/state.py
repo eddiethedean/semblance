@@ -177,30 +177,30 @@ class FoundryState:
             raise ValueError(
                 f"Unknown object type {object_type!r} in ontology {ontology!r}"
             )
-        created: list[ObjectRecord] = []
+        created: dict[tuple[str, str, str], ObjectRecord] = {}
         for props in objects:
-            pk = str(props.get(ot.primary_key, ""))
+            raw_key = props.get(ot.primary_key)
+            pk = str(raw_key) if raw_key is not None else ""
             if not pk:
                 raise ValueError(
                     f"Object missing primary key {ot.primary_key!r} for {object_type!r}"
                 )
             key = (ontology, object_type, pk)
-            if key in self.objects:
+            if key in self.objects or key in created:
                 raise ValueError(
                     f"Duplicate primary key {pk!r} for {object_type!r} "
                     f"in ontology {ontology!r}"
                 )
-            rec = ObjectRecord(
+            created[key] = ObjectRecord(
                 ontology=ontology,
                 object_type=object_type,
                 primary_key=pk,
                 rid=make_rid("object", f"{ontology}:{object_type}:{pk}", self.seed),
                 properties=dict(props),
             )
-            self.objects[key] = rec
-            created.append(rec)
+        self.objects.update(created)
         self.bump_revision()
-        return created
+        return list(created.values())
 
     def list_object_types(self, ontology: str) -> list[ObjectTypeRecord]:
         return [v for k, v in self.object_types.items() if k[0] == ontology]

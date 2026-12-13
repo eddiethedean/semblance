@@ -127,3 +127,43 @@ def test_successful_reload_keeps_retained_mutation_facade_live() -> None:
 
     response = client.get("/api/v2/ontologies/acme/objects/Employee/after-reload")
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("invalid_object", "message"),
+    [
+        pytest.param({"employeeId": "1"}, "Duplicate primary key", id="existing-key"),
+        pytest.param({"employeeId": "new"}, "Duplicate primary key", id="batch-key"),
+        pytest.param({}, "Object missing primary key", id="missing-key"),
+        pytest.param({"employeeId": None}, "Object missing primary key", id="null-key"),
+    ],
+)
+def test_add_objects_rejects_entire_batch_and_allows_retry(
+    invalid_object: dict[str, str | None], message: str
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from semblance_foundry import FoundryMock
+
+    foundry = FoundryMock().load_bundled_fixture()
+    state = foundry.state
+    previous_objects = state.objects.copy()
+    previous_revision = state.revision
+    client = TestClient(foundry.as_fastapi())
+    path = "/api/v2/ontologies/acme/objects/Employee/new"
+    first = {"employeeId": "new", "name": "New Employee"}
+
+    with pytest.raises(ValueError, match=message):
+        foundry.ontologies.add_objects("acme", "Employee", [first, invalid_object])
+
+    assert state.objects == previous_objects
+    assert state.revision == previous_revision
+    assert client.get(path).status_code == 404
+
+    created = foundry.ontologies.add_objects(
+        "acme", "Employee", [first, {"employeeId": "next"}]
+    )
+
+    assert [record.primary_key for record in created] == ["new", "next"]
+    assert state.revision == previous_revision + 1
+    assert client.get(path).status_code == 200
