@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -127,3 +129,86 @@ def test_successful_reload_keeps_retained_mutation_facade_live() -> None:
 
     response = client.get("/api/v2/ontologies/acme/objects/Employee/after-reload")
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("invalid_object", "message"),
+    [
+        pytest.param({"employeeId": "1"}, "Duplicate primary key", id="existing-key"),
+        pytest.param({"employeeId": "new"}, "Duplicate primary key", id="batch-key"),
+        pytest.param({}, "Object missing primary key", id="missing-key"),
+        pytest.param({"employeeId": None}, "Object missing primary key", id="null-key"),
+    ],
+)
+def test_add_objects_rejects_entire_batch_and_allows_retry(
+    invalid_object: dict[str, str | None], message: str
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from semblance_foundry import FoundryMock
+
+    foundry = FoundryMock().load_bundled_fixture()
+    state = foundry.state
+    previous_objects = state.objects.copy()
+    previous_revision = state.revision
+    client = TestClient(foundry.as_fastapi())
+    path = "/api/v2/ontologies/acme/objects/Employee/new"
+    first = {"employeeId": "new", "name": "New Employee"}
+
+    with pytest.raises(ValueError, match=message):
+        foundry.ontologies.add_objects("acme", "Employee", [first, invalid_object])
+
+    assert state.objects == previous_objects
+    assert state.revision == previous_revision
+    assert client.get(path).status_code == 404
+
+    created = foundry.ontologies.add_objects(
+        "acme", "Employee", [first, {"employeeId": "next"}]
+    )
+
+    assert [record.primary_key for record in created] == ["new", "next"]
+    assert state.revision == previous_revision + 1
+    assert client.get(path).status_code == 200
+
+
+def test_add_objects_rejects_a_batch_that_races_with_another_insert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from semblance_foundry import FoundryMock
+    from semblance_foundry import state as state_module
+
+    foundry = FoundryMock().load_bundled_fixture()
+    state = foundry.state
+    previous_revision = state.revision
+    staging_later_row = Event()
+    resume_staging = Event()
+    make_rid = state_module.make_rid
+
+    def pause_on_later_row(kind: str, identity: str, seed: int | None) -> str:
+        if identity == "acme:Employee:later":
+            staging_later_row.set()
+            assert resume_staging.wait(timeout=5)
+        return make_rid(kind, identity, seed)
+
+    monkeypatch.setattr(state_module, "make_rid", pause_on_later_row)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        slow_batch = executor.submit(
+            foundry.ontologies.add_objects,
+            "acme",
+            "Employee",
+            [{"employeeId": "shared", "name": "slow"}, {"employeeId": "later"}],
+        )
+        try:
+            assert staging_later_row.wait(timeout=5)
+            [winner] = foundry.ontologies.add_objects(
+                "acme", "Employee", [{"employeeId": "shared", "name": "winner"}]
+            )
+        finally:
+            resume_staging.set()
+
+        with pytest.raises(ValueError, match="Duplicate primary key 'shared'"):
+            slow_batch.result(timeout=5)
+
+    assert state.get_object("acme", "Employee", "shared") is winner
+    assert state.get_object("acme", "Employee", "later") is None
+    assert state.revision == previous_revision + 1
