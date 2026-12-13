@@ -542,14 +542,32 @@ def _patch_guard_security(operation: dict[str, Any], graph: Dependant) -> None:
     if not declared or "x-semblance-security" in operation:
         return
     _, required = _guard_requirements(graph)
+    nested_optional: set[str] = set()
+    for dependency in graph.dependencies:
+        for node in dependency_graph(dependency):
+            guard = node.call
+            if (
+                node is not dependency
+                and isinstance(guard, SecurityBase)
+                and not getattr(guard, "auto_error", True)
+            ):
+                nested_optional.add(guard.scheme_name)
+    nested_optional.difference_update(required)
     # Each OpenAPI alternative has to include all required FastAPI guards.
+    alternatives = [
+        _and_requirements(requirement, required)
+        for requirement in declared
+        if requirement.keys() - required.keys()
+    ]
+    # A parent dependency can require a credential from an optional guard.
+    fallback = [item for item in alternatives if item.keys() & nested_optional]
+    if not fallback:
+        operation["security"] = [required, *alternatives]
+        return
+    opt_in = [item for item in alternatives if not item.keys() & nested_optional]
     operation["security"] = [
-        required,
-        *(
-            _and_requirements(requirement, required)
-            for requirement in declared
-            if requirement.keys() - required.keys()
-        ),
+        *fallback,
+        *(_and_requirements(choice, item) for choice in fallback for item in opt_in),
     ]
 
 
