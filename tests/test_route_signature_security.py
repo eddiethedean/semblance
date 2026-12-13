@@ -396,6 +396,59 @@ def test_native_policy_requires_matched_runtime_and_resource_context():
         assert called == hits
 
 
+@pytest.mark.parametrize("profile", [None, SecurityProfile()], ids=["none", "empty"])
+def test_required_fastapi_guards_without_operation_policy(profile):
+    api = SemblanceAPI(security_profile=profile)
+    first = APIKeyHeader(name="X-First", scheme_name="first")
+    second = APIKeyHeader(name="X-Second", scheme_name="second")
+    optional = APIKeyHeader(name="X-Optional", scheme_name="optional", auto_error=False)
+
+    @api.get("/orders/{order_id:int}", dependencies=[Depends(first), Depends(second)])
+    def orders(order_id: int) -> Order: ...
+
+    @api.get(
+        "/mixed/{order_id}",
+        dependencies=[Depends(first), Depends(second), Depends(optional)],
+    )
+    def mixed(order_id: int) -> Order: ...
+
+    @api.get("/optional/{order_id}", dependencies=[Depends(optional)])
+    def optional_guard(order_id: int) -> Order: ...
+
+    app = api.as_fastapi()
+    client = make_client(app)
+    for path in ("/orders/1", "/mixed/1"):
+        for headers in ({"X-First": "first"}, {"X-Second": "second"}):
+            assert client.get(path, headers=headers).status_code == 401
+        assert (
+            client.get(
+                path, headers={"X-First": "first", "X-Second": "second"}
+            ).status_code
+            == 200
+        )
+    assert client.get("/optional/1").status_code == 200
+
+    for _ in range(2):
+        schema = app.openapi()
+        paths = schema["paths"]
+        assert paths["/orders/{order_id}"]["get"]["security"] == [
+            {"first": [], "second": []}
+        ]
+        assert paths["/mixed/{order_id}"]["get"]["security"] == [
+            {"first": [], "second": []},
+            {"first": [], "second": [], "optional": []},
+        ]
+        assert paths["/optional/{order_id}"]["get"]["security"] == [
+            {},
+            {"optional": []},
+        ]
+        assert set(schema["components"]["securitySchemes"]) == {
+            "first",
+            "second",
+            "optional",
+        }
+
+
 def test_combined_guard_requirements_and_invalid_policy_registration():
     operation = "GET /orders"
 

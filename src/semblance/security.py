@@ -537,6 +537,22 @@ def _and_requirements(
     }
 
 
+def _patch_guard_security(operation: dict[str, Any], graph: Dependant) -> None:
+    declared = operation.get("security")
+    if not declared or "x-semblance-security" in operation:
+        return
+    _, required = _guard_requirements(graph)
+    # Each OpenAPI alternative has to include all required FastAPI guards.
+    operation["security"] = [
+        required,
+        *(
+            _and_requirements(requirement, required)
+            for requirement in declared
+            if requirement.keys() - required.keys()
+        ),
+    ]
+
+
 def _normalized_operation(operation: str) -> str:
     method, sep, template = operation.partition(" ")
     if not sep or not method or not template.startswith("/"):
