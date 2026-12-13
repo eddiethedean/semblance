@@ -492,6 +492,47 @@ def test_stateful_item_write_checks_serialized_id_before_commit(method):
     )
 
 
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+@pytest.mark.parametrize("hide_id", [False, True])
+def test_stateful_item_write_checks_public_id_without_item_get(method, hide_id):
+    class Record(BaseModel):
+        id: int = Field(exclude=hide_id, serialization_alias="publicId")
+        label: Annotated[str, FromInput("label")]
+
+        @field_serializer("id")
+        def serialize_id(self, value: int) -> int:
+            return value + 1 if self.label == "changed-id" else value
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.put("/records/{id:int}")
+    def write(id: int, payload: Input) -> Record: ...
+
+    api.patch("/records/{id:int}")(write)
+
+    @api.get("/records")
+    def records() -> list[Record]: ...
+
+    client = make_client(api.as_fastapi())
+    url = "/records/42"
+    created = client.put(url, json={"label": "original"})
+    original: dict[str, str | int] = {"label": "original"}
+    if not hide_id:
+        original["publicId"] = 42
+    assert created.status_code == 200
+    assert created.json() == original
+
+    changed = client.request(method, url, json={"label": "changed-id"})
+    if hide_id:
+        assert changed.status_code == 200
+        assert changed.json() == {"label": "changed-id"}
+        assert client.get("/records").json() == [changed.json()]
+    else:
+        assert changed.status_code == 422
+        assert "Serialized ID" in changed.json()["detail"]
+        assert client.get("/records").json() == [original]
+
+
 def test_stateful_item_write_uses_item_get_binding_for_public_id():
     class Record(BaseModel):
         id: int
@@ -698,6 +739,40 @@ def test_collection_post_rejects_ids_that_coerce_to_an_existing_record(hide_id):
     assert client.post("/records", json=first).json() == expected
     assert client.post("/records", json={"id": 1, "label": "second"}).status_code == 409
     assert client.get("/records/1").json() == expected
+    assert client.get("/records").json() == [expected]
+
+
+@pytest.mark.parametrize("hide_id", [False, True])
+def test_collection_post_uses_stored_id_without_item_get(hide_id):
+    class CreateInput(BaseModel):
+        id: int
+
+    class Record(BaseModel):
+        id: Annotated[int, FromInput("id")] = Field(
+            exclude=hide_id, serialization_alias="publicId"
+        )
+
+        @field_serializer("id")
+        def serialize_id(self, value: int) -> int:
+            return value + 1
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/records", status_code=201)
+    def create(payload: CreateInput) -> Record: ...
+
+    @api.put("/records/{id:int}")
+    def write(id: int) -> Record: ...
+
+    @api.get("/records")
+    def records() -> list[Record]: ...
+
+    client = make_client(api.as_fastapi())
+    result = client.post("/records", json={"id": 42})
+    expected = {} if hide_id else {"publicId": 43}
+    assert result.status_code == 201
+    assert result.json() == expected
+    assert client.post("/records", json={"id": 42}).status_code == 409
     assert client.get("/records").json() == [expected]
 
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import semblance.security as security
+
 ROOT = Path(__file__).resolve().parents[1]
 CORE_SRC = ROOT / "src" / "semblance"
 FOUNDRY_SRC = ROOT / "packages" / "semblance-foundry" / "src"
@@ -61,6 +63,10 @@ def test_foundry_does_not_import_databricks_or_private_semblance() -> None:
 
 def test_databricks_does_not_import_foundry_or_private_semblance() -> None:
     assert _violations(DATABRICKS_SRC, forbidden_adapter="semblance_foundry") == []
+
+
+def test_security_keeps_route_iteration_private() -> None:
+    assert not hasattr(security, "api_routes")
 
 
 def test_route_internals_do_not_import_the_api_builder():

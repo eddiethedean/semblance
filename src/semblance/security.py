@@ -22,7 +22,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.security.base import SecurityBase
 from pydantic import BaseModel, ValidationError
 
-from semblance._routing import api_routes, dependency_graph, dependency_scopes
+from semblance._routing import api_routes as _api_routes
+from semblance._routing import dependency_graph, dependency_scopes
 from semblance.authorization import authorization_credential
 from semblance.oauth import OAuthEngine
 from semblance.security_controls import ControlDenied, Controls, ControlsRuntime
@@ -1302,7 +1303,7 @@ def _apply_security_schema(
         schemas[name] = generated
     routes = {
         (method, route.path_format): route
-        for route in api_routes(app.routes)
+        for route in _api_routes(app.routes)
         for method in route.methods or ()
     }
     for path, operations in schema.get("paths", {}).items():
