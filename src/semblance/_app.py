@@ -31,11 +31,9 @@ from semblance._execution import (
     request_security,
     stored_list,
 )
-from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
+from semblance._oauth_dependency import OAuthGuard
+from semblance._openapi import install_openapi
 from semblance._responses import render_response
-from semblance._route_signature import (
-    patch_request_schema,
-)
 from semblance._routing import (
     dependency_graph,
     legacy_path_params,
@@ -54,7 +52,6 @@ from semblance.security import (
     SecurityError,
     SecurityProfile,
     SecurityRuntime,
-    _patch_guard_security,
     _policy_selection,
     _requires_resource,
 )
@@ -95,8 +92,7 @@ def build_app(
     app = FastAPI()
     for mw_class, mw_kwargs in reversed(middleware):
         app.add_middleware(cast(Any, mw_class), **mw_kwargs)
-    if profile is not None:
-        _install_security(app, profile, specs)
+    runtime = _install_security(app, profile, specs) if profile is not None else None
     seen: set[tuple[str, str]] = set()
     for spec in specs:
         if spec.page_table is None:
@@ -126,36 +122,18 @@ def build_app(
                 verbose_errors=verbose_errors,
             )
 
-    bindings = {
-        (spec.methods[0], openapi_path(spec.path)): spec._binding
-        for spec in specs
-        if spec._binding is not None
-    }
-    if bindings:
-        original_openapi = app.openapi
-
-        def openapi() -> dict[str, Any]:
-            document = patch_request_schema(original_openapi(), bindings)
-            paths = document.get("paths", {})
-            for (method, path), binding in bindings.items():
-                operation = paths.get(path, {}).get(method.lower())
-                if operation is not None:
-                    _patch_guard_security(operation, binding.graph)
-            return document
-
-        app.openapi = openapi  # type: ignore[method-assign]
     app.state._semblance_inferred = {
         f"{spec.methods[0]} {openapi_path(spec.path)}"
         for spec in specs
         if spec._binding is not None and spec._binding.inferred
     }
-    install_oauth_openapi(app)
+    install_openapi(app, specs, runtime)
     return app
 
 
 def _install_security(
     app: FastAPI, profile: SecurityProfile, specs: Sequence[EndpointSpec]
-) -> None:
+) -> SecurityRuntime:
     operations = {
         f"{method} {spec.path}": spec for spec in specs for method in spec.methods
     }
@@ -227,15 +205,6 @@ def _install_security(
         return await request_validation_exception_handler(request, exc)
 
     app.router.route_class = ProfileRoute
-    runtime.openapi_security(
-        app,
-        applies_to=lambda method, path: f"{method} {path}" in operations,
-        route_templates={
-            (method, openapi_path(spec.path)): spec.path
-            for spec in specs
-            for method in spec.methods
-        },
-    )
     if runtime.controls is not None:
 
         def bound_error(request: Request, error: ControlDenied) -> JSONResponse:
@@ -249,6 +218,7 @@ def _install_security(
             )
 
         runtime.controls.wrap(app, formatter=bound_error)
+    return runtime
 
 
 def _register_generated_route(

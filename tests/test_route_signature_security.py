@@ -1,6 +1,7 @@
 """OAuth guards and shared policy dependencies on generated and native routes."""
 
 import base64
+from copy import deepcopy
 from hashlib import sha256
 from inspect import signature
 from typing import Annotated
@@ -113,7 +114,8 @@ def test_oauth_dependency_mount_urls_and_native_principal():
     def flow(document):
         return next(iter(document["components"]["securitySchemes"].values()))["flows"]
 
-    assert flow(app.openapi()) == {
+    baseline = deepcopy(app.openapi())
+    assert flow(baseline) == {
         "clientCredentials": {
             "tokenUrl": "/auth/token",
             "scopes": {"read": "read", "status": "status"},
@@ -139,7 +141,7 @@ def test_oauth_dependency_mount_urls_and_native_principal():
             ).json()["order_id"]
             == 42
         )
-    assert flow(app.openapi())["clientCredentials"]["tokenUrl"] == "/auth/token"
+    assert app.openapi() == app.openapi_schema == baseline
     api_path = "/simulation/orders/42/status"
     missing = client.get(api_path)
     assert (

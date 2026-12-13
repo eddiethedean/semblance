@@ -22,7 +22,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.security.base import SecurityBase
 from pydantic import BaseModel, ValidationError
 
-from semblance._routing import api_routes, dependency_graph, dependency_scopes
+from semblance._routing import dependency_graph, dependency_scopes
 from semblance.authorization import authorization_credential
 from semblance.oauth import OAuthEngine
 from semblance.security_controls import ControlDenied, Controls, ControlsRuntime
@@ -1265,135 +1265,19 @@ class SecurityRuntime:
         route_templates: Mapping[tuple[str, str], str] | None = None,
     ) -> None:
         """Generate operation security metadata directly from the installed profile."""
+        from semblance._openapi import apply_security_schema
+
         original = app.openapi
 
         def openapi() -> dict[str, Any]:
             schema = original()
-            profiles: dict[str, Any] = {}
-            for name, scheme in self.profile.schemes.items():
-                generated = scheme.schema()
-                if generated is not None:
-                    profiles[name] = generated
-            schemas = schema.setdefault("components", {}).setdefault(
-                "securitySchemes", {}
+            apply_security_schema(
+                schema,
+                app,
+                self.profile,
+                applies_to=applies_to,
+                route_templates=route_templates,
             )
-            for name, generated in profiles.items():
-                if name in schemas and schemas[name] != generated:
-                    raise TypeError(f"conflicting OpenAPI security scheme {name!r}")
-                schemas[name] = generated
-            routes = {
-                (method, route.path_format): route
-                for route in api_routes(app.routes)
-                for method in route.methods or ()
-            }
-            for path, operations in schema.get("paths", {}).items():
-                for method, operation in operations.items():
-                    if method not in {
-                        "get",
-                        "post",
-                        "put",
-                        "patch",
-                        "delete",
-                        "head",
-                        "options",
-                        "trace",
-                    }:
-                        continue
-                    verb = method.upper()
-                    route = routes.get((verb, path))
-                    template = (route_templates or {}).get(
-                        (verb, path), route.path if route is not None else path
-                    )
-                    if applies_to is not None and not applies_to(verb, template):
-                        continue
-                    key = f"{verb} {template}"
-                    selection = (
-                        _policy_selection(route.dependant, key)
-                        if route is not None
-                        else None
-                    )
-                    if selection is not None:
-                        selection.validate(self.profile, key)
-                    policy = (
-                        selection.effective_policy()
-                        if selection is not None
-                        else self.profile.policy_for(key)
-                    )
-                    if policy is None:
-                        continue
-                    guard_schemas, guards = (
-                        _guard_requirements(route.dependant)
-                        if route is not None
-                        else ({}, {})
-                    )
-                    for name, generated in guard_schemas.items():
-                        if name in schemas and schemas[name] != generated:
-                            raise TypeError(
-                                f"{key}: conflicting OpenAPI security scheme {name!r}"
-                            )
-                    alternatives = policy.alternatives()
-                    requirements: list[dict[str, list[str]]] = []
-                    unrepresentable: list[list[str]] = []
-                    for alternative in alternatives:
-                        if any(name not in profiles for name in alternative.schemes):
-                            unrepresentable.append(list(alternative.schemes))
-                            continue
-                        requirement = {
-                            name: sorted(policy.scopes)
-                            if profiles[name].get("type") in {"oauth2", "openIdConnect"}
-                            else []
-                            for name in alternative.schemes
-                        }
-                        requirements.append(_and_requirements(requirement, guards))
-                    if requirements:
-                        operation["security"] = requirements
-                    else:
-                        # An empty array would clear inherited OpenAPI security.
-                        operation.pop("security", None)
-                    metadata: dict[str, Any] = {
-                        "alternatives": [
-                            list(requirement.schemes) for requirement in alternatives
-                        ],
-                        "scopes": sorted(policy.scopes),
-                        "roles": sorted(policy.roles),
-                        "groups": sorted(policy.groups),
-                        "ownerField": policy.owner_field,
-                        "tenantField": policy.tenant_field,
-                        "protectedWriteFields": sorted(policy.write_roles),
-                        "responseProjections": [
-                            {
-                                "roles": sorted(projection.roles),
-                                "schema": projection.model.model_json_schema(
-                                    mode="serialization"
-                                ),
-                            }
-                            for projection in policy.response_projections
-                        ],
-                    }
-                    if guards:
-                        metadata["requiredGuards"] = guards
-                    operation["x-semblance-security"] = metadata
-                    if not alternatives:
-                        metadata["denyAll"] = True
-                        note = "The Semblance security policy denies all requests to this operation."
-                    elif unrepresentable:
-                        metadata["unrepresentableAlternatives"] = unrepresentable
-                        note = (
-                            "Semblance enforces the credential alternatives in "
-                            "`x-semblance-security`, including alternatives expressed "
-                            "only in that extension."
-                        )
-                    else:
-                        continue
-                    description = operation.get("description") or ""
-                    if not description.endswith(note):
-                        operation["description"] = (
-                            f"{description}\n\n{note}" if description else note
-                        )
-            if not schemas:
-                schema["components"].pop("securitySchemes", None)
-                if not schema["components"]:
-                    schema.pop("components")
             return schema
 
         app.openapi = openapi  # type: ignore[method-assign]

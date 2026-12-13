@@ -1,21 +1,15 @@
 """Scoped OAuth dependencies and mount-aware OpenAPI URLs."""
 
 import re
-from contextvars import ContextVar
-from copy import deepcopy
-from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.openapi.models import (
     OAuthFlowAuthorizationCode,
     OAuthFlowClientCredentials,
     OAuthFlows,
 )
-from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2, SecurityScopes
-from starlette.routing import Route
 
-from semblance._routing import api_routes, dependency_graph
 from semblance.authorization import read_bearer_token
 from semblance.oauth_http import _OAuthRouterConfig
 from semblance.security import Principal
@@ -84,72 +78,3 @@ class OAuthGuard(OAuth2):
             scopes=scopes,
             client_ids=frozenset({token.client_id}),
         )
-
-
-def install_oauth_openapi(app: FastAPI) -> None:
-    """Render registered OAuth scheme URLs for the app's effective mount."""
-    template = app.openapi
-    request_root: ContextVar[str | None] = ContextVar(
-        "semblance_openapi_root", default=None
-    )
-
-    def openapi() -> dict[str, Any]:
-        document = template()
-        root = request_root.get()
-        root = (root if root is not None else app.root_path).rstrip("/")
-        if not root:
-            return document
-
-        result = deepcopy(document)
-        if app.root_path_in_servers:
-            result["servers"] = [
-                {"url": root},
-                *(
-                    server
-                    for server in result.get("servers", [])
-                    if server.get("url") != root
-                ),
-            ]
-        schemes = result.get("components", {}).get("securitySchemes", {})
-        for route in api_routes(app.routes):
-            for node in dependency_graph(route.dependant):
-                guard = node.call
-                if isinstance(guard, OAuthGuard):
-                    for flow in (
-                        schemes.get(guard.scheme_name, {}).get("flows", {}).values()
-                    ):
-                        for property_name in ("tokenUrl", "authorizationUrl"):
-                            url = flow.get(property_name)
-                            if isinstance(url, str):
-                                # Multiple operations may share this guard.
-                                original = (
-                                    guard.config.token_url
-                                    if property_name == "tokenUrl"
-                                    else guard.config.authorization_url
-                                )
-                                if original is not None:
-                                    flow[property_name] = root + original
-        return result
-
-    async def openapi_http(request: Request) -> JSONResponse:
-        token = request_root.set(request.scope.get("root_path", ""))
-        try:
-            return JSONResponse(app.openapi())
-        finally:
-            request_root.reset(token)
-
-    app.openapi = openapi  # type: ignore[method-assign]
-    for index, route in enumerate(app.routes):
-        if (
-            isinstance(route, Route)
-            and route.path == app.openapi_url
-            and route.name == "openapi"
-        ):
-            app.routes[index] = Route(
-                route.path,
-                openapi_http,
-                name=route.name,
-                methods=route.methods,
-                include_in_schema=False,
-            )
-            break
