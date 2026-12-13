@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import Lock
-from typing import Any
+from typing import Any, Self
 
 from semblance_foundry.ids import make_rid
 
@@ -92,6 +92,21 @@ class FoundryState:
         self.action_types: dict[tuple[str, str], ActionTypeRecord] = {}
         self.query_types: dict[tuple[str, str], QueryTypeRecord] = {}
         self.query_callbacks: dict[str, Callable[..., Any]] = {}
+
+    def __copy__(self) -> Self:
+        # Shallow copies share the object mapping and must share its lock.
+        clone = type(self).__new__(type(self))
+        vars(clone).update(vars(self))
+        return clone
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = vars(self).copy()
+        del state["_object_lock"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        vars(self).update(state)
+        self._object_lock = Lock()
 
     def bump_revision(self) -> None:
         self.revision += 1

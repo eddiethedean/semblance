@@ -1,7 +1,10 @@
+from copy import deepcopy
+
 from fastapi.testclient import TestClient
 
 from semblance_foundry import FoundryMock, FoundryMockConfig
 from semblance_foundry.fixtures.loaders import bundled_acme_path
+from semblance_foundry.state import FoundryState
 
 
 def test_rate_limit_429() -> None:
@@ -50,3 +53,27 @@ def test_add_objects_and_query_callback() -> None:
     )
     assert r.json()["data"][0]["ok"] is True
     assert r.json()["data"][0]["n"] == 3
+
+
+def test_query_callback_can_copy_and_mutate_its_own_state() -> None:
+    mock = FoundryMock().load_bundled_fixture()
+    revision = mock.state.revision
+
+    def snapshot_query(_: object, state: FoundryState) -> dict[str, object]:
+        snapshot = deepcopy(state)
+        [record] = snapshot.add_objects(
+            "acme", "Employee", [{"employeeId": "snapshot-only"}]
+        )
+        return {"data": [record.properties]}
+
+    mock.register_query("employeesByOffice", snapshot_query)
+    with TestClient(mock.as_fastapi()) as client:
+        response = client.post(
+            "/api/v2/ontologies/acme/queries/employeesByOffice/execute",
+            json={"parameters": {}},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == [{"employeeId": "snapshot-only"}]
+    assert mock.state.get_object("acme", "Employee", "snapshot-only") is None
+    assert mock.state.revision == revision
