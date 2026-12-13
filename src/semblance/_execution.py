@@ -239,9 +239,10 @@ def read_item(
     *,
     required: bool,
     verbose_errors: bool,
+    exclude: BaseModel | None = None,
 ) -> BaseModel | None:
     collection, field, value = item
-    record = store.get_by_id(collection, value, field)
+    record = store.get_by_id(collection, value, field, exclude=exclude)
     if record is not None:
         authorize_resource(request, record)
     elif required:

@@ -69,13 +69,20 @@ class StatefulStore:
             return list(self._store.get(path, []))
 
     def get_by_id(
-        self, collection_path: str, id_value: object, id_field: str = "id"
+        self,
+        collection_path: str,
+        id_value: object,
+        id_field: str = "id",
+        *,
+        exclude: BaseModel | None = None,
     ) -> BaseModel | None:
         """Find item in collection whose id_field equals id_value. Return None if not found."""
         with self.lock:
             items = self._store.get(collection_path, [])
             for item in items:
-                if _ids_match(getattr(item, id_field, None), id_value):
+                if item is not exclude and _ids_match(
+                    getattr(item, id_field, None), id_value
+                ):
                     return item
             return None
 

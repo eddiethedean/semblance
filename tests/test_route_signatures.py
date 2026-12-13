@@ -513,6 +513,92 @@ def test_stateful_item_write_uses_item_get_binding_for_public_id():
     assert client.get("/records/42").status_code == 404
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+@pytest.mark.parametrize("hide_id", [False, True])
+def test_stateful_item_create_rejects_id_collision_with_get_binding(method, hide_id):
+    class Payload(Input):
+        id: str | int
+
+    class Record(BaseModel):
+        id: Annotated[str | int, FromInput("id")] = Field(exclude=hide_id)
+        label: Annotated[str, FromInput("label")]
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/records")
+    def create(data: Payload) -> Record: ...
+
+    @api.get("/records/{id}")
+    def get(id: float) -> Record: ...
+
+    @api.get("/records")
+    def ls() -> list[Record]: ...
+
+    @getattr(api, method.lower())("/records/{id}")
+    def write(id: int, data: Input) -> Record: ...
+
+    client = make_client(api.as_fastapi())
+    original = client.post("/records", json={"id": "1.0", "label": "first"})
+    assert original.status_code == 200
+    response = client.request(method, "/records/1", json={"label": "duplicate"})
+    assert response.status_code == 409
+    assert client.get("/records/1").json() == original.json()
+    assert client.get("/records").json() == [original.json()]
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+def test_stateful_item_replacement_can_keep_the_same_public_id(method):
+    class Record(BaseModel):
+        id: int
+        label: Annotated[str, FromInput("label")]
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.put("/records/{id}")
+    def write(id: int, data: Input) -> Record: ...
+
+    api.patch("/records/{id}")(write)
+
+    @api.get("/records/{id}")
+    def get(id: float) -> Record: ...
+
+    client = make_client(api.as_fastapi())
+    assert client.put("/records/1", json={"label": "first"}).status_code == 200
+    response = client.request(method, "/records/1", json={"label": "updated"})
+    assert response.status_code == 200
+    assert client.get("/records/1").json() == {"id": 1, "label": "updated"}
+
+
+@pytest.mark.parametrize("shadowed", [False, True])
+def test_stateful_item_write_resolves_get_under_router_prefix(shadowed):
+    from fastapi import APIRouter
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.put("/records/{id}")
+    def write(id: int) -> IdResult: ...
+
+    @api.get("/records/{id}")
+    def get(id: int) -> IdResult: ...
+
+    parent = FastAPI()
+    if shadowed:
+        parent.get("/api/v1/demo/records/42")(lambda: {"source": "parent"})
+    nested = APIRouter()
+    nested.include_router(api.as_fastapi().router, prefix="/v1/{tenant}")
+    parent.include_router(nested, prefix="/api")
+
+    client = make_client(parent)
+    path = "/api/v1/demo/records/42"
+    written = client.put(path)
+    if shadowed:
+        assert written.status_code == 422
+        assert client.get(path).json() == {"source": "parent"}
+    else:
+        assert written.status_code == 200
+        assert client.get(path).json() == written.json() == {"id": 42}
+
+
 def test_rendered_write_preserves_dependency_headers_and_cookies():
     def add_headers(response: Response) -> None:
         response.headers["X-Trace"] = "sample"
@@ -585,13 +671,14 @@ def test_collection_post_checks_the_serialized_id_before_commit(
         assert client.get("/records").json() == []
 
 
-def test_collection_post_rejects_ids_that_coerce_to_an_existing_record():
+@pytest.mark.parametrize("hide_id", [False, True])
+def test_collection_post_rejects_ids_that_coerce_to_an_existing_record(hide_id):
     class Payload(BaseModel):
         id: int | str
         label: str
 
     class Record(BaseModel):
-        id: Annotated[int | str, FromInput("id")]
+        id: Annotated[int | str, FromInput("id")] = Field(exclude=hide_id)
         label: Annotated[str, FromInput("label")]
 
     api = SemblanceAPI(stateful=True)
@@ -607,10 +694,11 @@ def test_collection_post_rejects_ids_that_coerce_to_an_existing_record():
 
     client = make_client(api.as_fastapi())
     first = {"id": "1.0", "label": "first"}
-    assert client.post("/records", json=first).json() == first
+    expected = {"label": "first"} if hide_id else first
+    assert client.post("/records", json=first).json() == expected
     assert client.post("/records", json={"id": 1, "label": "second"}).status_code == 409
-    assert client.get("/records/1").json() == first
-    assert client.get("/records").json() == [first]
+    assert client.get("/records/1").json() == expected
+    assert client.get("/records").json() == [expected]
 
 
 @pytest.mark.parametrize("shadow_on_parent", [False, True])
@@ -876,6 +964,35 @@ def test_collection_post_uses_explicit_get_model_path_validator():
     accepted = client.post("/orders", json={"order_id": 42, "label": "readable"})
     assert accepted.status_code == 201
     assert client.get("/orders/42?view=summary").json() == accepted.json()
+
+
+def test_collection_post_defers_get_default_that_depends_on_query_input():
+    class ReaderInput(BaseModel):
+        order_id: int = 2
+        tenant: str
+        display: str = Field(default_factory=lambda data: data["tenant"].upper())
+
+        @field_validator("order_id")
+        @classmethod
+        def require_even_id(cls, value: int) -> int:
+            if value % 2:
+                raise ValueError("even order ID required")
+            return value
+
+    api = SemblanceAPI(stateful=True)
+
+    @api.post("/orders", status_code=201)
+    def create(payload: OrderInput) -> Order: ...
+
+    @api.get("/orders/{order_id:int}", input=ReaderInput, output=Order)
+    def read(): ...
+
+    client = make_client(api.as_fastapi())
+    rejected = client.post("/orders", json={"order_id": 3, "label": "odd"})
+    assert rejected.status_code == 422
+    accepted = client.post("/orders", json={"order_id": 42, "label": "readable"})
+    assert accepted.status_code == 201
+    assert client.get("/orders/42?tenant=demo&display=DEMO").json() == accepted.json()
 
 
 def test_inferred_request_binding_matches_native_fastapi():

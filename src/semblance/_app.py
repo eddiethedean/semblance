@@ -262,7 +262,9 @@ def _register_generated_route(
         merged, seed, supplied = await simulation.prepare(spec, request, values)
         item: ItemIdentity | None = None
 
-        def read(item: ItemIdentity, required: bool) -> BaseModel | None:
+        def read(
+            item: ItemIdentity, required: bool, *, exclude: BaseModel | None = None
+        ) -> BaseModel | None:
             assert store is not None
             return read_item(
                 store,
@@ -270,20 +272,32 @@ def _register_generated_route(
                 item,
                 required=required,
                 verbose_errors=verbose_errors,
+                exclude=exclude,
             )
 
         def render(
-            value: BaseModel | list[BaseModel], serialize: bool = False
+            value: BaseModel | list[BaseModel],
+            serialize: bool = False,
+            current: BaseModel | None = None,
         ) -> BaseModel | list[BaseModel] | JSONResponse:
             check_public_id = None
             if serialize:
                 if lookup is not None:
                     check_public_id = partial(
-                        check_public_collection_id, request, lookup, read=read
+                        check_public_collection_id,
+                        request,
+                        spec.path,
+                        lookup,
+                        read=read,
                     )
                 elif item is not None and not spec._legacy_models:
                     check_public_id = partial(
-                        check_public_item_id, request, spec, item_reader, item[1]
+                        check_public_item_id,
+                        request,
+                        spec,
+                        item_reader,
+                        item,
+                        read_conflict=partial(read, required=False, exclude=current),
                     )
             return render_response(
                 spec,
@@ -366,10 +380,14 @@ def _register_generated_route(
         )
     kwargs = _route_kwargs(spec, profile, serves_stored_list=serves_stored_list)
     if (
-        method == "POST"
-        and store is not None
+        store is not None
         and not spec._legacy_models
-        and (lookup is not None or stateful_item_path(spec.path) is not None)
+        and (
+            method == "POST"
+            and (lookup is not None or stateful_item_path(spec.path) is not None)
+            or method in {"PUT", "PATCH"}
+            and item_reader is not None
+        )
     ):
         kwargs.setdefault("responses", {}).setdefault(
             409, {"description": "Record with that ID already exists"}

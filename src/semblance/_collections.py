@@ -136,10 +136,14 @@ def _verify_route_id(
         try:
             merge_path_input(route.input_model, None, {field: bound})
         except ValidationError as exc:
+            # Pydantic also reports dependent factories skipped after a
+            # missing query field. The GET will validate those fields together.
+            errors = exc.errors()
             if any(
-                error["type"] != "missing" or error["loc"] == (field,)
-                for error in exc.errors()
-            ):
+                error["type"] not in {"missing", "default_factory_not_called"}
+                or error["loc"] == (field,)
+                for error in errors
+            ) or not any(error["type"] == "missing" for error in errors):
                 raise
     if not _ids_match(value, bound):
         raise ValueError("ID does not match the store lookup value")
@@ -177,26 +181,40 @@ def check_public_item_id(
     request: Request,
     spec: EndpointSpec,
     reader: EndpointSpec | None,
-    field: str,
+    item: ItemIdentity,
     record: BaseModel,
     exposed: Any,
     payload: Any,
+    *,
+    read_conflict: Callable[[ItemIdentity], BaseModel | None],
 ) -> None:
+    collection, field, _ = item
     matches_reader = (
-        partial(_matches_reader, request, reader) if reader is not None else None
+        partial(_matches_reader, request, spec.path, reader)
+        if reader is not None
+        else None
     )
-    for segment in _public_id_segments(field, record, exposed, payload):
-        _verify_id(
+    segments: list[str | None] = list(
+        _public_id_segments(field, record, exposed, payload)
+    )
+    if not segments and reader is not None:
+        segments.append(None)
+    for segment in segments:
+        bound = _verify_id(
             getattr(record, field),
             field,
             reader or spec,
             public_segment=segment,
-            matches_reader=matches_reader,
+            matches_reader=matches_reader if segment is not None else None,
         )
+        if reader is not None and read_conflict((collection, field, bound)) is not None:
+            raise HTTPException(409, "A record with that ID already exists")
 
 
-def _matches_reader(request: Request, reader: EndpointSpec, url: str) -> bool:
-    matched = matching_get_route(request, url)
+def _matches_reader(
+    request: Request, writer_path: str, reader: EndpointSpec, url: str
+) -> bool:
+    matched = matching_get_route(request, writer_path, url)
     return (
         isinstance(matched, APIRoute)
         and getattr(matched.endpoint, "__semblance_spec__", None) is reader
@@ -206,6 +224,7 @@ def _matches_reader(request: Request, reader: EndpointSpec, url: str) -> bool:
 
 def check_public_collection_id(
     request: Request,
+    writer_path: str,
     lookup: ItemLookup,
     record: BaseModel,
     exposed: Any,
@@ -217,13 +236,20 @@ def check_public_collection_id(
     if reader is None:
         return
 
-    for segment in _public_id_segments(lookup.field, record, exposed, payload):
+    segments: list[str | None] = list(
+        _public_id_segments(lookup.field, record, exposed, payload)
+    )
+    for segment in segments or [None]:
         bound = _verify_id(
             getattr(record, lookup.field),
             lookup.field,
             reader,
             public_segment=segment,
-            matches_reader=partial(_matches_reader, request, reader),
+            matches_reader=(
+                partial(_matches_reader, request, writer_path, reader)
+                if segment is not None
+                else None
+            ),
         )
         item_path = stateful_item_path(reader.path)
         assert item_path is not None

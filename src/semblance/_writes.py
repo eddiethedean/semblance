@@ -23,7 +23,7 @@ def write_record(
     read: Callable[[ItemIdentity, bool], BaseModel | None],
     authorize: Callable[[BaseModel], None],
     authorize_replacement: Callable[[BaseModel, BaseModel], None],
-    render: Callable[[BaseModel | list[BaseModel], bool], _Rendered],
+    render: Callable[[BaseModel | list[BaseModel], bool, BaseModel | None], _Rendered],
 ) -> _Rendered:
     """Keep the read, authorization, rendering and mutation in one transaction."""
     method = spec.methods[0]
@@ -35,7 +35,7 @@ def write_record(
                 raise TypeError(f"{method} response must be a single model")
             if isinstance(record, BaseModel):
                 authorize(record)
-            return render(record, False)
+            return render(record, False, None)
         if item is not None:
             collection, field, value = item
             if field in type(record).model_fields or (
@@ -78,7 +78,7 @@ def write_record(
         authorize(record)
         if current is not None and method in {"PUT", "PATCH"}:
             authorize_replacement(current, record)
-        response = render(record, True)
+        response = render(record, True, current)
         if current is None:
             store.append(collection, record)
         else:

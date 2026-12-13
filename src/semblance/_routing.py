@@ -7,7 +7,15 @@ from typing import cast
 from fastapi import Request, routing
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
-from starlette.routing import BaseRoute, Host, Match, Mount, Router, compile_path
+from starlette.routing import (
+    BaseRoute,
+    Host,
+    Match,
+    Mount,
+    Router,
+    compile_path,
+    replace_params,
+)
 from starlette.types import Scope
 
 
@@ -71,27 +79,51 @@ def matched_api_route(request: Request, fallback: APIRoute) -> APIRoute:
     return (effective(request.scope) if effective is not None else None) or fallback
 
 
-def matching_get_route(request: Request, local_path: str) -> BaseRoute | None:
+def matching_get_route(
+    request: Request, declared_path: str, local_path: str
+) -> BaseRoute | None:
     """Resolve a local path from the outer router without invoking the handler."""
     router: Router = request.scope.get("router", request.app.router)
     root_path = request.scope.get("root_path", "")
+    active = getattr(routing, "_get_scope_effective_route_context", None)
+    current = (active(request.scope) if active else None) or request.scope.get("route")
+    prefix = getattr(current, "path", declared_path).removesuffix(declared_path)
+    _, template, converters = compile_path(prefix)
+    prefix, _ = replace_params(template, converters, dict(request.path_params))
     scope: Scope = {
         **request.scope,
         "method": "GET",
-        "path": root_path.rstrip("/") + local_path,
+        "path": root_path.rstrip("/") + prefix + local_path,
         "root_path": request.scope.get("app_root_path", root_path),
         "path_params": {},
     }
     routes = router.routes
     while True:
-        for route in routes:
-            match, child_scope = route.matches(scope)
-            if match != Match.FULL:
-                continue
-            if not isinstance(route, (Mount, Host)):
-                return route
-            scope.update(child_scope)
-            routes = route.routes
-            break
-        else:
+        found = _first_full_match(routes, scope)
+        if found is None:
             return None
+        route, child_scope = found
+        if not isinstance(route, (Mount, Host)):
+            return route
+        scope.update(child_scope)
+        routes = route.routes
+
+
+def _first_full_match(
+    routes: Iterable[BaseRoute], scope: Scope
+) -> tuple[BaseRoute, Scope] | None:
+    for route in routes:
+        if (candidates := getattr(route, "effective_candidates", None)) is not None:
+            # Resolve included routes with their accumulated prefixes.
+            if (found := _first_full_match(candidates(), scope)) is not None:
+                return found
+        else:
+            match, child_scope = route.matches(scope)
+            if match == Match.FULL:
+                concrete = cast(
+                    BaseRoute,
+                    getattr(route, "starlette_route", None)
+                    or getattr(route, "original_route", route),
+                )
+                return concrete, child_scope
+    return None

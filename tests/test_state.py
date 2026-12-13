@@ -172,13 +172,16 @@ def test_write_record_allows_retry_after_renderer_failure():
         authorize_replacement=lambda current, replacement: None,
     )
 
-    def fail_render(value, serialize):
+    def fail_render(value, serialize, current):
         assert value is record and serialize
+        assert current is None
         raise ValueError("cannot render item")
 
     with pytest.raises(ValueError, match="cannot render item"):
         attempt(render=fail_render)
     assert store.get_all("/items") == []
 
-    assert attempt(render=lambda value, serialize: value is record and serialize)
+    assert attempt(
+        render=lambda value, serialize, current: value is record and serialize
+    )
     assert store.get_all("/items") == [record]
