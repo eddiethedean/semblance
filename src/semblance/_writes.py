@@ -84,14 +84,3 @@ def write_record(
         else:
             store.update(collection, value, record, field)
         return response
-
-
-def delete_item(
-    store: StatefulStore,
-    item: ItemIdentity,
-    read: Callable[[ItemIdentity, bool], BaseModel | None],
-) -> None:
-    with store.lock:
-        read(item, True)
-        collection, field, value = item
-        store.remove(collection, value, field)

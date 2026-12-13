@@ -41,7 +41,7 @@ from semblance._routing import (
     openapi_path,
     stateful_item_path,
 )
-from semblance._writes import delete_item, write_record
+from semblance._writes import write_record
 from semblance.pagination import (
     PageSlice,
     PaginatedResponse,
@@ -319,7 +319,10 @@ def _register_generated_route(
             return render(record)
         if method == "DELETE" and item is not None:
             assert store is not None
-            delete_item(store, item, read)
+            with store.lock:
+                read(item, True)
+                collection, field, value = item
+                store.remove(collection, value, field)
             return Response(status_code=204)
         if spec.status_code == 204:
             security = request_security(request)
