@@ -11,19 +11,13 @@ from collections.abc import Callable, Sequence
 from typing import Any, Self, TypeVar, Unpack
 
 from fastapi import FastAPI, params
-from pydantic import (
-    BaseModel,
-)
+from pydantic import BaseModel
 
 from semblance._app import build_app
-from semblance._collections import (
-    collection_identities,
-)
+from semblance._collections import collection_identities
 from semblance._endpoint import _OMITTED, EndpointOptions, _Omitted
 from semblance._endpoint import EndpointSpec as EndpointSpec
-from semblance._execution import (
-    Simulation,
-)
+from semblance._execution import Simulation
 from semblance._registration import compile_endpoint
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
@@ -33,9 +27,7 @@ from semblance.pagination import (
     PageTable,
 )
 from semblance.rate_limit import RateLimiter
-from semblance.security import (
-    SecurityProfile,
-)
+from semblance.security import SecurityProfile
 from semblance.state import StatefulStore
 
 _Declaration = TypeVar("_Declaration", bound=Callable[..., Any])

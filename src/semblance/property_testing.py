@@ -25,10 +25,10 @@ from pydantic import AllowInfNan, BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 from starlette.routing import compile_path
 
+from semblance._endpoint import EndpointSpec
 from semblance._request_samples import HeaderValue, RequestSample, prepare_sample
 from semblance._route_signature import model_type
-from semblance._routing import dependency_graph
-from semblance.api import EndpointSpec
+from semblance._routing import legacy_path_params
 
 try:
     from hypothesis import given
@@ -37,11 +37,6 @@ except ImportError as e:
     raise ImportError(
         "Property-based testing requires hypothesis. Install with: pip install semblance[dev]"
     ) from e
-
-
-def _parse_path_params(path: str) -> list[str]:
-    """Extract path param names from template, e.g. '/users/{id}' -> ['id']."""
-    return re.findall(r"\{(\w+)\}", path)
 
 
 def _get_bare_annotation(annotation: type) -> type:
@@ -311,46 +306,29 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
     body_strategy: st.SearchStrategy[Any] | None = None
     body_required = False
 
-    for node in dependency_graph(binding.graph):
-        for zone, fields in (
-            ("path", node.path_params),
-            ("query", node.query_params),
-            ("headers", node.header_params),
-            ("cookies", node.cookie_params),
-        ):
-            for field in fields:
-                info = field.field_info
-                model = model_type(info.annotation)
-                if zone == "query" and model is not None:
-                    for name, child in model.model_fields.items():
-                        bucket = required if child.is_required() else optional
-                        bucket[zone].setdefault(
-                            child.alias or name, _wire_parameter(child, zone=zone)
-                        )
-                    continue
-                strategy = _wire_parameter(info, zone=zone)
-                alias = field.alias
-                if zone == "path":
-                    pattern = re.compile(convertors[alias].regex)
+    for field in binding.request_fields():
+        zone, alias, info = field.location, field.alias, field.info
+        if zone == "body":
+            if body_strategy is None:
+                body_required = info.is_required()
+                body_strategy = _wire_value(info.rebuild_annotation())
+                if field.embedded:
+                    body_strategy = st.fixed_dictionaries({alias: body_strategy})
+            continue
 
-                    def accepted(
-                        value: Any, pattern: re.Pattern[str] = pattern
-                    ) -> bool:
-                        return str(value) not in {".", ".."} and (
-                            pattern.fullmatch(str(value)) is not None
-                        )
+        strategy = _wire_parameter(info, zone=zone)
+        if zone == "path":
+            pattern = re.compile(convertors[alias].regex)
 
-                    strategy = strategy.filter(accepted)
-                bucket = required if info.is_required() else optional
-                bucket[zone].setdefault(alias, strategy)
-        for field in node.body_params:
-            if body_strategy is not None:
-                continue
-            info = field.field_info
-            body_required = info.is_required()
-            body_strategy = _wire_value(info.rebuild_annotation())
-            if getattr(info, "embed", False):
-                body_strategy = st.fixed_dictionaries({field.alias: body_strategy})
+            def accepted(value: Any, pattern: re.Pattern[str] = pattern) -> bool:
+                return (
+                    str(value) not in {".", ".."}
+                    and pattern.fullmatch(str(value)) is not None
+                )
+
+            strategy = strategy.filter(accepted)
+        bucket = required if info.is_required() else optional
+        bucket[zone].setdefault(alias, strategy)
 
     if not binding.inferred:
         for name, convertor in convertors.items():
@@ -501,7 +479,7 @@ def test_endpoint(
     route_method, route_path, response_model = method, path, output_model
     path_params = path_params or {}
     path_params_from_template = {
-        k: (path_params.get(k) or "placeholder") for k in _parse_path_params(path)
+        k: (path_params.get(k) or "placeholder") for k in legacy_path_params(path)
     }
 
     @given(input_strategy)

@@ -13,6 +13,7 @@ from semblance import (
     SemblanceAPI,
     register_link,
 )
+from semblance.api import EndpointSpec
 from semblance.oauth import (
     AuthenticatedClient,
     ClientRegistration,
@@ -110,4 +111,6 @@ def orders(
 
 
 assert_type(orders(Principal("fixture")), list[Order])
+assert_type(route_api.get_spec("/orders", "GET"), EndpointSpec | None)
+assert_type(route_api.get_endpoint_specs(), list[EndpointSpec])
 assert_type(route_api.mount_into(FastAPI(), "/simulation"), FastAPI)

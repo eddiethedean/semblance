@@ -1,4 +1,4 @@
-"""Lock adapter import graphs: no cross-adapter or private core imports."""
+"""Check dependency direction in the core and the vendor adapters."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CORE_SRC = ROOT / "src" / "semblance"
 FOUNDRY_SRC = ROOT / "packages" / "semblance-foundry" / "src"
 DATABRICKS_SRC = ROOT / "packages" / "semblance-databricks" / "src"
 
@@ -60,3 +61,42 @@ def test_foundry_does_not_import_databricks_or_private_semblance() -> None:
 
 def test_databricks_does_not_import_foundry_or_private_semblance() -> None:
     assert _violations(DATABRICKS_SRC, forbidden_adapter="semblance_foundry") == []
+
+
+def test_route_internals_do_not_import_the_api_builder():
+    modules = (
+        "_app",
+        "_collections",
+        "_endpoint",
+        "_execution",
+        "_openapi",
+        "_path_input",
+        "_registration",
+        "_responses",
+        "_route_signature",
+        "_routing",
+        "_writes",
+    )
+    violations = []
+    for module in modules:
+        path = CORE_SRC / f"{module}.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            forbidden = False
+            if isinstance(node, ast.Import):
+                forbidden = any(
+                    _is_pkg(name.name, "semblance.api") for name in node.names
+                )
+            elif isinstance(node, ast.ImportFrom):
+                source = node.module or ""
+                if node.level == 1:
+                    source = f"semblance.{source}" if source else "semblance"
+                forbidden = _is_pkg(source, "semblance.api") or (
+                    source == "semblance"
+                    and any(
+                        name.name in {"SemblanceAPI", "api", "*"} for name in node.names
+                    )
+                )
+            if forbidden:
+                violations.append(f"{path.name}:{node.lineno} imports semblance.api")
+    assert violations == []

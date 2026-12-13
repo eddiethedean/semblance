@@ -10,9 +10,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import (
-    BaseModel,
-)
+from pydantic import BaseModel
 
 from semblance._collections import (
     ItemIdentity,
@@ -22,7 +20,7 @@ from semblance._collections import (
     item_identity,
 )
 from semblance._dependency_body import observing_handler
-from semblance._endpoint import EndpointSpec as EndpointSpec
+from semblance._endpoint import EndpointSpec
 from semblance._execution import (
     Simulation,
     authorize_fields,
