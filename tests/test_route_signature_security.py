@@ -2,6 +2,7 @@
 
 import base64
 from hashlib import sha256
+from inspect import signature
 from typing import Annotated
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -19,7 +20,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, BeforeValidator, Field, Json, field_serializer
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
@@ -502,6 +503,236 @@ def test_nested_fastapi_guards_preserve_credential_alternatives(require_extra_he
             {"first": [], "optional": [], **required},
             {"second": [], "optional": [], **required},
         ]
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_dependency_body_supplied_fields_follow_write_policy(embedded, monkeypatch):
+    class Update(BaseModel):
+        color: str = Field("blue", alias="displayColor")
+
+    class Result(BaseModel):
+        id: int
+
+    policy = SecurityPolicy(
+        requirements=(("key",),), write_roles={"color": frozenset({"editor"})}
+    )
+    profile = SecurityProfile(
+        principals={
+            "viewer": Principal("viewer"),
+            "editor": Principal("editor", roles=frozenset({"editor"})),
+        },
+        schemes={
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Key",
+                credentials=(
+                    FixtureCredential("view", "viewer", "viewer-key"),
+                    FixtureCredential("edit", "editor", "editor-key"),
+                ),
+            )
+        },
+        operations={"POST /direct": policy, "POST /dependency": policy},
+    )
+    api = SemblanceAPI(stateful=True, security_profile=profile)
+    body_input = Annotated[
+        Update | None, Body(embed=embedded, alias="update" if embedded else None)
+    ]
+    calls = []
+
+    def bind(payload: body_input = None) -> None:
+        calls.append("bind")
+
+    def nested(_: Annotated[None, Depends(bind)]) -> None:
+        pass
+
+    @api.post("/direct")
+    def direct(payload: body_input = None) -> Result: ...
+
+    @api.post("/dependency", dependencies=[Depends(nested), Depends(bind)])
+    def dependency() -> Result: ...
+
+    @api.get("/dependency")
+    def records() -> list[Result]: ...
+
+    generated = []
+    generate = api._generate
+
+    def track_generation(spec, request, merged, seed):
+        if spec.path == "/dependency":
+            assert "color" not in type(merged).model_fields
+        generated.append(spec.path)
+        return generate(spec, request, merged, seed)
+
+    monkeypatch.setattr(api, "_generate", track_generation)
+    app = api.as_fastapi()
+    client = make_client(app)
+    viewer = {"X-Key": "viewer-key"}
+    editor = {"X-Key": "editor-key"}
+    supplied = {"displayColor": "blue"}
+    body = {"update": supplied} if embedded else supplied
+    for path in ("/direct", "/dependency"):
+        assert client.post(path, headers=viewer, json=body).status_code == 403
+    assert generated == []
+    assert client.get("/dependency").json() == []
+    assert calls == ["bind"]
+
+    for path in ("/direct", "/dependency"):
+        empty = {"update": {}} if embedded else {}
+        assert client.post(path, headers=viewer, json=empty).status_code == 200
+        assert client.post(path, headers=viewer).status_code == 200
+        assert client.post(path, headers=editor, json=body).status_code == 200
+
+    async def override(payload: body_input = None):
+        calls.append("override")
+        try:
+            yield
+        finally:
+            calls.append("cleanup")
+
+    app.dependency_overrides[bind] = override
+    calls.clear()
+    assert client.post("/dependency", headers=viewer, json=body).status_code == 403
+    assert calls == ["override", "cleanup"]
+
+    app.dependency_overrides[bind] = lambda: None
+    assert client.post("/dependency", headers=viewer, json=body).status_code == 200
+
+    def with_default(payload: body_input = Update(displayColor="blue")) -> None:
+        pass
+
+    app.dependency_overrides[bind] = with_default
+    assert (
+        client.post(
+            "/dependency", headers=viewer, json={} if embedded else None
+        ).status_code
+        == 200
+    )
+    assert client.post("/dependency", headers=viewer, json=body).status_code == 403
+
+
+@pytest.mark.skipif(
+    "scope" not in signature(Depends).parameters,
+    reason="FastAPI lacks dependency scopes",
+)
+def test_dependency_body_preserves_function_scoped_override():
+    class Update(BaseModel):
+        color: str = "blue"
+
+    class Result(BaseModel):
+        id: int
+
+    api = SemblanceAPI(
+        security_profile=SecurityProfile(
+            default=SecurityPolicy(
+                requirements=((),), write_roles={"color": frozenset({"editor"})}
+            ),
+        )
+    )
+    events = []
+
+    def bind(payload: Update) -> None:
+        pytest.fail("FastAPI must use the override")
+
+    def resource():
+        events.append("enter resource")
+        try:
+            yield
+        finally:
+            events.append("exit resource")
+
+    def override(
+        payload: Update, _: Annotated[None, Depends(resource, scope="function")]
+    ):
+        events.append("enter override")
+        try:
+            yield
+        finally:
+            events.append("exit override")
+
+    @api.post("/records", dependencies=[Depends(bind, scope="function")])
+    def records() -> Result: ...
+
+    app = api.as_fastapi()
+    app.dependency_overrides[bind] = override
+    client = make_client(app)
+    assert client.post("/records", json={}).status_code == 200
+    assert events == [
+        "enter resource",
+        "enter override",
+        "exit override",
+        "exit resource",
+    ]
+    assert client.post("/records", json={"color": "blue"}).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["null", "embedded-null", "embedded-validation-alias", "raw-json", "raw-null"],
+)
+def test_dependency_body_policies_follow_fastapi_validation(case):
+    class Update(BaseModel):
+        color: str | None = "blue"
+
+    class Result(BaseModel):
+        id: int
+
+    def clear_color(value):
+        return {"color": None} if value is None else value
+
+    async def read_json(request: Request) -> None:
+        assert await request.json() is None
+
+    dependencies = []
+    media_type = "application/json"
+    if case == "raw-json":
+        media_type = "text/plain"
+        body_input = Annotated[Json[Update], Body(media_type=media_type)]
+        content = '{"color":"blue"}'
+    elif case == "raw-null":
+        media_type = "text/plain"
+        body_input = Annotated[
+            Json[Annotated[Update, BeforeValidator(clear_color)]],
+            Body(media_type=media_type),
+        ]
+        dependencies = [Depends(read_json)]
+        content = "null"
+    elif case == "embedded-validation-alias":
+        body_input = Annotated[
+            Update, Body(embed=True, alias="update", validation_alias="wire")
+        ]
+        content = '{"wire":{"color":"blue"}}'
+    elif case == "embedded-null":
+        body_input = Annotated[
+            Update, BeforeValidator(clear_color), Body(embed=True, alias="update")
+        ]
+        content = '{"update":null}'
+    else:
+        body_input = Annotated[Update, BeforeValidator(clear_color), Body()]
+        content = "null"
+
+    api = SemblanceAPI(
+        security_profile=SecurityProfile(
+            default=SecurityPolicy(
+                requirements=((),), write_roles={"color": frozenset({"editor"})}
+            )
+        )
+    )
+
+    def bind(payload: body_input) -> None:
+        pass
+
+    @api.post("/direct", dependencies=dependencies)
+    def direct(payload: body_input) -> Result: ...
+
+    @api.post("/dependency", dependencies=[*dependencies, Depends(bind)])
+    def dependency() -> Result: ...
+
+    client = make_client(api.as_fastapi())
+    request = {"content": content, "headers": {"Content-Type": media_type}}
+    direct_status = client.post("/direct", **request).status_code
+    # FastAPI 0.115 reports null and an unrecognized envelope key as missing.
+    assert direct_status in ({403} if media_type == "text/plain" else {403, 422})
+    assert client.post("/dependency", **request).status_code == direct_status
 
 
 def test_combined_guard_requirements_and_invalid_policy_registration():
