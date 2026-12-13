@@ -20,7 +20,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, BeforeValidator, Field, Json, field_serializer
 
 from semblance import ComputedFrom, FromInput, SemblanceAPI
 from semblance.oauth import ClientRegistration, OAuthEngine, OAuthPolicy
@@ -663,6 +663,56 @@ def test_dependency_body_preserves_function_scoped_override():
         "exit resource",
     ]
     assert client.post("/records", json={"color": "blue"}).status_code == 403
+
+
+@pytest.mark.parametrize("case", ["null", "embedded-null", "raw-json"])
+def test_dependency_body_policies_follow_fastapi_validation(case):
+    class Update(BaseModel):
+        color: str | None = "blue"
+
+    class Result(BaseModel):
+        id: int
+
+    def clear_color(value):
+        return {"color": None} if value is None else value
+
+    media_type = "application/json"
+    if case == "raw-json":
+        media_type = "text/plain"
+        body_input = Annotated[Json[Update], Body(media_type=media_type)]
+        content = '{"color":"blue"}'
+    elif case == "embedded-null":
+        body_input = Annotated[
+            Update, BeforeValidator(clear_color), Body(embed=True, alias="update")
+        ]
+        content = '{"update":null}'
+    else:
+        body_input = Annotated[Update, BeforeValidator(clear_color), Body()]
+        content = "null"
+
+    api = SemblanceAPI(
+        security_profile=SecurityProfile(
+            default=SecurityPolicy(
+                requirements=((),), write_roles={"color": frozenset({"editor"})}
+            )
+        )
+    )
+
+    def bind(payload: body_input) -> None:
+        pass
+
+    @api.post("/direct")
+    def direct(payload: body_input) -> Result: ...
+
+    @api.post("/dependency", dependencies=[Depends(bind)])
+    def dependency() -> Result: ...
+
+    client = make_client(api.as_fastapi())
+    request = {"content": content, "headers": {"Content-Type": media_type}}
+    direct_status = client.post("/direct", **request).status_code
+    # FastAPI 0.115 reports null for a required body as missing.
+    assert direct_status in ({403} if case == "raw-json" else {403, 422})
+    assert client.post("/dependency", **request).status_code == direct_status
 
 
 def test_combined_guard_requirements_and_invalid_policy_registration():

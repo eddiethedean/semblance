@@ -18,7 +18,7 @@ from fastapi import Request, Response
 from fastapi.dependencies import utils
 from fastapi.params import Body, Form
 from fastapi.routing import APIRoute
-from fastapi.utils import get_path_param_names
+from fastapi.utils import create_model_field, get_path_param_names
 from pydantic import BaseModel
 
 from semblance._routing import dependency_graph
@@ -27,6 +27,23 @@ _ANALYZE_USES_PATH_NAMES = (
     "path_param_names" in signature(utils.analyze_param).parameters
 )
 _PARAM_ALIASES = getattr(utils, "_get_param_aliases", None)
+_MISSING = object()
+
+
+def _fastapi_validates_explicit_null() -> bool:
+    # Older FastAPI releases substitute a default for both missing and null.
+    field = create_model_field("body", Any, default="omitted")
+    value, errors = utils._validate_value_with_model_field(
+        field=field, value=None, values={}, loc=("body",)
+    )
+    return value is None and not errors
+
+
+_VALIDATES_EXPLICIT_NULL = _fastapi_validates_explicit_null()
+
+
+def _body_value_supplied(value: Any) -> bool:
+    return value is not _MISSING and (value is not None or _VALIDATES_EXPLICIT_NULL)
 
 
 def _observe_call(
@@ -104,10 +121,11 @@ class _ObservingOverrides:
                 yield field
 
     def _supplied_body_names(self, fields: Iterable[Any]) -> tuple[str, ...]:
-        # FastAPI has already parsed JSON on this Request. Its cached value
-        # distinguishes omitted input from a model provided by a dependency default.
-        received = getattr(self.request, "_json", None)
-        if received is None:
+        # FastAPI caches decoded JSON, or passes the original bytes to validation.
+        received = getattr(self.request, "_json", _MISSING)
+        if received is _MISSING:
+            received = getattr(self.request, "_body", b"") or _MISSING
+        if not _body_value_supplied(received):
             return ()
         fields = tuple(fields)
         return tuple(
@@ -130,10 +148,10 @@ class _ObservingOverrides:
             if _PARAM_ALIASES is not None
             else (field.alias,)
         )
-        return next(
-            (received[alias] is not None for alias in aliases if alias in received),
-            False,
+        value = next(
+            (received[alias] for alias in aliases if alias in received), _MISSING
         )
+        return _body_value_supplied(value)
 
     def get(
         self, original: Callable[..., Any], default: Callable[..., Any]
