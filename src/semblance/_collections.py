@@ -177,14 +177,14 @@ def check_public_item_id(
     request: Request,
     spec: EndpointSpec,
     reader: EndpointSpec | None,
-    item: ItemIdentity,
+    collection: str,
+    field: str,
     record: BaseModel,
     exposed: Any,
     payload: Any,
     *,
     read_conflict: Callable[[ItemIdentity], BaseModel | None],
 ) -> None:
-    collection, field, _ = item
     matches_reader = (
         partial(_matches_reader, request, spec.path, reader)
         if reader is not None
@@ -216,39 +216,3 @@ def _matches_reader(
         and getattr(matched.endpoint, "__semblance_spec__", None) is reader
         and reader.status_code != 204
     )
-
-
-def check_public_collection_id(
-    request: Request,
-    writer_path: str,
-    lookup: ItemLookup,
-    record: BaseModel,
-    exposed: Any,
-    payload: Any,
-    *,
-    read: Callable[[ItemIdentity, bool], BaseModel | None],
-) -> None:
-    reader = lookup.reader
-    if reader is None:
-        return
-
-    segments: list[str | None] = list(
-        _public_id_segments(lookup.field, record, exposed, payload)
-    )
-    for segment in segments or [None]:
-        bound = _verify_id(
-            getattr(record, lookup.field),
-            lookup.field,
-            reader,
-            public_segment=segment,
-            matches_reader=(
-                partial(_matches_reader, request, writer_path, reader)
-                if segment is not None
-                else None
-            ),
-        )
-        item_path = stateful_item_path(reader.path)
-        assert item_path is not None
-        collection, field = item_path
-        if read((collection, field, bound), False) is not None:
-            raise HTTPException(409, "A record with that ID already exists")

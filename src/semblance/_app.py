@@ -16,7 +16,6 @@ from pydantic import BaseModel
 from semblance._collections import (
     ItemIdentity,
     ItemLookup,
-    check_public_collection_id,
     check_public_item_id,
     collection_identities,
     item_identity,
@@ -273,21 +272,26 @@ def _register_generated_route(
             check_public_id = None
             if serialize:
                 if lookup is not None:
-                    check_public_id = partial(
-                        check_public_collection_id,
-                        request,
-                        spec.path,
-                        lookup,
-                        read=read,
-                    )
+                    reader = lookup.reader
+                    identity = (spec.path, lookup.field) if reader is not None else None
                 elif item is not None and not spec._legacy_models:
+                    reader = item_reader
+                    identity = item[:2]
+                else:
+                    identity = None
+
+                if identity is not None:
                     check_public_id = partial(
                         check_public_item_id,
                         request,
                         spec,
-                        item_reader,
-                        item,
-                        read_conflict=partial(read, required=False, exclude=current),
+                        reader,
+                        *identity,
+                        read_conflict=partial(
+                            read,
+                            required=False,
+                            exclude=None if lookup is not None else current,
+                        ),
                     )
             return render_response(
                 spec,
