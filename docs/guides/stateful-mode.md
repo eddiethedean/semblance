@@ -147,7 +147,28 @@ curl -X PATCH http://127.0.0.1:8000/users/101 \
 
 The store groups routes by collection path. `/users/{id}` maps to `/users`, and the first path parameter's name supplies the field used for lookup. Give path fields a default in the input model so validation can run before the path value is merged.
 
-If a generated response has a missing or empty `id`, the store assigns a UUID. A plain `id: str` can already have a generated string, so IDs are not always UUIDs. Fixed seeds can repeat those generated IDs; when distinct identities matter, bind an explicit ID from the request as this guide does, or create resources through PUT with distinct path IDs.
+That model-default advice applies to the explicit declarations above. A
+legacy response with an `id` field set to `None` or an empty string can get
+a UUID if the field accepts it.
+
+For [signature-based routes](route-signatures.md), use one trailing path
+parameter for item writes. For example, `/users/{user_id:int}` maps to
+`/users`. Use `user_id` as the Python field name on the stored model.
+A serialization alias such as `Field(serialization_alias="id")` can expose
+the same value under a different JSON key.
+
+A typed collection POST uses the identity field of its registered item
+routes. App construction and `semblance validate` reject a missing
+identity field or conflicting item field names. With an item GET,
+Semblance checks that the generated ID meets its path constraints and
+that any ID sent on the wire resolves to the same record. Invalid
+identities can return 422. A duplicate generated ID returns 409 on a
+typed POST with known identity. Fixed seeds can repeat generated IDs.
+Bind a distinct ID from each request or use PUT with a distinct path ID.
+
+Semblance generates, authorizes, and renders a successful write response
+before saving the record. An identity check or response validation failure
+leaves the collection as it was.
 
 ## Reset and inspect state
 

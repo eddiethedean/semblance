@@ -1,6 +1,6 @@
 # Semblance
 
-**Build a REST API simulator from Pydantic models.**
+**Build a REST API simulator with typed route signatures and Pydantic models.**
 
 Semblance turns request and response schemas into a running FastAPI app. Bind response fields to request data, generate realistic values, keep state across requests, and exercise a client's retry behavior without writing endpoint logic.
 
@@ -9,7 +9,7 @@ Semblance turns request and response schemas into a running FastAPI app. Bind re
 
 ## A working API in one file
 
-Requires **Python 3.11+**. Installing Semblance also installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
+Semblance **0.13.0** requires **Python 3.11+**. Installing Semblance also installs FastAPI, Pydantic, Polyfactory, and Uvicorn. On Python 3.10, use `pip install "semblance<0.10"`.
 
 ```bash
 python -m pip install semblance
@@ -46,9 +46,11 @@ Open [localhost:8000/docs](http://127.0.0.1:8000/docs) to try the API interactiv
 
 ## How responses are built
 
-1. The **input model** validates query parameters, path parameters, or the JSON body.
-2. The **output model** defines the response shape. Polyfactory generates fields, and `Annotated` links supply values from requests, other output fields, or fixtures.
+1. FastAPI validates the **typed parameters** in the declaration. Here, `Query()` exposes the fields of `UserQuery` as query parameters.
+2. The **return annotation** defines the response shape. Polyfactory generates fields, and `Annotated` links supply values from requests, other output fields, or fixtures.
 3. **Route options** control list size, pagination, errors, timing, and authentication.
+
+Try `/users?limit=3` for three results. Values outside 1–50 return HTTP 422.
 
 The decorated function registers the route. Its body is a placeholder; Semblance generates responses from the models and route options.
 
@@ -57,6 +59,7 @@ The decorated function registers the route. Its body is a placeholder; Semblance
 | You want to… | Start here |
 |---|---|
 | Build your first simulator | [Getting started](guides/getting-started.md) |
+| Declare typed parameters and responses | [Route signatures](guides/route-signatures.md) |
 | Generate names, emails, companies, and cities | [Realistic data with Capper](guides/realistic-data.md) |
 | Bind responses to inputs or other fields | [Input and output binding](guides/input-output-binding.md), [advanced links](guides/advanced-links.md) |
 | Keep created resources between requests | [Stateful mode](guides/stateful-mode.md) |

@@ -6,7 +6,7 @@ This package is **not affiliated with, endorsed by, or equivalent to Databricks*
 
 Verified against public workspace REST documentation dated **2026-08-19**. See `compatibility.yaml` (also served at `/.well-known/semblance-databricks-compat.json`).
 
-Version 0.5.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`.
+Version 0.5.1 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`.
 
 ## Install
 

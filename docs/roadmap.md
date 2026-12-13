@@ -2,8 +2,7 @@
 
 ## Phase 0.13 — Route models and security from function signatures
 
-**Target release:** Semblance 0.13.0.
-**Status:** Implementation in review.
+Released with Semblance 0.13.0, Foundry 0.4.1, and Databricks 0.5.1.
 
 - Let `SemblanceAPI` infer request and response models from a typed function
   signature. Support typed paths, scalar and grouped query fields, embedded
@@ -22,8 +21,8 @@
 - Keep `input=`, `output=`, and existing profile configuration available for
   routes and app-wide controls.
 
-See the [route signature plan](route_signature_plan.md) for inference rules,
-compatibility cases, and release checks.
+See the [route signatures guide](guides/route-signatures.md) for examples
+and the [upgrade guide](upgrading.md) for compatibility notes.
 
 ## Phase 0.12 — API security simulation
 

@@ -1,7 +1,7 @@
 # Phase 0.13 — Route models and security from function signatures
 
-**Target release:** `semblance` 0.13.0 (`v0.13.0`).
-**Status:** Implementation in review.
+Historical design proposal for Semblance 0.13.0. See the
+[route signatures guide](guides/route-signatures.md) for the released API.
 
 Declare the HTTP inputs and response shape in a function signature. FastAPI
 validates `limit` and includes its bounds and default in OpenAPI. Semblance uses

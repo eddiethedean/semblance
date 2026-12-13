@@ -19,7 +19,7 @@ adapter together from the repository root.
 python -m pip install -e . -e "packages/semblance-foundry[test]"
 ```
 
-Foundry adapter 0.4.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`. The ontology operations were checked against public API v2 documentation dated **2026-08-18**.
+Foundry adapter 0.4.1 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-foundry<0.2` with `semblance<0.10`. The ontology operations were checked against public API v2 documentation dated **2026-08-18**.
 
 ## Quick start
 

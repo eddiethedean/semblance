@@ -1,5 +1,5 @@
 site_name: Semblance
-site_description: Build REST API simulators from Pydantic models
+site_description: Build REST API simulators with typed route signatures and Pydantic models
 site_url: https://semblance.readthedocs.io/
 repo_url: https://github.com/eddiethedean/semblance
 repo_name: eddiethedean/semblance
@@ -100,7 +100,7 @@ nav:
     - Security policy: https://github.com/eddiethedean/semblance/security/policy
     - Publishing: publishing.md
     - Roadmap: roadmap.md
-    - Proposals and project history:
+    - Historical proposals:
       - SOLID refactor (0.13): solid_refactor_plan.md
       - Route models and security (0.13): route_signature_plan.md
       - API security simulation (0.12): api_security_simulation_plan.md

@@ -12,16 +12,27 @@ and reinstall your dependency set. If you must stay on Python 3.10, use
 `semblance<0.10` and the relevant adapter's `<0.2` release line.
 Compare this legacy combination with the published security support policy.
 
-## Upgrade to the 0.12 release series
+## Upgrade to Semblance 0.13
 
 ```bash
-python -m pip install "semblance==0.12.0"
+python -m pip install "semblance==0.13.0"
 python -m pip check
 semblance --help
 ```
 
-Use adapter 0.4.0 for Foundry or 0.5.0 for Databricks alongside that core
-version. These adapters require core 0.12.0 or newer within the 0.x range.
+If you use an adapter, install `semblance-foundry==0.4.1` or
+`semblance-databricks==0.5.1` in the same environment. Both accept core
+0.12.0 and later 0.x releases.
+
+Existing explicit `input=` and `output=` declarations remain supported.
+See [Route signatures](guides/route-signatures.md#migrate-an-explicit-declaration)
+to adopt typed parameters and return annotations incrementally. Stateful item
+DELETE still sends an empty 204 response, and OpenAPI now documents that
+status even on a legacy route with an explicit output model. Regenerate
+clients that use a previously exported schema. For migrated stateful write
+routes, verify [identity field and path constraints](guides/stateful-mode.md#ids-and-collection-paths).
+
+## Upgrade from a release before 0.12
 
 For Databricks fixtures that exercise device login, enable the issuer's
 device configuration and add `DEVICE_GRANT` to the relevant client's

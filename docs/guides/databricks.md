@@ -19,7 +19,7 @@ adapter together from the repository root.
 python -m pip install -e . -e "packages/semblance-databricks[test]"
 ```
 
-Databricks adapter 0.5.0 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
+Databricks adapter 0.5.1 requires Python 3.11+ and `semblance>=0.12.0,<1.0`. On Python 3.10, use `semblance-databricks<0.2` with `semblance<0.10`. The workspace operations were checked against public REST documentation dated **2026-08-19**.
 
 ## Quick start
 

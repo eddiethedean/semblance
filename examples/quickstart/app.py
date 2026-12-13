@@ -1,12 +1,14 @@
 from datetime import date, datetime
 from typing import Annotated
 
-from pydantic import BaseModel
+from fastapi import Query
+from pydantic import BaseModel, Field
 from semblance import DateRangeFrom, FromInput, SemblanceAPI
 
 
 class UserQuery(BaseModel):
     name: str = "alice"
+    limit: int = Field(default=2, ge=1, le=50)
     start_date: date = date(2024, 1, 1)
     end_date: date = date(2024, 12, 31)
 
@@ -19,8 +21,8 @@ class User(BaseModel):
 api = SemblanceAPI(seed=42)
 
 
-@api.get("/users", input=UserQuery, output=list[User], list_count=2)
-def users():
+@api.get("/users", list_count="limit")
+def users(query: Annotated[UserQuery, Query()]) -> list[User]:
     pass
 
 

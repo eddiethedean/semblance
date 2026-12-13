@@ -34,7 +34,7 @@ def _distribution_version() -> str:
     try:
         return pkg_version("semblance-foundry")
     except PackageNotFoundError:
-        return "0.4.0"
+        return "0.4.1"
 
 
 class FoundryMock:

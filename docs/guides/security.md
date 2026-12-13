@@ -18,7 +18,8 @@ where a route has no override.
 | An explicit `SecurityPolicy(requirements=())` | Denies access because there are no credential alternatives. |
 
 When no policy matches, a core route still checks any `bearer_tokens` or `oauth`
-configured on that route. With an adapter profile, configured controls such as
+configured on that route, or its standalone [scoped OAuth guard](route-signatures.md#scoped-oauth).
+With an adapter profile, configured controls such as
 workspace tenancy and resource ACLs can still restrict access. Matched resource
 routes still run configured request controls, scenarios, and `before_auth` and
 `after_auth` hooks at their usual stages.
@@ -106,6 +107,20 @@ workspace OAuth token lacks `all-apis`.
 Run the two-tenant example with
 `python -m uvicorn examples.security_profiles.app:app`. See the example
 README for request sequences and credentials.
+
+### Select a policy in a route declaration
+
+Use `Depends(profile.require(operation))` to reference an operation explicitly
+configured in `profile.operations`. The operation key includes the HTTP method
+and declared route template, including any Starlette path converter. Existing
+profile mappings continue to apply automatically. A policy dependency can
+also use `Security(..., scopes=[...])` when every credential alternative can
+enforce the additional OAuth scopes.
+
+On a Semblance route, use the same profile on the API and the dependency.
+For a native route, attach a runtime for that profile and use `SecurityRoute`.
+See the [native and simulated example](route-signatures.md#operation-policies)
+for resource authorization, response projection, and shared policy setup.
 
 ### OpenAPI security
 

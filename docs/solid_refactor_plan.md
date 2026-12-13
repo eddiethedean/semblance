@@ -1,6 +1,7 @@
 # SOLID refactor for Phase 0.13
 
-**Proposal for `codex/phase-0.13` at `07b5ffa`.** Keep `SemblanceAPI` as the
+Historical proposal based on `07b5ffa`. See [Architecture](architecture.md)
+for the released design. Keep `SemblanceAPI` as the
 public builder. Extract the route lifecycle in eight stages, starting with
 explicit model validation. Move app assembly after the request and
 write operations so it can call them directly.

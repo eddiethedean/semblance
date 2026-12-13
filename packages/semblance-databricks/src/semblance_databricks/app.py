@@ -41,7 +41,7 @@ def _distribution_version() -> str:
     try:
         return pkg_version("semblance-databricks")
     except PackageNotFoundError:
-        return "0.5.0"
+        return "0.5.1"
 
 
 class DatabricksMock:

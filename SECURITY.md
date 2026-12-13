@@ -6,6 +6,7 @@ We release patches for security vulnerabilities in the following versions:
 
 | Package | Version | Supported |
 |---|---|---|
+| semblance | 0.13.x | :white_check_mark: |
 | semblance | 0.12.x | :white_check_mark: |
 | semblance | 0.10.x | :white_check_mark: |
 | semblance | 0.9.x | :white_check_mark: |

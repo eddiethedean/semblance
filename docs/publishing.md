@@ -2,6 +2,17 @@
 
 This repository publishes three independently versioned packages.
 
+## Phase 0.13 releases
+
+| Package | Version | Release tag |
+|---|---|---|
+| `semblance` | [0.13.0](https://pypi.org/project/semblance/0.13.0/) | [`v0.13.0`](https://github.com/eddiethedean/semblance/releases/tag/v0.13.0) |
+| `semblance-foundry` | [0.4.1](https://pypi.org/project/semblance-foundry/0.4.1/) | [`foundry-v0.4.1`](https://github.com/eddiethedean/semblance/releases/tag/foundry-v0.4.1) |
+| `semblance-databricks` | [0.5.1](https://pypi.org/project/semblance-databricks/0.5.1/) | [`databricks-v0.5.1`](https://github.com/eddiethedean/semblance/releases/tag/databricks-v0.5.1) |
+
+Both adapters support Semblance 0.13 and continue to declare
+`semblance>=0.12.0,<1.0`.
+
 ## Phase 0.12 release record
 
 All three packages were published on December 11, 2026, from the same

@@ -4,6 +4,13 @@ All notable changes to `semblance-foundry` are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-13
+
+### Fixed
+
+- Apply concurrent fixture object batches atomically and reject duplicate primary keys.
+- Validate pagination limits and invalidate page tokens when fixtures are reloaded.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
@@ -81,7 +88,8 @@ Ontology-read MVP. Independently versioned from `semblance` 0.7.0.
 - CLI: `serve` (bundled acme if `--fixture` omitted), `validate`, `fixture init`, `operations`
 - HTTP contract tests; optional `sdk` extra (`foundry-platform-sdk==1.101.0`) skipped unless installed
 
-[Unreleased]: https://github.com/eddiethedean/semblance/compare/foundry-v0.4.0...HEAD
+[Unreleased]: https://github.com/eddiethedean/semblance/compare/foundry-v0.4.1...HEAD
+[0.4.1]: https://github.com/eddiethedean/semblance/compare/foundry-v0.4.0...foundry-v0.4.1
 [0.4.0]: https://github.com/eddiethedean/semblance/compare/foundry-v0.3.0...foundry-v0.4.0
 [0.3.0]: https://github.com/eddiethedean/semblance/compare/foundry-v0.2.0...foundry-v0.3.0
 [0.2.0]: https://github.com/eddiethedean/semblance/compare/foundry-v0.1.3...foundry-v0.2.0

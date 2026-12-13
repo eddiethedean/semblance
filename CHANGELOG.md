@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-13
+
 ### Added
 
 - Infer requests and generated responses from typed route signatures. Accept
@@ -318,7 +320,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation site (MkDocs)
 - Example galleries
 
-[Unreleased]: https://github.com/eddiethedean/semblance/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/eddiethedean/semblance/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/eddiethedean/semblance/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/eddiethedean/semblance/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/eddiethedean/semblance/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/eddiethedean/semblance/compare/v0.9.2...v0.10.0

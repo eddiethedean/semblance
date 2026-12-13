@@ -145,6 +145,65 @@ def test_cli_exports(site: Path, tmp_path: Path) -> None:
     assert all(row["name"] == "alice" and row["created_at"] for row in fixtures)
 
 
+def test_signature_property_walkthrough(site: Path, tmp_path: Path) -> None:
+    source = snippet(site, "guides/route-signatures", "class Order(BaseModel)")
+    write(tmp_path, "orders.py", source)
+    test_source = snippet(site, "guides/testing", "def test_orders(")
+    write(tmp_path, "test_orders.py", test_source)
+    result = run([sys.executable, "-m", "pytest", "-q", "test_orders.py"], tmp_path)
+    assert "1 passed" in result, result
+
+
+def test_signature_requests_and_fixture_export(site: Path, tmp_path: Path) -> None:
+    page = "guides/route-signatures"
+    app = snippet(site, page, "class Order(BaseModel)")
+    write_routes = snippet(site, page, "class OrderInput")
+    source = app.replace(
+        "app = api.as_fastapi()", write_routes + "\napp = api.as_fastapi()"
+    )
+    path = write(tmp_path, "orders.py", source)
+    with TestClient(runpy.run_path(str(path))["app"]) as client:
+        assert len(client.get("/orders?limit=3").json()) == 3
+        assert client.get("/orders?limit=0").status_code == 422
+        body = {"sku": "widget-01"}
+        assert client.post("/orders", json={"item": body}).status_code == 201
+        assert client.post("/orders", json=body).status_code == 422
+        deleted = client.delete("/orders/42")
+        assert deleted.status_code == 204
+        assert not deleted.content
+    cli_page = "guides/cli"
+    samples = snippet(site, cli_page, '"POST /orders"')
+    write(tmp_path, "orders-requests.json", samples)
+    export = snippet(site, cli_page, "--requests orders-requests.json")
+    run(command(export), tmp_path)
+    fixtures = tmp_path / "order-fixtures"
+    assert sorted(path.name for path in fixtures.iterdir()) == [
+        "openapi.json",
+        "orders_GET.json",
+        "orders_POST.json",
+    ]
+    assert set(json.loads((fixtures / "orders_POST.json").read_text())) == {
+        "order_id",
+        "status",
+    }
+
+
+def test_policy_fixture_export(site: Path, tmp_path: Path) -> None:
+    page = "guides/cli"
+    samples = snippet(site, page, '"GET /orders/{order_id}/status"')
+    command_block = snippet(site, page, "--requests policy-requests.json")
+    fixtures = tmp_path / "policy-fixtures"
+    args = command(command_block)
+    args[args.index("policy-requests.json")] = str(
+        write(tmp_path, "policy-requests.json", samples)
+    )
+    args[args.index("policy-fixtures")] = str(fixtures)
+    run(args, ROOT)
+    order = json.loads((fixtures / "orders_order_id_status_GET.json").read_text())
+    assert order["order_id"] == 42
+    assert set(order) == {"order_id", "status"}
+
+
 def test_stateful_guide(site: Path, tmp_path: Path) -> None:
     source = snippet(site, "guides/stateful-mode", "class EmptyQuery")
     namespace = runpy.run_path(str(write(tmp_path, "stateful.py", source)))
@@ -247,6 +306,40 @@ def test_oauth_guide(site: Path, tmp_path: Path) -> None:
         token = response.json()["access_token"]
         items = client.get("/items", headers={"Authorization": f"Bearer {token}"})
     assert items.status_code == 200
+
+
+def test_signature_oauth_walkthrough(site: Path) -> None:
+    page = "guides/route-signatures"
+    startup = snippet(site, page, "semblance run examples.route_signatures.app:app")
+    token_curl = snippet(site, page, "orders-client:local-secret")
+    order_curl = snippet(site, page, "Authorization: Bearer <access_token>")
+    with server(command(startup), ROOT, 8000):
+        status, _ = curl("curl http://127.0.0.1:8000/orders/42/status", ROOT)
+        assert status == 401
+        status, token = curl(token_curl, ROOT)
+        assert status == 200
+        status, order = curl(
+            order_curl.replace("<access_token>", token["access_token"]), ROOT
+        )
+        assert status == 200
+        assert order["order_id"] == 42
+        result = run([sys.executable, "-m", "examples.route_signatures.client"], ROOT)
+        assert "'order_id': 42" in result
+
+
+@pytest.mark.parametrize("app", ["simulated_app", "native_app"])
+def test_signature_policy_walkthrough(site: Path, app: str) -> None:
+    page = "guides/route-signatures"
+    startup = snippet(site, page, "examples.route_signatures.policy_app:")
+    start = next(line for line in startup.splitlines() if line.endswith(":" + app))
+    request = snippet(site, page, "X-Order-Key: fixture-reader")
+    with server(command(start), ROOT, 8000):
+        status, order = curl(request, ROOT)
+    assert status == 200
+    assert order["order_id"] == 42
+    assert set(order) == {"order_id", "status"}
+    if app == "native_app":
+        assert order["status"] == "ready"
 
 
 @pytest.mark.parametrize(
