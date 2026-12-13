@@ -504,6 +504,99 @@ def test_nested_fastapi_guards_preserve_credential_alternatives(require_extra_he
         ]
 
 
+@pytest.mark.parametrize("embedded", [False, True])
+def test_dependency_body_supplied_fields_follow_write_policy(embedded, monkeypatch):
+    class Update(BaseModel):
+        color: str = Field("blue", alias="displayColor")
+
+    class Result(BaseModel):
+        id: int
+
+    policy = SecurityPolicy(
+        requirements=(("key",),), write_roles={"color": frozenset({"editor"})}
+    )
+    profile = SecurityProfile(
+        principals={
+            "viewer": Principal("viewer"),
+            "editor": Principal("editor", roles=frozenset({"editor"})),
+        },
+        schemes={
+            "key": CredentialScheme(
+                "api_key",
+                name="X-Key",
+                credentials=(
+                    FixtureCredential("view", "viewer", "viewer-key"),
+                    FixtureCredential("edit", "editor", "editor-key"),
+                ),
+            )
+        },
+        operations={"POST /direct": policy, "POST /dependency": policy},
+    )
+    api = SemblanceAPI(stateful=True, security_profile=profile)
+    body_input = Annotated[
+        Update | None, Body(embed=embedded, alias="update" if embedded else None)
+    ]
+    calls = []
+
+    def bind(payload: body_input = None) -> None:
+        calls.append("bind")
+
+    def nested(_: Annotated[None, Depends(bind)]) -> None:
+        pass
+
+    @api.post("/direct")
+    def direct(payload: body_input = None) -> Result: ...
+
+    @api.post("/dependency", dependencies=[Depends(nested), Depends(bind)])
+    def dependency() -> Result: ...
+
+    @api.get("/dependency")
+    def records() -> list[Result]: ...
+
+    generated = []
+    generate = api._generate
+
+    def track_generation(spec, request, merged, seed):
+        if spec.path == "/dependency":
+            assert "color" not in type(merged).model_fields
+        generated.append(spec.path)
+        return generate(spec, request, merged, seed)
+
+    monkeypatch.setattr(api, "_generate", track_generation)
+    app = api.as_fastapi()
+    client = make_client(app)
+    viewer = {"X-Key": "viewer-key"}
+    editor = {"X-Key": "editor-key"}
+    supplied = {"displayColor": "blue"}
+    body = {"update": supplied} if embedded else supplied
+    for path in ("/direct", "/dependency"):
+        assert client.post(path, headers=viewer, json=body).status_code == 403
+    assert generated == []
+    assert client.get("/dependency").json() == []
+    assert calls == ["bind"]
+
+    for path in ("/direct", "/dependency"):
+        empty = {"update": {}} if embedded else {}
+        assert client.post(path, headers=viewer, json=empty).status_code == 200
+        assert client.post(path, headers=viewer).status_code == 200
+        assert client.post(path, headers=editor, json=body).status_code == 200
+
+    async def override(payload: body_input = None):
+        calls.append("override")
+        try:
+            yield
+        finally:
+            calls.append("cleanup")
+
+    app.dependency_overrides[bind] = override
+    calls.clear()
+    assert client.post("/dependency", headers=viewer, json=body).status_code == 403
+    assert calls == ["override", "cleanup"]
+
+    app.dependency_overrides[bind] = lambda: None
+    assert client.post("/dependency", headers=viewer, json=body).status_code == 200
+
+
 def test_combined_guard_requirements_and_invalid_policy_registration():
     operation = "GET /orders"
 

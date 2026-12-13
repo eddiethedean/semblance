@@ -29,6 +29,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.routing import compile_path
 
+from semblance._dependency_body import observing_handler
 from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
 from semblance._route_signature import (
     RouteBinding,
@@ -37,7 +38,7 @@ from semblance._route_signature import (
     patch_request_schema,
     resolve_binding,
 )
-from semblance._routing import dependency_graph, matching_get_route
+from semblance._routing import dependency_graph, matched_api_route, matching_get_route
 from semblance.authorization import read_bearer_token
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
@@ -994,6 +995,9 @@ class SemblanceAPI:
             ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
                 handler = super().get_route_handler()
                 template = self.path
+                dependency_body = not self.dependant.body_params and any(
+                    node.body_params for node in dependency_graph(self.dependant)
+                )
 
                 async def secured(request: Request) -> Response:
                     request_id = uuid4().hex
@@ -1002,7 +1006,15 @@ class SemblanceAPI:
                     await runtime.authenticate(
                         request, operation, request_id=request_id, _selection=selection
                     )
-                    response = await handler(request)
+                    active_handler = handler
+                    policy = profile.policy_for(operation)
+                    if dependency_body and policy is not None and policy.write_roles:
+                        supplied: set[str] = set()
+                        request.state._semblance_dependency_body_fields = supplied
+                        active_handler = observing_handler(
+                            matched_api_route(request, self), supplied
+                        )
+                    response = await active_handler(request)
                     response.headers.setdefault("X-Request-ID", request_id)
                     return response
 
@@ -1359,6 +1371,9 @@ class SemblanceAPI:
         assert binding is not None
         data, supplied = binding.bind(values)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            supplied.update(
+                getattr(request.state, "_semblance_dependency_body_fields", ())
+            )
             self._write_fields(request, supplied)
         try:
             if binding.inferred:
