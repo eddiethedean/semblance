@@ -17,7 +17,6 @@ from pydantic import (
     WrapValidator,
 )
 from pydantic_core import SchemaValidator, core_schema
-from starlette.routing import compile_path
 
 _MISSING_PATH_INPUT = object()
 _CAN_DISABLE_PREBUILT = "_use_prebuilt" in signature(SchemaValidator).parameters
@@ -70,9 +69,8 @@ class _PathValidation:
 _PATH_VALIDATION: ContextVar[_PathValidation] = ContextVar("_PATH_VALIDATION")
 
 
-def path_input_type(model: type[BaseModel], route: str) -> Any:
-    _, _, converters = compile_path(route)
-    if not converters.keys() & model.model_fields.keys():
+def path_input_type(model: type[BaseModel], path_fields: set[str]) -> Any:
+    if path_fields.isdisjoint(model.model_fields):
         return model
 
     def capture(value: Any, handler: ValidatorFunctionWrapHandler) -> BaseModel:

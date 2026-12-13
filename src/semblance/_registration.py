@@ -13,7 +13,6 @@ from starlette.routing import compile_path
 
 from semblance._endpoint import _OMITTED, EndpointOptions, EndpointSpec, _Omitted
 from semblance._oauth_dependency import OAuthGuard
-from semblance._path_input import path_input_type
 from semblance._route_signature import annotation_in, model_type, resolve_binding
 from semblance._routing import dependency_graph, legacy_path_params, stateful_item_path
 from semblance.pagination import PageSlice, PaginatedResponse, is_page_slice_output
@@ -40,14 +39,7 @@ def compile_endpoint(
         explicit = None if input_model is _OMITTED else model_type(input_model)
         if input_model is not _OMITTED and explicit is None:
             raise TypeError("input= requires a Pydantic model")
-        binding = resolve_binding(
-            method,
-            path,
-            func,
-            explicit,
-            dependencies,
-            wrap_explicit=lambda model: path_input_type(model, path),
-        )
+        binding = resolve_binding(method, path, func, explicit, dependencies)
         operation = f"{method} {path}"
         selection = _policy_selection(binding.graph, operation)
         if selection is not None:

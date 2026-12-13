@@ -25,6 +25,7 @@ from pydantic.fields import FieldInfo
 from starlette.datastructures import QueryParams
 from starlette.routing import compile_path
 
+from semblance._path_input import path_input_type
 from semblance._routing import dependency_graph
 
 
@@ -302,7 +303,7 @@ def _query_group(
     parameters: list[Parameter],
     method: str,
     explicit: type[BaseModel] | None,
-    wrap_explicit: Callable[[type[BaseModel]], Any],
+    path_fields: set[str],
 ) -> QueryGroup | None:
     group: QueryGroup | None = None
     if explicit is not None:
@@ -313,12 +314,14 @@ def _query_group(
         if method == "GET":
             group = QueryGroup(legacy, explicit)
             legacy_annotation: Any = Annotated[
-                wrap_explicit(_compatible_query_model(explicit)), Query()
+                path_input_type(_compatible_query_model(explicit), path_fields), Query()
             ]
         elif method == "DELETE":
-            legacy_annotation = Annotated[wrap_explicit(explicit) | None, Body()]
+            legacy_annotation = Annotated[
+                path_input_type(explicit, path_fields) | None, Body()
+            ]
         else:
-            legacy_annotation = wrap_explicit(explicit)
+            legacy_annotation = path_input_type(explicit, path_fields)
         parameters.append(
             Parameter(
                 legacy,
@@ -401,8 +404,6 @@ def resolve_binding(
     function: Callable[..., Any],
     explicit: type[BaseModel] | None,
     dependencies: Sequence[params.Depends],
-    *,
-    wrap_explicit: Callable[[type[BaseModel]], Any],
 ) -> RouteBinding:
     _, _, path_converters = compile_path(path)
     if any(
@@ -411,10 +412,11 @@ def resolve_binding(
         raise TypeError(
             "dependencies must contain Depends(callable) or Security(callable)"
         )
+    path_names = set(path_converters)
     parameters = _declaration_parameters(
-        method, function, explicit is not None, set(path_converters)
+        method, function, explicit is not None, path_names
     )
-    group = _query_group(parameters, method, explicit, wrap_explicit)
+    group = _query_group(parameters, method, explicit, path_names)
     if any(not dependency.use_cache for dependency in dependencies):
         # Some FastAPI versions discard use_cache on decorator dependencies.
         # Leading dependency parameters preserve their order and cache settings.
