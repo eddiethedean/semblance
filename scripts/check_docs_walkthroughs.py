@@ -114,14 +114,36 @@ def app_file(site: Path, tmp_path: Path) -> Path:
 def test_readme_per_request_seed(site: Path, tmp_path: Path) -> None:
     starter = snippet(site, "guides/getting-started", "class UserQuery")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = [
+        block.split("\n```", maxsplit=1)[0] for block in readme.split("```python\n")[1:]
+    ]
+    test_source = next(block for block in blocks if "def test_users():" in block)
+    write(tmp_path, "app.py", starter)
+    write(tmp_path, "test_app.py", test_source)
+    test_command = [sys.executable, "-m", "pytest", "-q", "test_app.py"]
+    run(test_command, tmp_path)
+
     recipe = next(
-        block.split("\n```", maxsplit=1)[0]
-        for block in readme.split("```python\n")[1:]
-        if block.startswith("class SeededUserQuery(")
+        block for block in blocks if block.startswith("class SeededUserQuery(")
+    )
+    seeded_request = next(
+        block
+        for block in blocks
+        if block.startswith("response = client.get(") and '"seed": 42' in block
+    )
+    original_request = next(
+        line.strip()
+        for line in test_source.splitlines()
+        if line.lstrip().startswith("response = client.get(")
+    )
+    write(
+        tmp_path, "test_app.py", test_source.replace(original_request, seeded_request)
     )
     before_api, _ = starter.split("api = SemblanceAPI(", maxsplit=1)
     source = before_api + recipe + "\napp = api.as_fastapi()\n"
-    namespace = runpy.run_path(str(write(tmp_path, "app.py", source)))
+    app = write(tmp_path, "app.py", source)
+    run(test_command, tmp_path)
+    namespace = runpy.run_path(str(app))
     with TestClient(namespace["app"]) as client:
         first = client.get("/users?seed=42")
         same = client.get("/users?seed=42")

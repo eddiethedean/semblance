@@ -162,6 +162,12 @@ def users(query: Annotated[SeededUserQuery, Query()]) -> list[User]:
 
 Repeat `GET /users?seed=42` for the same response, or change the seed for
 different generated timestamps. The seed is a required query parameter.
+In `test_app.py`, replace the request line with the one below and rerun
+`python -m pytest -q test_app.py`.
+
+```python
+response = client.get("/users", params={"name": "testuser", "seed": 42})
+```
 
 ## Examples
 
