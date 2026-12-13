@@ -1012,7 +1012,7 @@ class SemblanceAPI:
                         supplied: set[str] = set()
                         request.state._semblance_dependency_body_fields = supplied
                         active_handler = observing_handler(
-                            matched_api_route(request, self), supplied
+                            matched_api_route(request, self), request, supplied
                         )
                     response = await active_handler(request)
                     response.headers.setdefault("X-Request-ID", request_id)

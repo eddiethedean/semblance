@@ -2,6 +2,7 @@
 
 import base64
 from hashlib import sha256
+from inspect import signature
 from typing import Annotated
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -595,6 +596,73 @@ def test_dependency_body_supplied_fields_follow_write_policy(embedded, monkeypat
 
     app.dependency_overrides[bind] = lambda: None
     assert client.post("/dependency", headers=viewer, json=body).status_code == 200
+
+    def with_default(payload: body_input = Update(displayColor="blue")) -> None:
+        pass
+
+    app.dependency_overrides[bind] = with_default
+    assert (
+        client.post(
+            "/dependency", headers=viewer, json={} if embedded else None
+        ).status_code
+        == 200
+    )
+    assert client.post("/dependency", headers=viewer, json=body).status_code == 403
+
+
+@pytest.mark.skipif(
+    "scope" not in signature(Depends).parameters,
+    reason="FastAPI lacks dependency scopes",
+)
+def test_dependency_body_preserves_function_scoped_override():
+    class Update(BaseModel):
+        color: str = "blue"
+
+    class Result(BaseModel):
+        id: int
+
+    api = SemblanceAPI(
+        security_profile=SecurityProfile(
+            default=SecurityPolicy(
+                requirements=((),), write_roles={"color": frozenset({"editor"})}
+            ),
+        )
+    )
+    events = []
+
+    def bind(payload: Update) -> None:
+        pytest.fail("FastAPI must use the override")
+
+    def resource():
+        events.append("enter resource")
+        try:
+            yield
+        finally:
+            events.append("exit resource")
+
+    def override(
+        payload: Update, _: Annotated[None, Depends(resource, scope="function")]
+    ):
+        events.append("enter override")
+        try:
+            yield
+        finally:
+            events.append("exit override")
+
+    @api.post("/records", dependencies=[Depends(bind, scope="function")])
+    def records() -> Result: ...
+
+    app = api.as_fastapi()
+    app.dependency_overrides[bind] = override
+    client = make_client(app)
+    assert client.post("/records", json={}).status_code == 200
+    assert events == [
+        "enter resource",
+        "enter override",
+        "exit override",
+        "exit resource",
+    ]
+    assert client.post("/records", json={"color": "blue"}).status_code == 403
 
 
 def test_combined_guard_requirements_and_invalid_policy_registration():
