@@ -179,16 +179,6 @@ class QueryGroup:
 
 
 @dataclass(frozen=True)
-class RequestField:
-    """One field described by a route or by one of its dependencies."""
-
-    location: Literal["path", "query", "headers", "cookies", "body"]
-    alias: str
-    info: FieldInfo
-    embedded: bool = False
-
-
-@dataclass(frozen=True)
 class RouteBinding:
     signature: Signature
     request_name: str
@@ -200,27 +190,28 @@ class RouteBinding:
     query_group: QueryGroup | None
     body: str | None
 
-    def request_fields(self) -> Iterator[RequestField]:
+    def request_fields(
+        self,
+    ) -> Iterator[
+        tuple[Literal["path", "query", "headers", "cookies", "body"], str, FieldInfo]
+    ]:
         """Describe the wire inputs without exposing the dependency graph."""
         for node in dependency_graph(self.graph):
             for field in node.path_params:
-                yield RequestField("path", field.alias, field.field_info)
+                yield "path", field.alias, field.field_info
             for field in node.query_params:
                 model = model_type(field.field_info.annotation)
                 if model is None:
-                    yield RequestField("query", field.alias, field.field_info)
+                    yield "query", field.alias, field.field_info
                 else:
                     for name, child in model.model_fields.items():
-                        yield RequestField("query", child.alias or name, child)
+                        yield "query", child.alias or name, child
             for field in node.header_params:
-                yield RequestField("headers", field.alias, field.field_info)
+                yield "headers", field.alias, field.field_info
             for field in node.cookie_params:
-                yield RequestField("cookies", field.alias, field.field_info)
+                yield "cookies", field.alias, field.field_info
             for field in node.body_params:
-                info = field.field_info
-                yield RequestField(
-                    "body", field.alias, info, getattr(info, "embed", False)
-                )
+                yield "body", field.alias, field.field_info
 
     def bind(self, values: Mapping[str, Any]) -> tuple[BaseModel | None, set[str]]:
         body = values.get(self.body) if self.body is not None else None

@@ -324,13 +324,12 @@ def _strategy_for_spec(spec: EndpointSpec) -> st.SearchStrategy[RequestSample]:
     body_strategy: st.SearchStrategy[Any] | None = None
     body_required = False
 
-    for field in binding.request_fields():
-        zone, alias, info = field.location, field.alias, field.info
+    for zone, alias, info in binding.request_fields():
         if zone == "body":
             if body_strategy is None:
                 body_required = info.is_required()
                 body_strategy = _wire_value(info.rebuild_annotation())
-                if field.embedded:
+                if getattr(info, "embed", False):
                     body_strategy = st.fixed_dictionaries({alias: body_strategy})
             continue
 
