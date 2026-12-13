@@ -187,7 +187,6 @@ def authorize_resource(request: Request, resource: BaseModel) -> None:
 def authorize_fields(
     request: Request,
     fields: set[str],
-    *,
     current: BaseModel | None = None,
     replacement: BaseModel | None = None,
 ) -> None:
@@ -236,8 +235,8 @@ def read_item(
     store: StatefulStore,
     request: Request,
     item: ItemIdentity,
-    *,
     required: bool,
+    *,
     verbose_errors: bool,
     exclude: BaseModel | None = None,
 ) -> BaseModel | None:

@@ -262,18 +262,8 @@ def _register_generated_route(
         merged, seed, supplied = await simulation.prepare(spec, request, values)
         item: ItemIdentity | None = None
 
-        def read(
-            item: ItemIdentity, required: bool, *, exclude: BaseModel | None = None
-        ) -> BaseModel | None:
-            assert store is not None
-            return read_item(
-                store,
-                request,
-                item,
-                required=required,
-                verbose_errors=verbose_errors,
-                exclude=exclude,
-            )
+        if store is not None:
+            read = partial(read_item, store, request, verbose_errors=verbose_errors)
 
         def render(
             value: BaseModel | list[BaseModel],
@@ -313,31 +303,23 @@ def _register_generated_route(
             return render(stored_list(store, spec, request, merged))
         if store is not None:
             item = item_identity(spec, merged, request.path_params)
-        if method == "GET" and item is not None and spec.status_code != 204:
-            record = read(item, True)
-            assert record is not None
-            return render(record)
-        if method == "DELETE" and item is not None:
-            assert store is not None
-            with store.lock:
-                read(item, True)
-                collection, field, value = item
-                store.remove(collection, value, field)
-            return Response(status_code=204)
+            if item is not None:
+                if method == "GET" and spec.status_code != 204:
+                    record = read(item, True)
+                    assert record is not None
+                    return render(record)
+                if method == "DELETE":
+                    with store.lock:
+                        read(item, True)
+                        collection, field, value = item
+                        store.remove(collection, value, field)
+                    return Response(status_code=204)
         if spec.status_code == 204:
             security = request_security(request)
             if security is not None and _requires_resource(security[1].policy):
                 authorize_resource(request, merged)
             return Response(status_code=204)
         if store is not None and method in {"POST", "PUT", "PATCH"}:
-
-            def authorize_replacement(
-                current: BaseModel, replacement: BaseModel
-            ) -> None:
-                authorize_fields(
-                    request, supplied, current=current, replacement=replacement
-                )
-
             return write_record(
                 store,
                 spec,
@@ -346,7 +328,7 @@ def _register_generated_route(
                 generate=partial(simulation.generate, spec, request, merged, seed),
                 read=read,
                 authorize=partial(authorize_resource, request),
-                authorize_replacement=authorize_replacement,
+                authorize_replacement=partial(authorize_fields, request, supplied),
                 render=render,
             )
         generated = simulation.generate(spec, request, merged, seed)
