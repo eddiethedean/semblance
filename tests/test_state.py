@@ -1,7 +1,12 @@
 """Tests for semblance.state - StatefulStore."""
 
+from functools import partial
+
+import pytest
 from pydantic import BaseModel
 
+from semblance._writes import write_record
+from semblance.api import EndpointSpec
 from semblance.state import StatefulStore
 
 
@@ -146,3 +151,34 @@ def test_get_by_id_matches_int_stored_against_str_path():
     found = store.get_by_id("/items", "2201", "id")
     assert found is not None
     assert found.name == "x"
+
+
+def test_write_record_allows_retry_after_renderer_failure():
+    class Item(BaseModel):
+        id: int
+
+    store = StatefulStore()
+    record = Item(id=42)
+    spec = EndpointSpec("/items", ["POST"], Item, Item, lambda: None)
+    attempt = partial(
+        write_record,
+        store,
+        spec,
+        None,
+        None,
+        generate=lambda: record,
+        read=lambda item, required: store.get_by_id(item[0], item[2], item[1]),
+        authorize=lambda item: None,
+        authorize_replacement=lambda current, replacement: None,
+    )
+
+    def fail_render(value, serialize):
+        assert value is record and serialize
+        raise ValueError("cannot render item")
+
+    with pytest.raises(ValueError, match="cannot render item"):
+        attempt(render=fail_render)
+    assert store.get_all("/items") == []
+
+    assert attempt(render=lambda value, serialize: value is record and serialize)
+    assert store.get_all("/items") == [record]

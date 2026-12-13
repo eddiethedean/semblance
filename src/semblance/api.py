@@ -12,21 +12,19 @@ from functools import partial
 from typing import Any, Self, TypeVar, Unpack, cast, get_origin
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request, params
+from fastapi import FastAPI, Request, params
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import (
     BaseModel,
-    TypeAdapter,
-    ValidationError,
 )
-from starlette.routing import compile_path
 
 from semblance._collections import (
     ItemIdentity,
     ItemLookup,
+    check_public_collection_id,
     collection_identities,
     item_identity,
 )
@@ -51,10 +49,10 @@ from semblance._routing import (
     dependency_graph,
     legacy_path_params,
     matched_api_route,
-    matching_get_route,
     openapi_path,
     stateful_item_path,
 )
+from semblance._writes import delete_item, write_record
 from semblance.config import SemblanceConfig, load_config
 from semblance.errors import ErrorCase, ScenarioStep
 from semblance.oauth import OAuthEngine
@@ -76,7 +74,7 @@ from semblance.security import (
     _requires_resource,
 )
 from semblance.security_controls import ControlDenied
-from semblance.state import StatefulStore, _ids_match
+from semblance.state import StatefulStore
 from semblance.validation import duplicate_endpoint_error, validate_specs
 
 
@@ -723,28 +721,6 @@ class SemblanceAPI:
 
             runtime.controls.wrap(app, formatter=bound_error)
 
-    def _route_response(
-        self,
-        spec: EndpointSpec,
-        request: Request,
-        value: BaseModel | list[BaseModel],
-        *,
-        serialize: bool = False,
-        lookup: ItemLookup | None = None,
-    ) -> BaseModel | list[BaseModel] | JSONResponse:
-        return render_response(
-            spec,
-            request,
-            value,
-            validate=self._validate_responses,
-            serialize=serialize,
-            check_public_id=(
-                partial(self._verify_public_collection_id, request, lookup)
-                if lookup is not None
-                else None
-            ),
-        )
-
     def _openapi_responses(
         self, spec: EndpointSpec, *, serves_stored_list: bool = False
     ) -> dict[int, dict[str, Any]]:
@@ -866,217 +842,6 @@ class SemblanceAPI:
             kwargs["tags"] = spec.tags
         return kwargs
 
-    def _read_item(
-        self, request: Request, item: ItemIdentity, *, required: bool
-    ) -> BaseModel | None:
-        assert self._store is not None
-        return read_item(
-            self._store,
-            request,
-            item,
-            required=required,
-            verbose_errors=self._verbose_errors,
-        )
-
-    def _verify_collection_id(
-        self,
-        value: object,
-        lookup: ItemLookup,
-        *,
-        public_segment: str | None = None,
-        request: Request | None = None,
-    ) -> None:
-        reader = lookup.reader
-        valid = value is not None and value != ""
-        if valid and reader is not None:
-            regex, path, convertors = compile_path(reader.path)
-            convertor = convertors[lookup.field]
-            binding = reader._binding
-            assert binding is not None
-            try:
-                segment = (
-                    convertor.to_string(value)
-                    if public_segment is None
-                    else public_segment
-                )
-                if public_segment is not None and (
-                    not segment or {".", ".."}.intersection(segment.split("/"))
-                ):
-                    raise ValueError("Serialized ID is not a usable path segment")
-                url = path.replace(f"{{{lookup.field}}}", segment)
-                if regex.fullmatch(url) is None:
-                    raise ValueError("ID does not match the item route")
-                if request is not None:
-                    matched = matching_get_route(request, url)
-                    matched_spec: object = (
-                        getattr(matched.endpoint, "__semblance_spec__", None)
-                        if isinstance(matched, APIRoute)
-                        else None
-                    )
-                    if matched_spec is not reader or reader.status_code == 204:
-                        raise ValueError(
-                            "The public URL does not reach the item reader"
-                        )
-                bound = convertor.convert(segment)
-                info = (
-                    next(
-                        field.field_info
-                        for field in binding.graph.path_params
-                        if field.name == lookup.field
-                    )
-                    if binding.inferred
-                    else reader.input_model.model_fields.get(lookup.field)
-                )
-                if info is not None:
-                    adapter: TypeAdapter[Any] = TypeAdapter(info.rebuild_annotation())
-                    validated = adapter.validate_python(bound)
-                    # Legacy handlers look up the converter value directly.
-                    if binding.inferred or public_segment is None:
-                        bound = validated
-                valid = _ids_match(value, bound)
-            except (AssertionError, TypeError, ValueError, OverflowError):
-                valid = False
-            if valid and request is not None:
-                item_path = stateful_item_path(reader.path)
-                assert item_path is not None
-                collection, field = item_path
-                if (
-                    self._read_item(request, (collection, field, bound), required=False)
-                    is not None
-                ):
-                    raise HTTPException(409, "A record with that ID already exists")
-        if not valid:
-            kind = "Generated" if public_segment is None else "Serialized"
-            raise HTTPException(
-                422, f"{kind} ID does not match the item path for {lookup.field!r}"
-            )
-
-    def _verify_public_collection_id(
-        self,
-        request: Request,
-        lookup: ItemLookup,
-        record: BaseModel,
-        exposed: Any,
-        payload: Any,
-    ) -> None:
-        if (
-            lookup.reader is None
-            or not isinstance(exposed, BaseModel)
-            or not isinstance(payload, dict)
-        ):
-            return
-        for name, model_field in type(exposed).model_fields.items():
-            # A projection can copy the source ID into a differently named field.
-            if name != lookup.field and (
-                model_field.validation_alias != lookup.field or hasattr(record, name)
-            ):
-                continue
-            key = (
-                model_field.serialization_alias
-                if model_field.serialization_alias is not None
-                else name
-            )
-            if key not in payload:
-                key = name
-                if key not in payload:
-                    continue
-            public_id = payload[key]
-            if isinstance(public_id, bool):
-                segment = str(public_id).lower()
-            elif isinstance(public_id, (int, float, str)):
-                segment = str(public_id)
-            else:
-                segment = ""
-            self._verify_collection_id(
-                getattr(record, lookup.field),
-                lookup,
-                public_segment=segment,
-                request=request,
-            )
-
-    def _write_record(
-        self,
-        spec: EndpointSpec,
-        request: Request,
-        merged: BaseModel,
-        seed: int | None,
-        supplied: set[str],
-        item: ItemIdentity | None,
-        lookup: ItemLookup | None,
-        simulation: Simulation,
-    ) -> BaseModel | list[BaseModel] | JSONResponse:
-        store = self._store
-        assert store is not None
-        method = spec.methods[0]
-        with store.lock:
-            current = (
-                self._read_item(request, item, required=True)
-                if item and method == "PATCH"
-                else None
-            )
-            record = simulation.generate(spec, request, merged, seed)
-            if isinstance(record, list) or (item is None and method != "POST"):
-                if item is not None and method != "POST":
-                    raise TypeError(f"{method} response must be a single model")
-                if isinstance(record, BaseModel):
-                    authorize_resource(request, record)
-                return self._route_response(spec, request, record)
-            if item is not None:
-                collection, field, value = item
-                if field in type(record).model_fields or (
-                    method != "PATCH" and "id" in type(record).model_fields
-                ):
-                    try:
-                        record = store.with_id(record, field, value)
-                    except ValidationError as exc:
-                        if spec._legacy_models:
-                            raise
-                        raise HTTPException(
-                            422, "Generated record cannot bind the path ID"
-                        ) from exc
-                if not spec._legacy_models and not _ids_match(
-                    getattr(record, field, None), value
-                ):
-                    raise HTTPException(
-                        422, "Generated record has a different ID from the path"
-                    )
-                if method == "PUT":
-                    current = self._read_item(request, item, required=False)
-            else:
-                collection, field, value = (
-                    spec.path,
-                    lookup.field if lookup else "id",
-                    None,
-                )
-            if current is None:
-                record = store.prepare(record, field if item is None else "id")
-            if lookup is not None:
-                self._verify_collection_id(getattr(record, lookup.field, None), lookup)
-            if (
-                method == "POST"
-                and not spec._legacy_models
-                and (item is not None or lookup is not None)
-            ):
-                identity = getattr(record, field, None)
-                if (
-                    self._read_item(
-                        request, (collection, field, identity), required=False
-                    )
-                    is not None
-                ):
-                    raise HTTPException(409, "A record with that ID already exists")
-            authorize_resource(request, record)
-            if current is not None and method in {"PUT", "PATCH"}:
-                authorize_fields(request, supplied, current=current, replacement=record)
-            response = self._route_response(
-                spec, request, record, serialize=True, lookup=lookup
-            )
-            if current is None:
-                store.append(collection, record)
-            else:
-                store.update(collection, value, record, field)
-            return response
-
     def _register_handler(
         self,
         app: FastAPI,
@@ -1098,26 +863,48 @@ class SemblanceAPI:
         async def handler(**values: Any) -> BaseModel | list[BaseModel] | Response:
             request = values.pop(binding.request_name)
             merged, seed, supplied = await simulation.prepare(spec, request, values)
+
+            def read(item: ItemIdentity, required: bool) -> BaseModel | None:
+                assert store is not None
+                return read_item(
+                    store,
+                    request,
+                    item,
+                    required=required,
+                    verbose_errors=self._verbose_errors,
+                )
+
+            def render(
+                value: BaseModel | list[BaseModel], serialize: bool = False
+            ) -> BaseModel | list[BaseModel] | JSONResponse:
+                return render_response(
+                    spec,
+                    request,
+                    value,
+                    validate=self._validate_responses,
+                    serialize=serialize,
+                    check_public_id=(
+                        partial(check_public_collection_id, request, lookup, read=read)
+                        if serialize and lookup is not None
+                        else None
+                    ),
+                )
+
             if serves_stored_list:
                 assert store is not None
-                return self._route_response(
-                    spec, request, stored_list(store, spec, request, merged)
-                )
+                return render(stored_list(store, spec, request, merged))
             item = (
                 item_identity(spec, merged, request.path_params)
                 if store is not None
                 else None
             )
             if method == "GET" and item is not None and spec.status_code != 204:
-                record = self._read_item(request, item, required=True)
+                record = read(item, True)
                 assert record is not None
-                return self._route_response(spec, request, record)
+                return render(record)
             if method == "DELETE" and item is not None:
                 assert store is not None
-                collection, field, value = item
-                with store.lock:
-                    self._read_item(request, item, required=True)
-                    store.remove(collection, value, field)
+                delete_item(store, item, read)
                 return Response(status_code=204)
             if spec.status_code == 204:
                 security = request_security(request)
@@ -1125,8 +912,24 @@ class SemblanceAPI:
                     authorize_resource(request, merged)
                 return Response(status_code=204)
             if store is not None and method in {"POST", "PUT", "PATCH"}:
-                return self._write_record(
-                    spec, request, merged, seed, supplied, item, lookup, simulation
+
+                def authorize_replacement(
+                    current: BaseModel, replacement: BaseModel
+                ) -> None:
+                    authorize_fields(
+                        request, supplied, current=current, replacement=replacement
+                    )
+
+                return write_record(
+                    store,
+                    spec,
+                    item,
+                    lookup,
+                    generate=partial(simulation.generate, spec, request, merged, seed),
+                    read=read,
+                    authorize=partial(authorize_resource, request),
+                    authorize_replacement=authorize_replacement,
+                    render=render,
                 )
             generated = simulation.generate(spec, request, merged, seed)
             if isinstance(generated, BaseModel) and (
@@ -1134,7 +937,7 @@ class SemblanceAPI:
                 or not isinstance(generated, (PaginatedResponse, PageSlice))
             ):
                 authorize_resource(request, generated)
-            return self._route_response(spec, request, generated)
+            return render(generated)
 
         handler.__signature__ = binding.signature  # type: ignore[attr-defined]
         handler.__semblance_spec__ = spec  # type: ignore[attr-defined]
