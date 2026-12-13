@@ -69,7 +69,7 @@ from semblance.security import (
 )
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore, _ids_match
-from semblance.validation import validate_specs
+from semblance.validation import get_duplicate_endpoint_errors, validate_specs
 
 
 def _parse_path_params(path: str) -> list[str]:
@@ -127,6 +127,14 @@ _Declaration = TypeVar("_Declaration", bound=Callable[..., Any])
 class _ItemLookup:
     field: str
     reader: "EndpointSpec | None" = None
+
+
+@dataclass(frozen=True)
+class _NativeRoute:
+    path: str
+    methods: tuple[str, ...]
+    handler: Callable[..., Any]
+    options: dict[str, Any]
 
 
 class EndpointSpec:
@@ -259,7 +267,7 @@ class SemblanceAPI:
         max_generation_attempts: int | None = None,
         security_profile: SecurityProfile | None = None,
     ) -> None:
-        self._specs: list[EndpointSpec] = []
+        self._routes: list[EndpointSpec | _NativeRoute] = []
         self._security_profile = security_profile
         cfg = load_config(config_path) if config_path is not None else SemblanceConfig()
         self._seed = seed if seed is not None else cfg.seed
@@ -315,15 +323,45 @@ class SemblanceAPI:
         )
 
     def get_endpoint_specs(self) -> list[EndpointSpec]:
-        """Return a copy of the registered endpoint specs (for plugins/tooling)."""
-        return list(self._specs)
+        """Return the registered simulation specs (for plugins and tooling)."""
+        return [route for route in self._routes if isinstance(route, EndpointSpec)]
 
     def get_spec(self, path: str, method: str) -> EndpointSpec | None:
         """Return the endpoint spec for (path, method), or None if not found."""
-        for spec in self._specs:
-            if spec.path == path and method.upper() in spec.methods:
-                return spec
+        for route in self._routes:
+            if (
+                isinstance(route, EndpointSpec)
+                and route.path == path
+                and method.upper() in route.methods
+            ):
+                return route
         return None
+
+    def native_route(
+        self, path: str, *, methods: Sequence[str], **options: Any
+    ) -> Callable[[_Declaration], _Declaration]:
+        """Register a handler FastAPI executes, including binary and streaming routes.
+
+        Options are forwarded to ``FastAPI.add_api_route``. Declare the request
+        media type with ``Body(media_type=...)`` and the response contract with
+        ``response_class`` or ``responses``. Native handlers own response generation
+        and storage and are excluded from sample export.
+        """
+        if (
+            isinstance(methods, str)
+            or not methods
+            or any(
+                not isinstance(method, str) or not method.strip() for method in methods
+            )
+        ):
+            raise ValueError("native_route requires a non-empty sequence of methods")
+        verbs = tuple(dict.fromkeys(method.strip().upper() for method in methods))
+
+        def register(handler: _Declaration) -> _Declaration:
+            self._routes.append(_NativeRoute(path, verbs, handler, options))
+            return handler
+
+        return register
 
     def clear_store(self, path: str | None = None) -> None:
         """Clear the stateful store. Only available when stateful=True."""
@@ -726,7 +764,7 @@ class SemblanceAPI:
                 legacy_models=legacy,
             )
             spec.response_model = self._response_schema(spec)
-            self._specs.append(spec)
+            self._routes.append(spec)
             return func
 
         return decorator
@@ -861,13 +899,14 @@ class SemblanceAPI:
         if self._store is None:
             return {}
         items: dict[str, list[tuple[str, EndpointSpec]]] = {}
-        for spec in self._specs:
+        specs = self.get_endpoint_specs()
+        for spec in specs:
             item = self._stateful_item_path(spec.path)
             if item is not None:
                 collection, field = item
                 items.setdefault(collection, []).append((field, spec))
         result = {}
-        for spec in self._specs:
+        for spec in specs:
             if (
                 spec.methods != ["POST"]
                 or spec._legacy_models
@@ -900,10 +939,14 @@ class SemblanceAPI:
             return [str(exc)]
         return []
 
+    def _duplicate_endpoint_errors(self) -> list[str]:
+        return get_duplicate_endpoint_errors(self._routes)
+
     def as_fastapi(self) -> FastAPI:
         """Build and return a FastAPI application with all registered endpoints."""
+        specs = self.get_endpoint_specs()
         if self._validate_links:
-            link_errors = validate_specs(self._specs)
+            link_errors = validate_specs(specs)
             if link_errors:
                 raise ValueError("Link validation failed:\n" + "\n".join(link_errors))
         collection_ids = self._collection_identities()
@@ -912,8 +955,7 @@ class SemblanceAPI:
             app.add_middleware(cast(Any, mw_class), **mw_kwargs)
         if self._security_profile is not None:
             self._install_security(app, self._security_profile)
-        seen: set[tuple[str, str]] = set()
-        for spec in self._specs:
+        for spec in specs:
             if spec.page_table is None:
                 continue
             ann = spec.output_annotation
@@ -926,20 +968,29 @@ class SemblanceAPI:
                     "list[Model] or PageSlice[Model]"
                 )
 
-        for spec in self._specs:
-            for method in spec.methods:
-                key = (spec.path, method)
-                if key in seen:
-                    raise ValueError(
-                        f"Duplicate {method} endpoint registered for path {spec.path!r}. "
-                        "Register only one handler per (path, method)."
-                    )
-                seen.add(key)
-                self._register_handler(app, spec, collection_ids.get(spec.path))
+        duplicate_errors = self._duplicate_endpoint_errors()
+        if duplicate_errors:
+            raise ValueError(duplicate_errors[0])
+
+        native_operations: set[str] = set()
+        for route in self._routes:
+            if isinstance(route, _NativeRoute):
+                app.add_api_route(
+                    route.path,
+                    route.handler,
+                    methods=list(route.methods),
+                    **route.options,
+                )
+                path_format = compile_path(route.path)[1]
+                native_operations.update(
+                    f"{verb} {path_format}" for verb in route.methods
+                )
+            else:
+                self._register_handler(app, route, collection_ids.get(route.path))
 
         bindings = {
             (spec.methods[0], compile_path(spec.path)[1]): spec._binding
-            for spec in self._specs
+            for spec in specs
             if spec._binding is not None
         }
         if bindings:
@@ -957,17 +1008,18 @@ class SemblanceAPI:
             app.openapi = openapi  # type: ignore[method-assign]
         app.state._semblance_inferred = {
             f"{spec.methods[0]} {compile_path(spec.path)[1]}"
-            for spec in self._specs
+            for spec in specs
             if spec._binding is not None and spec._binding.inferred
         }
+        app.state._semblance_native = native_operations
         install_oauth_openapi(app)
         return app
 
     def _install_security(self, app: FastAPI, profile: SecurityProfile) -> None:
         operations = {
-            f"{method} {spec.path}": spec
-            for spec in self._specs
-            for method in spec.methods
+            f"{method} {route.path}": route
+            for route in self._routes
+            for method in route.methods
         }
         unknown = (
             profile.operations.keys() | profile.scenarios.keys()
@@ -976,7 +1028,18 @@ class SemblanceAPI:
             raise ValueError("A security profile refers to an unregistered operation")
         for operation, spec in operations.items():
             policy = profile.policy_for(operation)
-            if policy is not None and (spec.oauth is not None or spec.bearer_tokens):
+            if policy is None:
+                continue
+            if isinstance(spec, _NativeRoute):
+                if (
+                    _requires_resource(policy)
+                    or policy.write_roles
+                    or policy.response_projections
+                ):
+                    raise ValueError(
+                        f"{operation}: native routes require an operation-level security policy"
+                    )
+            elif spec.oauth is not None or spec.bearer_tokens:
                 raise ValueError(
                     f"{operation} mixes a security policy with legacy credentials"
                 )
@@ -1046,7 +1109,7 @@ class SemblanceAPI:
             applies_to=lambda method, path: f"{method} {path}" in operations,
             route_templates={
                 (method, compile_path(spec.path)[1]): spec.path
-                for spec in self._specs
+                for spec in self._routes
                 for method in spec.methods
             },
         )

@@ -249,7 +249,11 @@ def cmd_validate(args: argparse.Namespace) -> None:
             "FastAPI apps cannot be validated."
         )
     specs = target.get_endpoint_specs()
-    errors = validate_specs(specs) + get_duplicate_endpoint_errors(specs)
+    errors = validate_specs(specs)
+    if hasattr(target, "_duplicate_endpoint_errors"):
+        errors.extend(target._duplicate_endpoint_errors())
+    else:
+        errors.extend(get_duplicate_endpoint_errors(specs))
     if hasattr(target, "_collection_identity_errors"):
         errors.extend(target._collection_identity_errors())
     if errors:

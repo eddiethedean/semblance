@@ -67,6 +67,54 @@ options. For example, `FromInput("order_id")` uses the integer validated from
 `/orders/0042`. Dependency-only inputs and dependency return values stay in
 FastAPI's dependency graph.
 
+## Binary and streaming routes
+
+Use `api.native_route` to register a handler that runs through FastAPI alongside
+generated routes. Declare the upload media type with `Body` and use the same
+download media type in the response contract and the handler.
+
+```python
+from typing import Annotated
+
+from fastapi import Body, HTTPException
+from fastapi.responses import Response, StreamingResponse
+from semblance import SemblanceAPI
+
+api = SemblanceAPI()
+binary_type = "application/octet-stream"
+files: dict[str, bytes] = {}
+
+
+@api.native_route("/files/{name}", methods=["POST"], status_code=204)
+def upload(name: str, content: Annotated[bytes, Body(media_type=binary_type)]) -> Response:
+    files[name] = content
+    return Response(status_code=204)
+
+
+@api.native_route(
+    "/files/{name}",
+    methods=["GET"],
+    response_class=StreamingResponse,
+    responses={200: {"content": {binary_type: {"schema": {"type": "string", "format": "binary"}}}}},
+)
+def download(name: str) -> StreamingResponse:
+    if name not in files:
+        raise HTTPException(status_code=404)
+    content = files[name]
+    chunks = (content[i : i + 65536] for i in range(0, len(content), 65536))
+    return StreamingResponse(chunks, media_type=binary_type)
+
+
+app = api.as_fastapi()
+```
+
+Native routes accept FastAPI route options and dependencies. The handler owns
+storage and response generation. Security profiles can apply operation-level
+grants to native routes. Resource policies, write-field restrictions, and
+response projections in a security profile are supported on generated routes.
+For native routes, implement domain-specific checks in the handler or its
+dependencies. OpenAPI includes native routes, and JSON sample exporters skip them.
+
 ## Guards, OAuth, and operation policies
 
 Add reusable guards with `dependencies=[Depends(require_sandbox)]`. To receive
