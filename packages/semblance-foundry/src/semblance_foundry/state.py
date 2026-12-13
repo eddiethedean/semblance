@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any
 
 from semblance_foundry.ids import make_rid
@@ -83,6 +84,7 @@ class FoundryState:
     def __init__(self, seed: int | None = 42) -> None:
         self.seed = seed
         self.revision = 0
+        self._object_lock = Lock()
         self.ontologies: dict[str, OntologyRecord] = {}
         self.object_types: dict[tuple[str, str], ObjectTypeRecord] = {}
         self.objects: dict[tuple[str, str, str], ObjectRecord] = {}
@@ -177,6 +179,13 @@ class FoundryState:
             raise ValueError(
                 f"Unknown object type {object_type!r} in ontology {ontology!r}"
             )
+
+        def duplicate_key(pk: str) -> ValueError:
+            return ValueError(
+                f"Duplicate primary key {pk!r} for {object_type!r} "
+                f"in ontology {ontology!r}"
+            )
+
         created: dict[tuple[str, str, str], ObjectRecord] = {}
         for props in objects:
             raw_key = props.get(ot.primary_key)
@@ -187,10 +196,7 @@ class FoundryState:
                 )
             key = (ontology, object_type, pk)
             if key in self.objects or key in created:
-                raise ValueError(
-                    f"Duplicate primary key {pk!r} for {object_type!r} "
-                    f"in ontology {ontology!r}"
-                )
+                raise duplicate_key(pk)
             created[key] = ObjectRecord(
                 ontology=ontology,
                 object_type=object_type,
@@ -198,8 +204,12 @@ class FoundryState:
                 rid=make_rid("object", f"{ontology}:{object_type}:{pk}", self.seed),
                 properties=dict(props),
             )
-        self.objects.update(created)
-        self.bump_revision()
+        with self._object_lock:
+            for key in created:
+                if key in self.objects:
+                    raise duplicate_key(key[2])
+            self.objects.update(created)
+            self.bump_revision()
         return list(created.values())
 
     def list_object_types(self, ontology: str) -> list[ObjectTypeRecord]:
