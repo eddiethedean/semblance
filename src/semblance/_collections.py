@@ -102,10 +102,6 @@ def _verify_id(
     raise HTTPException(422, f"{kind} ID does not match the item path for {field!r}")
 
 
-def verify_collection_id(value: object, lookup: ItemLookup) -> None:
-    _verify_id(value, lookup.field, lookup.reader)
-
-
 def _verify_route_id(
     route: EndpointSpec,
     field: str,

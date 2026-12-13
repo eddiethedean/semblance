@@ -6,7 +6,7 @@ from typing import TypeVar
 from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
-from semblance._collections import ItemIdentity, ItemLookup, verify_collection_id
+from semblance._collections import ItemIdentity, ItemLookup, _verify_id
 from semblance._endpoint import EndpointSpec
 from semblance.state import StatefulStore, _ids_match
 
@@ -66,7 +66,7 @@ def write_record(
         if current is None:
             record = store.prepare(record, field if item is None else "id")
         if lookup is not None:
-            verify_collection_id(getattr(record, lookup.field, None), lookup)
+            _verify_id(getattr(record, lookup.field, None), lookup.field, lookup.reader)
         if (
             method == "POST"
             and not spec._legacy_models
