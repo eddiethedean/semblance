@@ -23,7 +23,7 @@ api = SemblanceAPI(seed=42)
 
 @api.get("/users", list_count="limit")
 def users(query: Annotated[UserQuery, Query()]) -> list[User]:
-    pass
+    raise NotImplementedError
 
 
 app = api.as_fastapi()

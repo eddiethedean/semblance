@@ -20,6 +20,7 @@ from html import unescape
 from http.server import HTTPServer
 from pathlib import Path
 from time import monotonic, sleep
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -152,6 +153,36 @@ def test_signature_property_walkthrough(site: Path, tmp_path: Path) -> None:
     write(tmp_path, "test_orders.py", test_source)
     result = run([sys.executable, "-m", "pytest", "-q", "test_orders.py"], tmp_path)
     assert "1 passed" in result, result
+
+
+def test_cookbook_property_recipe(site: Path, tmp_path: Path) -> None:
+    app_file(site, tmp_path)
+    recipe = snippet(site, "guides/cookbook", "def test_user_contract(")
+    write(tmp_path, "test_user_contract.py", recipe)
+    result = run(
+        [sys.executable, "-m", "pytest", "-q", "test_user_contract.py"], tmp_path
+    )
+    assert "1 passed" in result, result
+
+
+def test_cookbook_rate_limiting(
+    site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starter = snippet(site, "guides/getting-started", "class UserQuery")
+    before_route, remaining = starter.split('@api.get("/users"', maxsplit=1)
+    _, after_route = remaining.split("app = api.as_fastapi()", maxsplit=1)
+    recipe = snippet(site, "guides/cookbook", "rate_limit=10")
+    source = before_route + recipe + "\napp = api.as_fastapi()" + after_route
+    namespace = runpy.run_path(str(write(tmp_path, "app.py", source)))
+    monkeypatch.setattr(
+        "semblance.rate_limit.time", SimpleNamespace(monotonic=lambda: 100.0)
+    )
+    with TestClient(namespace["app"]) as client:
+        for _ in range(10):
+            response = client.get("/users", params={"limit": 3})
+            assert response.status_code == 200
+            assert len(response.json()) == 3
+        assert client.get("/users").status_code == 429
 
 
 def test_signature_requests_and_fixture_export(site: Path, tmp_path: Path) -> None:

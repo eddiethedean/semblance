@@ -44,32 +44,42 @@ See [Request Links](request-links.md) and the [request links example](../example
 
 ## Rate limiting
 
-Return 429 when the endpoint is hit too often:
+In the [starter app](getting-started.md), replace the `/users` declaration
+with this version. It keeps the typed query model and the `limit` parameter.
 
 ```python
-@api.get("/users", input=Query, output=list[User], rate_limit=10)
-def users():
-    pass
+@api.get("/users", list_count="limit", rate_limit=10)
+def users(query: Annotated[UserQuery, Query()]) -> list[User]:
+    raise NotImplementedError
 ```
 
+The route allows ten requests per second. Additional requests within that
+window receive HTTP 429.
 See [Simulation Options](simulation-options.md).
 
 ## Property-based testing
 
-Use Hypothesis with Semblance’s helpers to generate inputs and assert on responses:
+Use the [starter app](getting-started.md) without the rate limit for this
+recipe. Install the [test dependencies](testing.md#install-the-test-dependencies)
+and run `python -m pip install hypothesis jsonschema`. Save this as
+`test_user_contract.py` beside `app.py`.
 
 ```python
-from semblance.property_testing import strategy_for_input_model, test_endpoint as check_endpoint
+from app import api, app
+from semblance import test_client as make_test_client
+from semblance.property_testing import test_endpoint as check_endpoint
 
-def test_users():
-    check_endpoint(
-        client,
-        "GET",
-        "/users",
-        strategy_for_input_model(UserQuery),
-        list[User],
-    )
+
+def test_user_contract() -> None:
+    spec = api.get_spec("/users", "GET")
+    assert spec is not None
+    with make_test_client(app) as client:
+        check_endpoint(client, spec=spec)
 ```
+
+Run `python -m pytest -q test_user_contract.py`. The helper generates query
+values using the route's declared constraints, including the bounds on
+`limit`, and checks the status and response schema.
 
 See [Testing](testing.md).
 

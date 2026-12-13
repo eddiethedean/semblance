@@ -85,14 +85,16 @@ For changes to the first app, edit `examples/quickstart/app.py` and sync the
 GitHub README snippet. The MkDocs pages include the Python file. Edit the
 first tests in `docs/guides/testing.md`. Run
 `python scripts/check_docs_quickstart.py site` after building with the
-test dependencies installed. The script copies the rendered blocks into a
-temporary consumer folder and runs validation, export, and pytest there.
+test dependencies and mypy installed. The script copies the rendered blocks
+into a temporary consumer folder and runs mypy, validation, export, and pytest
+there.
 
 The docs CI job also runs `python scripts/check_docs_walkthroughs.py site`
 against installed packages. Install the `[test,sdk]` extras for both adapters,
-plus Hypothesis and `capper[pydantic]`, to run it locally. It exercises the
-rendered examples and checks the fixture field names and defaults against the
-Pydantic models. When modifying a fixture model, update the corresponding
+plus Hypothesis, `jsonschema`, and `capper[pydantic]`, to run it locally. It
+exercises the rendered walkthroughs and cookbook recipes and checks fixture
+field names and defaults against the Pydantic models. When modifying a
+fixture model, update the corresponding
 field table in `docs/api/`. Update reference directives when adding a public
 export so the strict build can resolve it and the CI check can find it.
 

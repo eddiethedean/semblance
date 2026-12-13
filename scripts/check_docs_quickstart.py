@@ -49,6 +49,11 @@ def main(site: Path) -> None:
     )
     assert starter.strip() == guide_starter.strip()
     assert starter.strip() in (root / "README.md").read_text(encoding="utf-8")
+    reference_route = next(
+        block
+        for block in CodeBlocks(site / "api/index.html").blocks
+        if "def users(query: Annotated[UserQuery, Query()])" in block
+    )
     test_source = next(
         block
         for block in CodeBlocks(site / "guides/testing/index.html").blocks
@@ -60,10 +65,21 @@ def main(site: Path) -> None:
         raise RuntimeError("Install Semblance in the environment running this check.")
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
+    env.pop("MYPYPATH", None)
     with TemporaryDirectory() as directory:
         destination = Path(directory)
         destination.joinpath("app.py").write_text(starter, encoding="utf-8")
+        destination.joinpath("reference_route.py").write_text(
+            "from app import User, UserQuery, api\n\n" + reference_route,
+            encoding="utf-8",
+        )
         destination.joinpath("test_app.py").write_text(test_source, encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-m", "mypy", "app.py", "reference_route.py"],
+            cwd=destination,
+            env=env,
+            check=True,
+        )
         subprocess.run(
             [cli, "validate", "app:api"], cwd=destination, env=env, check=True
         )

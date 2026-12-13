@@ -48,7 +48,7 @@ from fastapi import Query
 
 @api.get("/users", list_count=2)
 def users(query: Annotated[UserQuery, Query()]) -> list[User]:
-    pass
+    raise NotImplementedError
 ```
 
 Semblance infers inputs from FastAPI parameter declarations and the
