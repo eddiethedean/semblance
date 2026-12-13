@@ -11,7 +11,6 @@ import asyncio
 import hmac
 import random
 from collections.abc import Callable, Coroutine, Sequence
-from dataclasses import dataclass
 from typing import Any, NoReturn, Self, TypeVar, Unpack, cast, get_origin
 from uuid import uuid4
 
@@ -28,6 +27,12 @@ from pydantic import (
 )
 from starlette.routing import compile_path
 
+from semblance._collections import (
+    ItemIdentity,
+    ItemLookup,
+    collection_identities,
+    item_identity,
+)
 from semblance._dependency_body import observing_handler
 from semblance._endpoint import _OMITTED, EndpointOptions, _Omitted
 from semblance._endpoint import EndpointSpec as EndpointSpec
@@ -35,15 +40,14 @@ from semblance._oauth_dependency import OAuthGuard, install_oauth_openapi
 from semblance._path_input import merge_path_input
 from semblance._registration import compile_endpoint
 from semblance._route_signature import (
-    model_type,
     patch_request_schema,
 )
 from semblance._routing import (
     dependency_graph,
-    legacy_collection_path,
     legacy_path_params,
     matched_api_route,
     matching_get_route,
+    openapi_path,
     stateful_item_path,
 )
 from semblance.authorization import read_bearer_token
@@ -75,7 +79,7 @@ from semblance.security import (
 )
 from semblance.security_controls import ControlDenied
 from semblance.state import StatefulStore, _ids_match
-from semblance.validation import validate_specs
+from semblance.validation import duplicate_endpoint_error, validate_specs
 
 
 def _validation_error_detail(exc: ValidationError) -> list[dict[str, Any]]:
@@ -99,12 +103,6 @@ class _ConfiguredUnprocessableEntityResponse(BaseModel):
 
 
 _Declaration = TypeVar("_Declaration", bound=Callable[..., Any])
-
-
-@dataclass(frozen=True)
-class _ItemLookup:
-    field: str
-    reader: "EndpointSpec | None" = None
 
 
 class SemblanceAPI:
@@ -558,45 +556,9 @@ class SemblanceAPI:
         app.mount(prefix, sub_app)
         return sub_app
 
-    def _collection_identities(self) -> dict[str, _ItemLookup]:
-        if self._store is None:
-            return {}
-        items: dict[str, list[tuple[str, EndpointSpec]]] = {}
-        for spec in self._specs:
-            item = stateful_item_path(spec.path)
-            if item is not None:
-                collection, field = item
-                items.setdefault(collection, []).append((field, spec))
-        result = {}
-        for spec in self._specs:
-            if (
-                spec.methods != ["POST"]
-                or spec._legacy_models
-                or spec.path not in items
-            ):
-                continue
-            matching = items[spec.path]
-            fields = {field for field, _ in matching}
-            routes = tuple(f"{item.methods[0]} {item.path}" for _, item in matching)
-            if len(fields) != 1:
-                raise ValueError(
-                    f"POST {spec.path}: conflicting item ID fields on {', '.join(routes)}"
-                )
-            field = fields.pop()
-            model = model_type(spec.output_annotation)
-            if model is None or field not in model.model_fields:
-                raise ValueError(
-                    f"POST {spec.path}: the response model must declare {field!r} for {', '.join(routes)}"
-                )
-            reader = next(
-                (item for _, item in matching if item.methods == ["GET"]), None
-            )
-            result[spec.path] = _ItemLookup(field, reader)
-        return result
-
     def _collection_identity_errors(self) -> list[str]:
         try:
-            self._collection_identities()
+            collection_identities(self._specs, stateful=self._store is not None)
         except ValueError as exc:
             return [str(exc)]
         return []
@@ -607,7 +569,9 @@ class SemblanceAPI:
             link_errors = validate_specs(self._specs)
             if link_errors:
                 raise ValueError("Link validation failed:\n" + "\n".join(link_errors))
-        collection_ids = self._collection_identities()
+        collection_ids = collection_identities(
+            self._specs, stateful=self._store is not None
+        )
         app = FastAPI()
         for mw_class, mw_kwargs in reversed(self._middleware):
             app.add_middleware(cast(Any, mw_class), **mw_kwargs)
@@ -629,17 +593,12 @@ class SemblanceAPI:
 
         for spec in self._specs:
             for method in spec.methods:
-                key = (spec.path, method)
-                if key in seen:
-                    raise ValueError(
-                        f"Duplicate {method} endpoint registered for path {spec.path!r}. "
-                        "Register only one handler per (path, method)."
-                    )
-                seen.add(key)
+                if error := duplicate_endpoint_error(seen, spec.path, method):
+                    raise ValueError(error)
                 self._register_handler(app, spec, collection_ids.get(spec.path))
 
         bindings = {
-            (spec.methods[0], compile_path(spec.path)[1]): spec._binding
+            (spec.methods[0], openapi_path(spec.path)): spec._binding
             for spec in self._specs
             if spec._binding is not None
         }
@@ -657,7 +616,7 @@ class SemblanceAPI:
 
             app.openapi = openapi  # type: ignore[method-assign]
         app.state._semblance_inferred = {
-            f"{spec.methods[0]} {compile_path(spec.path)[1]}"
+            f"{spec.methods[0]} {openapi_path(spec.path)}"
             for spec in self._specs
             if spec._binding is not None and spec._binding.inferred
         }
@@ -746,7 +705,7 @@ class SemblanceAPI:
             app,
             applies_to=lambda method, path: f"{method} {path}" in operations,
             route_templates={
-                (method, compile_path(spec.path)[1]): spec.path
+                (method, openapi_path(spec.path)): spec.path
                 for spec in self._specs
                 for method in spec.methods
             },
@@ -830,7 +789,7 @@ class SemblanceAPI:
         value: BaseModel | list[BaseModel],
         *,
         serialize: bool = False,
-        lookup: _ItemLookup | None = None,
+        lookup: ItemLookup | None = None,
     ) -> BaseModel | list[BaseModel] | JSONResponse:
         annotation = spec.output_annotation
         assert annotation is not None
@@ -1281,28 +1240,6 @@ class SemblanceAPI:
             kwargs["tags"] = spec.tags
         return kwargs
 
-    def _item_identity(
-        self, request: Request, spec: EndpointSpec, merged: BaseModel
-    ) -> tuple[str, str, object] | None:
-        binding = spec._binding
-        assert binding is not None
-        if binding.inferred or not spec._legacy_models:
-            item = stateful_item_path(spec.path)
-        else:
-            names = legacy_path_params(spec.path)
-            item = (legacy_collection_path(spec.path), names[0]) if names else None
-            if item is None and spec.methods[0] == "GET":
-                item = stateful_item_path(spec.path)
-        if item is None:
-            return None
-        collection, field = item
-        value = (
-            getattr(merged, field)
-            if binding.inferred
-            else request.path_params.get(field)
-        )
-        return (collection, field, value) if value is not None else None
-
     def _get_stored_list(
         self, spec: EndpointSpec, request: Request, merged: BaseModel
     ) -> BaseModel | list[BaseModel] | JSONResponse:
@@ -1329,7 +1266,7 @@ class SemblanceAPI:
         )
 
     def _read_item(
-        self, request: Request, item: tuple[str, str, object], *, required: bool
+        self, request: Request, item: ItemIdentity, *, required: bool
     ) -> BaseModel | None:
         assert self._store is not None
         collection, field, value = item
@@ -1343,7 +1280,7 @@ class SemblanceAPI:
     def _verify_collection_id(
         self,
         value: object,
-        lookup: _ItemLookup,
+        lookup: ItemLookup,
         *,
         public_segment: str | None = None,
         request: Request | None = None,
@@ -1417,7 +1354,7 @@ class SemblanceAPI:
         self,
         request: Request,
         record: BaseModel,
-        lookup: _ItemLookup,
+        lookup: ItemLookup,
         exposed: Any,
         payload: Any,
     ) -> None:
@@ -1463,8 +1400,8 @@ class SemblanceAPI:
         merged: BaseModel,
         seed: int | None,
         supplied: set[str],
-        item: tuple[str, str, object] | None,
-        lookup: _ItemLookup | None,
+        item: ItemIdentity | None,
+        lookup: ItemLookup | None,
     ) -> BaseModel | list[BaseModel] | JSONResponse:
         store = self._store
         assert store is not None
@@ -1541,7 +1478,7 @@ class SemblanceAPI:
             return response
 
     def _register_handler(
-        self, app: FastAPI, spec: EndpointSpec, lookup: _ItemLookup | None
+        self, app: FastAPI, spec: EndpointSpec, lookup: ItemLookup | None
     ) -> None:
         binding = spec._binding
         assert binding is not None
@@ -1560,7 +1497,7 @@ class SemblanceAPI:
             if serves_stored_list:
                 return self._get_stored_list(spec, request, merged)
             item = (
-                self._item_identity(request, spec, merged)
+                item_identity(spec, merged, request.path_params)
                 if store is not None
                 else None
             )

@@ -21,6 +21,11 @@ def legacy_collection_path(path_template: str) -> str:
     return re.sub(r"/\{\w+\}$", "", path_template)
 
 
+def openapi_path(template: str) -> str:
+    """Return the documented path with converter names removed."""
+    return compile_path(template)[1]
+
+
 def stateful_item_path(path: str) -> tuple[str, str] | None:
     _, path_format, convertors = compile_path(path)
     if len(convertors) == 1:

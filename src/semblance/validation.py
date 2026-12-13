@@ -175,6 +175,25 @@ def validate_specs(
     return errors
 
 
+def duplicate_endpoint_error(
+    seen: set[tuple[str, str]],
+    path: str,
+    method: str,
+    *,
+    normalize_method: bool = False,
+) -> str | None:
+    """Track a route and report a repeated declaration."""
+    key = (path, method)
+    if key in seen:
+        verb = (method or "GET").upper() if normalize_method else method
+        return (
+            f"Duplicate {verb} endpoint registered for path {path!r}. "
+            "Register only one handler per (path, method)."
+        )
+    seen.add(key)
+    return None
+
+
 def get_duplicate_endpoint_errors(specs: list[Any]) -> list[str]:
     """
     Check for duplicate (path, method) registrations.
@@ -188,12 +207,8 @@ def get_duplicate_endpoint_errors(specs: list[Any]) -> list[str]:
         if path is None or methods is None:
             continue
         for method in methods:
-            key = (path, method)
-            if key in seen:
-                method_upper = (method or "GET").upper()
-                errors.append(
-                    f"Duplicate {method_upper} endpoint registered for path {path!r}. "
-                    "Register only one handler per (path, method)."
-                )
-            seen.add(key)
+            if error := duplicate_endpoint_error(
+                seen, path, method, normalize_method=True
+            ):
+                errors.append(error)
     return errors
